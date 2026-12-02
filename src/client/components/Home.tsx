@@ -4,7 +4,7 @@ import { projectColor } from "../../shared/colors";
 import { toShortId } from "../../shared/ids";
 import { projectPath } from "../../shared/urls";
 import { navigate } from "../lib/router";
-import { forgetProject, rememberProject, useRecentProjects } from "../lib/recent";
+import { SHOWN, forgetProject, rememberProject, useRecentProjects, visibleRecent } from "../lib/recent";
 import { pickJsonFile, uploadProject } from "../lib/files";
 import { Logo, ThemeToggle, timeAgo } from "./ui";
 
@@ -14,9 +14,8 @@ export function Home() {
   const [error, setError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
-  const filtered = query
-    ? recent.filter((p) => `${p.title} ${p.id} ${toShortId(p.id)}`.toLowerCase().includes(query.toLowerCase()))
-    : recent;
+  const filtered = visibleRecent(recent, query);
+  const hidden = query.trim() ? 0 : recent.length - filtered.length;
 
   const importNew = async () => {
     setError(null);
@@ -73,8 +72,8 @@ export function Home() {
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter"
-                  aria-label="Filter recent projects"
+                  placeholder="Search"
+                  aria-label="Search recent projects"
                 />
               </label>
             )}
@@ -120,6 +119,11 @@ export function Home() {
                 </li>
               ))}
             </ul>
+          )}
+          {hidden > 0 && (
+            <p className="recent-more">
+              Showing the {SHOWN} most recent of {recent.length}. Search to find the others.
+            </p>
           )}
         </section>
 

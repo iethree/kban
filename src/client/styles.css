@@ -688,6 +688,13 @@ a.brand:hover {
   position: relative;
 }
 
+.recent-more {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  text-align: center;
+}
+
 .recent-list li + li {
   border-top: 1px solid var(--border);
 }

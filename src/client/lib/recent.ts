@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { toShortId } from "../../shared/ids";
 
 export interface RecentProject {
   id: string;
@@ -9,7 +10,9 @@ export interface RecentProject {
 }
 
 const KEY = "kanban.recent.v1";
-const MAX = 100;
+const MAX = 500;
+/** How many recent projects the home page lists before you search. */
+export const SHOWN = 12;
 const listeners = new Set<() => void>();
 let cache: RecentProject[] | null = null;
 
@@ -41,6 +44,13 @@ export function rememberProject(id: string, title: string, color?: string) {
 
 export function forgetProject(id: string) {
   write(read().filter((p) => p.id !== id));
+}
+
+/** The projects to list: the most recent few, or every match for a search by title or id. */
+export function visibleRecent(list: RecentProject[], query: string): RecentProject[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return list.slice(0, SHOWN);
+  return list.filter((p) => `${p.title} ${p.id} ${toShortId(p.id)}`.toLowerCase().includes(q));
 }
 
 export function useRecentProjects(): RecentProject[] {
