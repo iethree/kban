@@ -1,8 +1,8 @@
-import { accessSync, chmodSync, constants, statSync } from "node:fs";
+import { accessSync, chmodSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import type { TerminalApi, TerminalEvents } from "../ipc/terminal";
-import { Terminals, type SpawnPty } from "./terminal";
+import { SHELL_INIT_FILES, Terminals, type SpawnPty } from "./terminal";
 
 type Handle = <C extends keyof TerminalApi>(channel: C, fn: (...args: Parameters<TerminalApi[C]>) => ReturnType<TerminalApi[C]>) => void;
 
@@ -42,16 +42,40 @@ const isDirectory = (path: string) => {
   }
 };
 
+/**
+ * Writes the shells' startup files into `dir`, unless they're there as they should be, and returns it, or
+ * null if they can't be written, in which case shells start without them.
+ */
+export function writeShellInit(dir: string): string | null {
+  try {
+    for (const [name, content] of Object.entries(SHELL_INIT_FILES)) {
+      const path = join(dir, name);
+      try {
+        if (readFileSync(path, "utf8") === content) continue;
+      } catch {}
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    }
+    return dir;
+  } catch (err) {
+    console.warn("Couldn't write the terminal's shell startup files:", err);
+    return null;
+  }
+}
+
 /** Registers the terminal pane's calls. Returns the terminals, so the app can end them when it quits. */
 export function registerTerminals({
   handle,
   emit,
   repoPath,
+  initDir,
 }: {
   handle: Handle;
   emit: (event: keyof TerminalEvents, payload: TerminalEvents[keyof TerminalEvents]) => void;
   /** The project's repository, or null if there's no such project. */
   repoPath: (projectId: string) => string | null;
+  /** Where the shells' startup files go, so a profile that changes directory can't keep a shell out of its project. */
+  initDir: string;
 }): Terminals {
   let spawn: SpawnPty | null = null;
   const terminals = new Terminals({
@@ -59,6 +83,7 @@ export function registerTerminals({
     emit,
     shell: process.env.SHELL || userInfo().shell || "/bin/zsh",
     env: process.env,
+    initDir: () => writeShellInit(initDir),
   });
   const cwdOf = (projectId: string) => {
     const path = repoPath(projectId);

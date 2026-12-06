@@ -20,6 +20,11 @@ export interface TerminalOptions {
   env: Record<string, string | undefined>;
   /** Characters of output kept for a pane that opens again. */
   backlogLimit?: number;
+  /**
+   * A folder holding SHELL_INIT_FILES, written and ready, or null if it couldn't be. Without one, a
+   * shell starts in the project but its startup files can move it elsewhere.
+   */
+  initDir?: () => string | null;
 }
 
 interface Shell {
@@ -52,6 +57,72 @@ export function shellEnv(env: Record<string, string | undefined>): Record<string
   // An app opened from the Finder has no locale, and shells then mangle anything outside ASCII.
   if (!out.LANG) out.LANG = "en_US.UTF-8";
   return out;
+}
+
+/** Sources one of the user's zsh startup files from their own ZDOTDIR, then points zsh back at ours for the next one. */
+const zshShim = (file: string, last = false) =>
+  [
+    `KBAN_USER_ZDOTDIR=\${KBAN_USER_ZDOTDIR:-$HOME}`,
+    `ZDOTDIR=$KBAN_USER_ZDOTDIR`,
+    `[[ -r "$ZDOTDIR/${file}" ]] && builtin source "$ZDOTDIR/${file}"`,
+    // A user's .zshenv may set ZDOTDIR; their later files are read from there, and it stays set.
+    `if [[ $ZDOTDIR != "$KBAN_USER_ZDOTDIR" ]]; then KBAN_USER_ZDOTDIR=$ZDOTDIR; unset KBAN_ZDOTDIR_UNSET; fi`,
+    ...(last
+      ? [
+          `if [[ -n $KBAN_ZDOTDIR_UNSET ]]; then unset ZDOTDIR; fi`,
+          `builtin cd -- "$KBAN_TERMINAL_CWD" 2>/dev/null`,
+          `unset KBAN_ZDOTDIR KBAN_USER_ZDOTDIR KBAN_ZDOTDIR_UNSET KBAN_TERMINAL_CWD`,
+        ]
+      : [`ZDOTDIR=$KBAN_ZDOTDIR`]),
+    "",
+  ].join("\n");
+
+/**
+ * Startup files that run the user's own and then go to the project, so a profile that changes
+ * directory (`cd ~/projects` at the end of a .zshrc, say) can't leave the shell somewhere else.
+ * Paths are relative to the folder given as `initDir`.
+ */
+export const SHELL_INIT_FILES: Record<string, string> = {
+  // zsh reads these from $ZDOTDIR, in this order, for an interactive login shell.
+  "zsh/.zshenv": zshShim(".zshenv"),
+  "zsh/.zprofile": zshShim(".zprofile"),
+  // /etc/zshrc put the history in ${ZDOTDIR:-$HOME}, which was ours while it ran.
+  "zsh/.zshrc": `if [[ $HISTFILE == "$KBAN_ZDOTDIR/.zsh_history" ]]; then HISTFILE=\${KBAN_USER_ZDOTDIR:-$HOME}/.zsh_history; fi\n${zshShim(".zshrc")}`,
+  "zsh/.zlogin": zshShim(".zlogin", true),
+  // bash reads only one file as a login shell, and --rcfile only works without --login, so this does what --login would.
+  "bash/rc": [
+    `if [ -r /etc/profile ]; then . /etc/profile; fi`,
+    `if [ -r ~/.bash_profile ]; then . ~/.bash_profile`,
+    `elif [ -r ~/.bash_login ]; then . ~/.bash_login`,
+    `elif [ -r ~/.profile ]; then . ~/.profile; fi`,
+    `builtin cd -- "$KBAN_TERMINAL_CWD" 2>/dev/null`,
+    `unset KBAN_TERMINAL_CWD`,
+    "",
+  ].join("\n"),
+};
+
+/** How to start `shell` so it ends up in `cwd` once its startup files have run. */
+export function shellLaunch(
+  shell: string,
+  cwd: string,
+  initDir: string | null,
+  env: Record<string, string | undefined>,
+): { args: string[]; env: Record<string, string> } {
+  const name = shell.split("/").pop() ?? "";
+  if (name === "fish") {
+    // Fish runs --init-command after its config files.
+    return { args: ["-l", "-C", "builtin cd $KBAN_TERMINAL_CWD 2>/dev/null; set -e KBAN_TERMINAL_CWD"], env: { KBAN_TERMINAL_CWD: cwd } };
+  }
+  if (initDir && name === "zsh") {
+    const ours = `${initDir}/zsh`;
+    const extra: Record<string, string> = { ZDOTDIR: ours, KBAN_ZDOTDIR: ours, KBAN_TERMINAL_CWD: cwd };
+    if (env.ZDOTDIR) extra.KBAN_USER_ZDOTDIR = env.ZDOTDIR;
+    else extra.KBAN_ZDOTDIR_UNSET = "1";
+    return { args: ["-l"], env: extra };
+  }
+  if (initDir && name === "bash") return { args: ["--rcfile", `${initDir}/bash/rc`, "-i"], env: { KBAN_TERMINAL_CWD: cwd } };
+  // Other shells start in the project; their startup files have the last word.
+  return { args: ["-l"], env: {} };
 }
 
 /** One shell per project, in its repository. Shells keep running while their pane is closed, until they exit or the app quits. */
@@ -117,8 +188,10 @@ export class Terminals {
 
   private start(projectId: string, cwd: string, size: TerminalSize): Shell {
     const { cols, rows } = clampSize(size);
-    // A login shell, so it reads the user's profile and has the PATH their terminal has.
-    const pty = this.options.spawn(this.options.shell, ["-l"], { cwd, env: shellEnv(this.options.env), cols, rows });
+    // A login shell, so it reads the user's profile and has the PATH their terminal has, and then goes to the project.
+    const launch = shellLaunch(this.options.shell, cwd, this.options.initDir?.() ?? null, this.options.env);
+    const env = { ...shellEnv(this.options.env), ...launch.env };
+    const pty = this.options.spawn(this.options.shell, launch.args, { cwd, env, cols, rows });
     const shell: Shell = { id: `${projectId}:${++this.started}`, cwd, pty, chunks: [], length: 0, seq: 0, running: true };
     this.shells.set(projectId, shell);
     pty.onData((data) => {

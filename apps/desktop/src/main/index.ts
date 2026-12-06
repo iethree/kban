@@ -174,7 +174,12 @@ app.whenReady().then(async () => {
     return result.canceled ? [] : result.filePaths.map((path) => registry.inspect(path));
   });
   handle("projects:add", (request) => addProject(registry, request));
-  const terminals = registerTerminals({ handle, emit: broadcast, repoPath: (id) => registry.get(id)?.repoPath ?? null });
+  const terminals = registerTerminals({
+    handle,
+    emit: broadcast,
+    repoPath: (id) => registry.get(id)?.repoPath ?? null,
+    initDir: join(app.getPath("userData"), "shell-init"),
+  });
 
   // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
   let boardConnected: (projectId: string) => void = () => {};
