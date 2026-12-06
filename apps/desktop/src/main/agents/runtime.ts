@@ -9,6 +9,7 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionMode, ProjectSettings } from "../../ipc/contract";
+import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, resolveChoice, type EffortLevel, type ModelChoice } from "../../ipc/models";
 import { startOfDay, type SessionRecord, type SessionRole, type SessionState, type SessionStore } from "./store";
 
 /** `query` from the Agent SDK; tests pass a fake. */
@@ -58,7 +59,9 @@ export interface StartOptions {
   fork?: boolean;
   /** With `fork`: copy the conversation only up to this message, to try again from there. */
   resumeAt?: string;
-  model?: string;
+  /** The session's own model and effort (null: the project's default). Omitted, a fork or resume keeps its original's. */
+  model?: string | null;
+  effort?: EffortLevel | null;
   /** Added to Claude Code's own system prompt. */
   appendSystemPrompt?: string;
   /** Extra SDK options, e.g. MCP servers or subagents for the supervisor. */
@@ -109,6 +112,7 @@ interface Live {
   /** Spent by earlier queries on this session; the SDK's totals count only this one. */
   costBase: number;
   approvals: Map<string, (result: PermissionResult) => void>;
+  settings: ProjectSettings;
 }
 
 /**
@@ -137,6 +141,8 @@ export class AgentRuntime {
        */
       claudeExecutable: () => string | null;
       clientApp: string;
+      /** The app's default model and effort, for sessions and projects that don't pick one. */
+      defaults?: () => ModelChoice;
       now?: () => number;
       newId?: () => string;
     },
@@ -191,7 +197,13 @@ export class AgentRuntime {
             title: options.title ?? (resuming ? `${resuming.title} (fork)` : ""),
             state: "idle",
             forkedFrom: options.fork ? (options.resume ?? null) : null,
+            model: options.model !== undefined ? normalizeModel(options.model) : (resuming?.model ?? null),
+            effort: options.effort !== undefined ? normalizeEffort(options.effort) : (resuming?.effort ?? null),
           });
+    if (options.resume && !options.fork && (options.model !== undefined || options.effort !== undefined)) {
+      store.setChoice(id, normalizeChoice({ ...(options.model !== undefined && { model: options.model }), ...(options.effort !== undefined && { effort: options.effort }) }, record));
+    }
+    const choice = this.choiceFor(store.get(id)!, options.settings);
 
     if (sessionBudgetUsd !== null && record.costUsd >= sessionBudgetUsd) {
       throw new RuntimeError(`This session has spent its $${sessionBudgetUsd} limit. Fork it or raise the limit in Settings.`);
@@ -250,7 +262,8 @@ export class AgentRuntime {
         CLAUDE_AGENT_SDK_CLIENT_APP: this.deps.clientApp,
       },
       ...(sessionBudgetUsd !== null ? { maxBudgetUsd: sessionBudgetUsd - record.costUsd } : {}),
-      ...(options.model ? { model: options.model } : {}),
+      ...(choice.model ? { model: choice.model } : {}),
+      ...(choice.effort ? { effort: choice.effort } : {}),
       pathToClaudeCodeExecutable: claude,
       ...(options.resume ? { resume: options.resume } : {}),
       ...(options.resume && options.resumeAt ? { resumeSessionAt: options.resumeAt } : {}),
@@ -258,7 +271,7 @@ export class AgentRuntime {
     };
 
     const query = this.deps.query({ prompt: inbox, options: sdkOptions });
-    const live: Live = { record, query, inbox, costBase: options.fork ? 0 : record.costUsd, approvals };
+    const live: Live = { record, query, inbox, costBase: options.fork ? 0 : record.costUsd, approvals, settings: options.settings };
     this.live.set(id, live);
     if (options.prompt) this.send(id, options.prompt);
     else this.emitState(id);
@@ -304,9 +317,34 @@ export class AgentRuntime {
     this.held.add(sessionId);
   }
 
-  /** Switches the model for the session's next turns; undefined goes back to the default. */
-  async setModel(sessionId: string, model: string | undefined) {
-    await this.live.get(sessionId)?.query.setModel(model);
+  /** What the session runs with: its own choice, else its project's, else the app's. */
+  choiceFor(session: SessionRecord, settings: ProjectSettings): ModelChoice {
+    return resolveChoice(session, settings, this.deps.defaults?.() ?? NO_CHOICE);
+  }
+
+  /**
+   * Sets the session's own model or effort (null goes back to the project's default). A running
+   * session switches from its next turn.
+   */
+  async setModel(sessionId: string, patch: Partial<ModelChoice>): Promise<SessionRecord | null> {
+    const { store } = this.deps;
+    const before = store.get(sessionId);
+    if (!before) return null;
+    store.setChoice(sessionId, normalizeChoice(patch, before));
+    this.emitState(sessionId);
+    const live = this.live.get(sessionId);
+    const after = store.get(sessionId)!;
+    if (live) {
+      const choice = this.choiceFor(after, live.settings);
+      try {
+        if ("model" in patch) await live.query.setModel(choice.model ?? undefined);
+        if ("effort" in patch) await live.query.applyFlagSettings({ effortLevel: choice.effort });
+      } catch (err) {
+        // Kept for the session's next start; Claude Code refused to switch the running one.
+        console.error("Couldn't switch the session's model or effort", err);
+      }
+    }
+    return after;
   }
 
   /** Ends the session's process. It can be resumed later from its transcript. */

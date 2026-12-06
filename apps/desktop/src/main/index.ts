@@ -208,7 +208,7 @@ app.whenReady().then(async () => {
   const shellPath = await loginShellPath();
   if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
-  const appView = () => ({ claude });
+  const appView = () => ({ claude, defaults: settings.defaults() });
   handle("settings:open", () => openSettings());
   handle("settings:checkClaude", async () => {
     claude = await locateClaude(process.env.PATH ?? "", homedir());
@@ -219,6 +219,11 @@ app.whenReady().then(async () => {
     app: appView(),
     projects: registry.list().map((project) => ({ project, settings: settings.project(project.id) })),
   }));
+  handle("settings:setDefaults", (patch) => {
+    const next = settings.setDefaults(patch);
+    broadcast("settings:changed", null);
+    return next;
+  });
   handle("settings:setProject", (id, patch) => {
     const next = settings.setProject(id, patch);
     broadcast("settings:changed", null);
@@ -235,6 +240,7 @@ app.whenReady().then(async () => {
     store: sessions,
     claudeExecutable: () => claude?.path ?? null,
     clientApp: `kban-desktop/${app.getVersion()}`,
+    defaults: () => settings.defaults(),
   });
   runtime.on((event) => broadcast("agent:event", event));
   const failure = (err: unknown) => {
@@ -244,9 +250,13 @@ app.whenReady().then(async () => {
   };
   handle("agents:list", (filter) => sessions.list(filter));
   handle("agents:start", (request) => {
+    const choice = {
+      ...(request.model !== undefined ? { model: request.model } : {}),
+      ...(request.effort !== undefined ? { effort: request.effort } : {}),
+    };
     if (request.projectId === DIRECTOR_PROJECT_ID) {
       try {
-        return { ok: true, session: director.start({ prompt: request.prompt ?? "", title: request.title, resume: request.resume, fork: request.fork, resumeAt: request.resumeAt }) };
+        return { ok: true, session: director.start({ prompt: request.prompt ?? "", title: request.title, resume: request.resume, fork: request.fork, resumeAt: request.resumeAt, ...choice }) };
       } catch (err) {
         return failure(err);
       }
@@ -263,6 +273,7 @@ app.whenReady().then(async () => {
         ...(request.title ? { title: request.title } : {}),
         ...(request.resume ? { resume: request.resume, fork: !!request.fork } : {}),
         ...(request.resume && request.fork && request.resumeAt ? { resumeAt: request.resumeAt } : {}),
+        ...choice,
       });
       return { ok: true, session };
     } catch (err) {
@@ -384,7 +395,7 @@ app.whenReady().then(async () => {
     if (!session) return [];
     return sdk.getSessionMessages(id, { dir: session.cwd });
   });
-  handle("agents:setModel", (id, model) => runtime.setModel(id, model ?? undefined));
+  handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
   handle("app:openPath", async (projectId, path) => {
     const project = registry.get(projectId);
     if (!project) return { ok: false, error: "That project isn't in the app." };

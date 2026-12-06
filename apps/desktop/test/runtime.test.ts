@@ -5,15 +5,16 @@ import { migrate } from "../src/main/db";
 import { AgentRuntime, RuntimeError, sdkPermissionMode, summarizeTool, type QueryFn, type RuntimeEvent } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+import { NO_CHOICE, type ModelChoice } from "../src/ipc/models";
 
 /**
  * Plays Claude Code: for each user message it optionally asks to use a tool (through canUseTool),
  * then reports a result costing $0.10 more than the last.
  */
 function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
-  const calls: { options: Options; prompts: string[]; closed: boolean; interrupted: number; modes: string[] }[] = [];
+  const calls: { options: Options; prompts: string[]; closed: boolean; interrupted: number; modes: string[]; switches: unknown[] }[] = [];
   const query: QueryFn = ({ prompt, options }) => {
-    const call = { options: options!, prompts: [] as string[], closed: false, interrupted: 0, modes: [] as string[] };
+    const call = { options: options!, prompts: [] as string[], closed: false, interrupted: 0, modes: [] as string[], switches: [] as unknown[] };
     calls.push(call);
     let cost = 0;
     async function* run(): AsyncGenerator<SDKMessage, void> {
@@ -43,6 +44,8 @@ function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
     Object.assign(gen, {
       interrupt: async () => void call.interrupted++,
       setPermissionMode: async (mode: string) => void call.modes.push(mode),
+      setModel: async (model?: string) => void call.switches.push({ model }),
+      applyFlagSettings: async (flags: unknown) => void call.switches.push(flags),
       close: () => {
         call.closed = true;
       },
@@ -52,7 +55,7 @@ function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
   return { query, calls };
 }
 
-function setup(script: { askTool?: string; failAuth?: boolean } = {}, claude: string | null = "/usr/local/bin/claude") {
+function setup(script: { askTool?: string; failAuth?: boolean } = {}, claude: string | null = "/usr/local/bin/claude", defaults: ModelChoice = NO_CHOICE) {
   const db = new Database(":memory:");
   migrate(db);
   const store = new SessionStore(db);
@@ -63,6 +66,7 @@ function setup(script: { askTool?: string; failAuth?: boolean } = {}, claude: st
     store,
     claudeExecutable: () => claude,
     clientApp: "kban-desktop/test",
+    defaults: () => defaults,
     newId: () => `00000000-0000-4000-8000-00000000000${++n}`,
   });
   const events: RuntimeEvent[] = [];
@@ -189,6 +193,53 @@ test("after a restart, sessions that were working are resumed", async () => {
   expect(store.get("b")!.state).toBe("idle");
   await settle();
   expect(calls[0]!.prompts[0]).toContain("restarted");
+});
+
+test("model and effort come from the session, else the project, else the app", async () => {
+  const { runtime, store, calls } = setup({}, "/usr/local/bin/claude", { model: "claude-opus-5-5", effort: "high" });
+  // Nothing picked by the project or the session: the app's defaults.
+  const a = runtime.start({ projectId: "p1", cwd: "/r", settings });
+  expect(calls[0]!.options).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+  expect(store.get(a.id)).toMatchObject({ model: null, effort: null });
+
+  // The project picks a model; effort still comes from the app.
+  runtime.start({ projectId: "p1", cwd: "/r", settings: { ...settings, model: "claude-sonnet-5-5" } });
+  expect(calls[1]!.options).toMatchObject({ model: "claude-sonnet-5-5", effort: "high" });
+
+  // The session picks both, and keeps them when resumed or forked.
+  const b = runtime.start({ projectId: "p1", cwd: "/r", settings: { ...settings, model: "claude-sonnet-5-5" }, model: "claude-haiku-5-5", effort: "low" });
+  expect(calls[2]!.options).toMatchObject({ model: "claude-haiku-5-5", effort: "low" });
+  runtime.stop(b.id);
+  runtime.start({ projectId: "p1", cwd: "/r", resume: b.id, settings });
+  expect(calls[3]!.options).toMatchObject({ model: "claude-haiku-5-5", effort: "low" });
+  const fork = runtime.start({ projectId: "p1", cwd: "/r", resume: b.id, fork: true, settings, effort: null });
+  expect(store.get(fork.id)).toMatchObject({ model: "claude-haiku-5-5", effort: null });
+  expect(calls[4]!.options).toMatchObject({ model: "claude-haiku-5-5", effort: "high" });
+});
+
+test("without any pick, Claude Code chooses the model and effort", () => {
+  const { runtime, calls } = setup();
+  runtime.start({ projectId: "p1", cwd: "/r", settings });
+  expect(calls[0]!.options.model).toBeUndefined();
+  expect(calls[0]!.options.effort).toBeUndefined();
+});
+
+test("setModel stores the session's pick and switches a live session", async () => {
+  const { runtime, store, calls, events } = setup({}, "/usr/local/bin/claude", { model: "claude-opus-5-5", effort: null });
+  const s = runtime.start({ projectId: "p1", cwd: "/r", settings });
+  expect(await runtime.setModel(s.id, { model: "claude-haiku-5-5" })).toMatchObject({ model: "claude-haiku-5-5", effort: null });
+  expect(await runtime.setModel(s.id, { effort: "max" })).toMatchObject({ model: "claude-haiku-5-5", effort: "max" });
+  // Back to the default: the live session switches to what it inherits.
+  await runtime.setModel(s.id, { model: null });
+  expect(calls[0]!.switches).toEqual([{ model: "claude-haiku-5-5" }, { effortLevel: "max" }, { model: "claude-opus-5-5" }]);
+  expect(store.get(s.id)).toMatchObject({ model: null, effort: "max" });
+  // The window hears about it.
+  expect(events.filter((e) => e.type === "state").at(-1)).toMatchObject({ session: { effort: "max", model: null } });
+  // A stopped session just stores it; unknown sessions are ignored.
+  runtime.stop(s.id);
+  await runtime.setModel(s.id, { effort: "bogus" as never });
+  expect(store.get(s.id)!.effort).toBeNull();
+  expect(await runtime.setModel("nope", { model: "x" })).toBeNull();
 });
 
 test("setPermissionMode changes a live session's mode", async () => {

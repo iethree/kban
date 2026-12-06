@@ -67,6 +67,13 @@ const MIGRATIONS = [
    )`,
   // Agents now run the Claude Code CLI with its own sign-in: forget the API key the app used to keep.
   `DELETE FROM secrets WHERE name = 'anthropic_api_key'`,
+  // Model and effort: the app's defaults (as JSON values by name), and each session's own choice.
+  `CREATE TABLE app_settings (
+     name TEXT PRIMARY KEY,
+     value TEXT NOT NULL
+   );
+   ALTER TABLE sessions ADD COLUMN model TEXT;
+   ALTER TABLE sessions ADD COLUMN effort TEXT`,
 ];
 
 /** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */

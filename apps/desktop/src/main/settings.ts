@@ -1,4 +1,5 @@
 import type { PermissionMode, ProjectSettings } from "../ipc/contract";
+import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
 import type { SqlDatabase } from "./db";
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ["auto", "ask", "acceptEdits", "fullAuto"];
@@ -11,6 +12,8 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   dailyBudgetUsd: null,
   pushAfterLanding: false,
   testCommand: "",
+  model: null,
+  effort: null,
 };
 
 const money = (value: unknown): number | null =>
@@ -29,10 +32,12 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
     dailyBudgetUsd: "dailyBudgetUsd" in r ? money(r.dailyBudgetUsd) : base.dailyBudgetUsd,
     pushAfterLanding: typeof r.pushAfterLanding === "boolean" ? r.pushAfterLanding : base.pushAfterLanding,
     testCommand: typeof r.testCommand === "string" ? r.testCommand.trim().slice(0, 500) : base.testCommand,
+    model: "model" in r ? normalizeModel(r.model) : base.model,
+    effort: "effort" in r ? normalizeEffort(r.effort) : base.effort,
   };
 }
 
-/** Per-project settings, stored with each project. */
+/** Per-project settings, stored with each project, and the app's defaults for agents. */
 export class SettingsStore {
   constructor(private readonly db: SqlDatabase) {}
 
@@ -49,6 +54,22 @@ export class SettingsStore {
   setProject(id: string, patch: Partial<ProjectSettings>): ProjectSettings {
     const next = normalizeProjectSettings(patch, this.project(id));
     this.db.prepare("UPDATE projects SET settings = ? WHERE id = ?").run(JSON.stringify(next), id);
+    return next;
+  }
+
+  /** The model and effort agents use unless their project or session picks one. */
+  defaults(): ModelChoice {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'agent_defaults'").get() as { value: string } | undefined;
+    try {
+      return normalizeChoice(JSON.parse(row?.value ?? "{}"));
+    } catch {
+      return NO_CHOICE;
+    }
+  }
+
+  setDefaults(patch: Partial<ModelChoice>): ModelChoice {
+    const next = normalizeChoice(patch, this.defaults());
+    this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('agent_defaults', ?)").run(JSON.stringify(next));
     return next;
   }
 }

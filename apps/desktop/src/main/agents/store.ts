@@ -1,3 +1,4 @@
+import type { EffortLevel, ModelChoice } from "../../ipc/models";
 import type { SqlDatabase } from "../db";
 
 /**
@@ -18,6 +19,9 @@ export interface SessionRecord {
   costUsd: number;
   error: string | null;
   forkedFrom: string | null;
+  /** The session's own model and effort; null for its project's default. */
+  model: string | null;
+  effort: EffortLevel | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -33,6 +37,8 @@ interface Row {
   cost_usd: number;
   error: string | null;
   forked_from: string | null;
+  model: string | null;
+  effort: EffortLevel | null;
   created_at: number;
   updated_at: number;
 }
@@ -48,6 +54,8 @@ const toRecord = (r: Row): SessionRecord => ({
   costUsd: r.cost_usd,
   error: r.error,
   forkedFrom: r.forked_from,
+  model: r.model,
+  effort: r.effort,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -59,14 +67,16 @@ export class SessionStore {
     private readonly now: () => number = Date.now,
   ) {}
 
-  create(s: Omit<SessionRecord, "createdAt" | "updatedAt" | "costUsd" | "error"> & { costUsd?: number }): SessionRecord {
+  create(
+    s: Omit<SessionRecord, "createdAt" | "updatedAt" | "costUsd" | "error" | "model" | "effort"> & Partial<ModelChoice> & { costUsd?: number },
+  ): SessionRecord {
     const at = this.now();
     this.db
       .prepare(
-        `INSERT INTO sessions (id, project_id, card_id, role, cwd, title, state, cost_usd, forked_from, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, project_id, card_id, role, cwd, title, state, cost_usd, forked_from, model, effort, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(s.id, s.projectId, s.cardId, s.role, s.cwd, s.title, s.state, s.costUsd ?? 0, s.forkedFrom, at, at);
+      .run(s.id, s.projectId, s.cardId, s.role, s.cwd, s.title, s.state, s.costUsd ?? 0, s.forkedFrom, s.model ?? null, s.effort ?? null, at, at);
     return this.get(s.id)!;
   }
 
@@ -92,6 +102,11 @@ export class SessionStore {
   /** The SDK reports a running total per query; `cost` is that total plus what earlier queries spent. */
   setCost(id: string, costUsd: number) {
     this.db.prepare("UPDATE sessions SET cost_usd = ?, updated_at = ? WHERE id = ?").run(costUsd, this.now(), id);
+  }
+
+  /** The session's own model and effort; null goes back to the project's default. */
+  setChoice(id: string, choice: ModelChoice) {
+    this.db.prepare("UPDATE sessions SET model = ?, effort = ? WHERE id = ?").run(choice.model, choice.effort, id);
   }
 
   setTitle(id: string, title: string) {

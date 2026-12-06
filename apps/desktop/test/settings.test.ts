@@ -18,6 +18,8 @@ test("new projects start in auto mode with 5 workers and no limits", () => {
     dailyBudgetUsd: null,
     pushAfterLanding: false,
     testCommand: "",
+    model: null,
+    effort: null,
   });
 });
 
@@ -25,7 +27,7 @@ test("patches are merged, clamped and stored", () => {
   const { settings } = store();
   settings.setProject("p1", { permissionMode: "acceptEdits", sessionBudgetUsd: 2.555 });
   const next = settings.setProject("p1", { maxWorkers: 99, pushAfterLanding: true });
-  expect(next).toEqual({ permissionMode: "acceptEdits", maxWorkers: 20, sessionBudgetUsd: 2.56, dailyBudgetUsd: null, pushAfterLanding: true, testCommand: "" });
+  expect(next).toEqual({ permissionMode: "acceptEdits", maxWorkers: 20, sessionBudgetUsd: 2.56, dailyBudgetUsd: null, pushAfterLanding: true, testCommand: "", model: null, effort: null });
   expect(settings.project("p1")).toEqual(next);
   // A limit can be cleared again.
   expect(settings.setProject("p1", { sessionBudgetUsd: null }).sessionBudgetUsd).toBeNull();
@@ -43,6 +45,24 @@ test("a corrupt stored value reads as the defaults", () => {
   const { db, settings } = store();
   db.prepare("UPDATE projects SET settings = 'not json'").run();
   expect(settings.project("p1")).toEqual(DEFAULT_PROJECT_SETTINGS);
+});
+
+test("a project's model and effort are stored, checked and clearable", () => {
+  const { settings } = store();
+  expect(settings.setProject("p1", { model: "claude-sonnet-5-5", effort: "xhigh" })).toMatchObject({ model: "claude-sonnet-5-5", effort: "xhigh" });
+  expect(settings.setProject("p1", { maxWorkers: 2 })).toMatchObject({ model: "claude-sonnet-5-5", effort: "xhigh" });
+  expect(settings.setProject("p1", { model: "rm -rf /", effort: "extreme" as never })).toMatchObject({ model: null, effort: null });
+});
+
+test("the app's default model and effort", () => {
+  const { db, settings } = store();
+  expect(settings.defaults()).toEqual({ model: null, effort: null });
+  settings.setDefaults({ model: "claude-opus-5-5" });
+  expect(settings.setDefaults({ effort: "low" })).toEqual({ model: "claude-opus-5-5", effort: "low" });
+  expect(settings.defaults()).toEqual({ model: "claude-opus-5-5", effort: "low" });
+  expect(settings.setDefaults({ model: null })).toEqual({ model: null, effort: "low" });
+  db.prepare("UPDATE app_settings SET value = 'not json'").run();
+  expect(settings.defaults()).toEqual({ model: null, effort: null });
 });
 
 test("upgrading forgets the API key the app used to keep", () => {

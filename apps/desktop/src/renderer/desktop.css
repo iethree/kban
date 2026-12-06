@@ -797,14 +797,51 @@ textarea,
   padding: 6px 10px 0;
 }
 
-.chat-model {
-  padding: 3px 6px;
-  border: 1px solid var(--border);
+/* Model and effort, as quiet pills under the chat (and in Settings). */
+.model-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.model-picker-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 7px;
   border-radius: 6px;
-  background: var(--bg);
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.model-picker-field:hover,
+.model-picker-field:focus-within {
+  background: var(--border);
+  color: var(--text-2);
+}
+
+.model-picker-field select {
+  max-width: 180px;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
   color: var(--text-2);
   font: inherit;
   font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+
+.settings-model {
+  flex: none;
+  justify-content: flex-end;
+}
+
+.settings-model .model-picker-field {
+  border: 1px solid var(--border);
+  padding: 4px 6px 4px 8px;
 }
 
 .chat-cost {

@@ -16,6 +16,8 @@ const session = (s: Partial<SessionRecord>): SessionRecord => ({
   costUsd: 0,
   error: null,
   forkedFrom: null,
+  model: null,
+  effort: null,
   createdAt: 0,
   updatedAt: 0,
   ...s,

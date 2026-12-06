@@ -5,8 +5,9 @@ import type { Approval, RuntimeEvent } from "../main/agents/runtime";
 import type { SessionRecord } from "../main/agents/store";
 import type { SupervisorState } from "../main/agents/supervisor";
 import type { OverviewColumn, ProjectOverview } from "../main/overview";
+import type { EffortLevel, ModelChoice } from "./models";
 
-export type { ConnectionState };
+export type { ConnectionState, EffortLevel, ModelChoice };
 
 /**
  * The typed boundary between the renderer and the main process. The renderer can only call the
@@ -39,6 +40,8 @@ export interface MainApi {
   /** Checks and stores the key, or forgets it with null. */
   /** Looks for the Claude Code CLI again, e.g. after the user installs it. */
   "settings:checkClaude": () => AppSettingsView;
+  /** The model and effort agents use unless their project or session picks one. */
+  "settings:setDefaults": (patch: Partial<ModelChoice>) => ModelChoice;
   "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
   /** Starts an agent in the project's repository, or resumes or forks one of its sessions. */
   "agents:start": (request: StartAgentRequest) => { ok: true; session: SessionRecord } | { ok: false; error: string };
@@ -53,7 +56,8 @@ export interface MainApi {
   "agents:history": (sessionId: string) => unknown[];
   /** Claims the card and starts a worker on it. `force` takes over a card someone else claimed. */
   "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string };
-  "agents:setModel": (sessionId: string, model: string | null) => void;
+  /** Picks the session's own model or effort (null: the project's default) and applies it to a running session. */
+  "agents:setModel": (sessionId: string, patch: Partial<ModelChoice>) => SessionRecord | null;
   /** Every project with what its agents are doing, for the all-projects board. Connects every board. */
   "overview:get": () => ProjectOverview[];
   /** What the project's agents spent today, and the daily limit, for the title bar. */
@@ -81,6 +85,9 @@ export interface StartAgentRequest {
   fork?: boolean;
   /** With `fork`: the message to fork from. */
   resumeAt?: string;
+  /** The session's own model and effort; a fork keeps its original's unless these are given. */
+  model?: string | null;
+  effort?: EffortLevel | null;
 }
 
 /**
@@ -101,11 +108,16 @@ export interface ProjectSettings {
   pushAfterLanding: boolean;
   /** Run in a worker's worktree before its commit lands, e.g. "bun test"; empty to skip. */
   testCommand: string;
+  /** The project's agents' model and reasoning effort; null for the app's default. */
+  model: string | null;
+  effort: EffortLevel | null;
 }
 
 export interface AppSettingsView {
   /** The Claude Code CLI agents run, and so sign in with; null when it isn't installed. */
   claude: { path: string; version: string } | null;
+  /** The model and effort agents use unless their project or session picks one; null leaves it to Claude Code. */
+  defaults: ModelChoice;
 }
 
 /** Director sessions aren't in a project; they're stored, listed and started under this id. */
@@ -182,6 +194,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:get",
   "settings:setProject",
   "settings:checkClaude",
+  "settings:setDefaults",
   "agents:list",
   "agents:start",
   "agents:send",

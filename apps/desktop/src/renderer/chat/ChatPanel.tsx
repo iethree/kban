@@ -3,16 +3,11 @@ import { ChevronRight, CircleStop, ExternalLink, GitFork, Plus, SendHorizontal, 
 import { Markdown } from "@kban/board-ui/Markdown";
 import { RunBadge, timeAgo } from "@kban/board-ui/ui";
 import type { Approval, DesktopProject, SessionRecord } from "../../ipc/contract";
+import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { kban } from "../bridge";
 import { toolLabel, toolPath, type ChatItem } from "./model";
+import { ModelPicker, useModelDefaults } from "./ModelPicker";
 import { useSession } from "./useSession";
-
-const MODELS = [
-  { id: "", label: "Default model" },
-  { id: "claude-opus-5-5", label: "Opus 5.5" },
-  { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
-  { id: "claude-haiku-5-5", label: "Haiku 5.5" },
-];
 
 /** The project's agent sessions, and a chat with the one picked: streaming replies, tool calls and approvals. */
 export function ChatPanel({
@@ -33,6 +28,9 @@ export function ChatPanel({
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The model and effort for the next new chat; forks keep their original's.
+  const [choice, setChoice] = useState<ModelChoice>(NO_CHOICE);
+  const defaults = useModelDefaults(project.id);
 
   const reload = useCallback(async () => {
     setSessions(await kban.invoke("agents:list", { projectId: project.id }));
@@ -66,7 +64,7 @@ export function ChatPanel({
       projectId: project.id,
       prompt: prompt || undefined,
       title: prompt.split("\n")[0]!.slice(0, 80),
-      ...(fork ? { resume: fork.from, fork: true, resumeAt: fork.at } : {}),
+      ...(fork ? { resume: fork.from, fork: true, resumeAt: fork.at } : choice),
     });
     if (!result.ok) return setError(result.error);
     setSessions((list) => [result.session, ...list.filter((s) => s.id !== result.session.id)]);
@@ -102,11 +100,15 @@ export function ChatPanel({
           key={session.id}
           project={project}
           session={session}
+          defaults={defaults}
           onFork={(at) => void start("", { from: session.id, at })}
         />
       ) : (
         <>
           <SessionList sessions={sessions} onOpen={setSelected} />
+          <div className="chat-controls">
+            <ModelPicker value={choice} inherited={defaults} onChange={(patch) => setChoice((c) => ({ ...c, ...patch }))} />
+          </div>
           <Composer placeholder={placeholder} busy={false} onSend={(text) => void start(text)} />
         </>
       )}
@@ -134,9 +136,20 @@ function SessionList({ sessions, onOpen }: { sessions: SessionRecord[]; onOpen: 
   );
 }
 
-function SessionChat({ project, session, onFork }: { project: DesktopProject; session: SessionRecord; onFork: (at?: string) => void }) {
+function SessionChat({
+  project,
+  session,
+  defaults,
+  onFork,
+}: {
+  project: DesktopProject;
+  session: SessionRecord;
+  /** What the session runs with when it picks nothing. */
+  defaults: ModelChoice;
+  onFork: (at?: string) => void;
+}) {
   const { chat, record, approvals, send } = useSession(session);
-  const [model, setModel] = useState("");
+  const current = record ?? session;
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
@@ -173,21 +186,11 @@ function SessionChat({ project, session, onFork }: { project: DesktopProject; se
       </div>
       {error && <p className="form-error chat-error">{error}</p>}
       <div className="chat-controls">
-        <select
-          className="chat-model"
-          value={model}
-          aria-label="Model"
-          onChange={(e) => {
-            setModel(e.target.value);
-            void kban.invoke("agents:setModel", session.id, e.target.value || null);
-          }}
-        >
-          {MODELS.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
+        <ModelPicker
+          value={{ model: current.model, effort: current.effort }}
+          inherited={defaults}
+          onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
+        />
         <span className="chat-header-fill" />
         {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void open(".")} title="Open the repository">

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { FolderGit2, SquareTerminal, TriangleAlert } from "lucide-react";
 import type { AppSettingsView, DesktopProject, PermissionMode, ProjectSettings } from "../ipc/contract";
+import { NO_CHOICE, type ModelChoice } from "../ipc/models";
 import { kban } from "./bridge";
+import { ModelPicker } from "./chat/ModelPicker";
 
 type Loaded = { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[] };
 
@@ -64,7 +66,7 @@ export function SettingsApp() {
         <div className="desk-titlebar" />
         {data &&
           (current ? (
-            <ProjectSettingsForm key={current.project.id} project={current.project} settings={current.settings} />
+            <ProjectSettingsForm key={current.project.id} project={current.project} settings={current.settings} appDefaults={data.app.defaults} />
           ) : (
             <SignIn app={data.app} />
           ))}
@@ -120,11 +122,28 @@ function SignIn({ app }: { app: AppSettingsView }) {
       <p className="settings-detail">
         To change the account, run <code>claude</code> in a terminal and use <code>/login</code>.
       </p>
+
+      <h2>Model</h2>
+      <ModelRow
+        detail="What agents use unless their project or chat picks something else. Default leaves it to Claude Code's own settings."
+        value={app.defaults}
+        inherited={NO_CHOICE}
+        inheritName="Claude Code default"
+        onChange={(patch) => void kban.invoke("settings:setDefaults", patch)}
+      />
     </section>
   );
 }
 
-function ProjectSettingsForm({ project, settings: initial }: { project: DesktopProject; settings: ProjectSettings }) {
+function ProjectSettingsForm({
+  project,
+  settings: initial,
+  appDefaults,
+}: {
+  project: DesktopProject;
+  settings: ProjectSettings;
+  appDefaults: ModelChoice;
+}) {
   const [settings, setSettings] = useState(initial);
   useEffect(() => setSettings(initial), [initial]);
 
@@ -161,6 +180,15 @@ function ProjectSettingsForm({ project, settings: initial }: { project: DesktopP
           working files without asking. Agents running at the same time each get their own worktree.
         </p>
       )}
+
+      <h2>Model</h2>
+      <ModelRow
+        detail="What this project's agents, the supervisor and its workers use, unless a chat picks something else. Running agents switch when they next start."
+        value={{ model: settings.model, effort: settings.effort }}
+        inherited={appDefaults}
+        inheritName="App default"
+        onChange={(patch) => void update(patch)}
+      />
 
       <h2>Limits</h2>
       <NumberRow
@@ -207,6 +235,31 @@ function ProjectSettingsForm({ project, settings: initial }: { project: DesktopP
         onCommit={(testCommand) => void update({ testCommand })}
       />
     </section>
+  );
+}
+
+/** A model and an effort, each picked or left to the level above. */
+function ModelRow({
+  detail,
+  value,
+  inherited,
+  inheritName,
+  onChange,
+}: {
+  detail: string;
+  value: ModelChoice;
+  inherited: ModelChoice;
+  inheritName: string;
+  onChange: (patch: Partial<ModelChoice>) => void;
+}) {
+  return (
+    <div className="settings-row">
+      <span>
+        <strong>Model and reasoning effort</strong>
+        <span className="settings-detail">{detail}</span>
+      </span>
+      <ModelPicker className="settings-model" value={value} inherited={inherited} inheritName={inheritName} onChange={onChange} />
+    </div>
   );
 }
 

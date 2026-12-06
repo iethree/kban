@@ -2,6 +2,7 @@ import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { PRIORITIES, SIZES, type Card, type Priority, type Size } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type ProjectSettings } from "../../ipc/contract";
+import type { ModelChoice } from "../../ipc/models";
 import type { ProjectOverview } from "../overview";
 import { RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord } from "./store";
@@ -53,7 +54,7 @@ export interface DirectorDeps {
 export class Director {
   constructor(private readonly deps: DirectorDeps) {}
 
-  start(options: { prompt: string; title?: string; resume?: string; fork?: boolean; resumeAt?: string }): SessionRecord {
+  start(options: { prompt: string; title?: string; resume?: string; fork?: boolean; resumeAt?: string } & Partial<ModelChoice>): SessionRecord {
     const { deps } = this;
     return deps.runtime.start({
       projectId: DIRECTOR_PROJECT_ID,
@@ -64,6 +65,8 @@ export class Director {
       prompt: options.prompt,
       ...(options.resume ? { resume: options.resume, fork: !!options.fork } : {}),
       ...(options.resume && options.fork && options.resumeAt ? { resumeAt: options.resumeAt } : {}),
+      ...(options.model !== undefined ? { model: options.model } : {}),
+      ...(options.effort !== undefined ? { effort: options.effort } : {}),
       appendSystemPrompt: DIRECTOR_RULES,
       extra: {
         // No built-in tools: no files, no shell, no web.
