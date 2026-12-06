@@ -246,6 +246,7 @@ app.whenReady().then(async () => {
   handle("settings:get", () => ({
     app: appView(),
     projects: registry.list().map((project) => ({ project, settings: settings.project(project.id) })),
+    director: settings.project(DIRECTOR_PROJECT_ID),
   }));
   handle("settings:setDefaults", (patch) => {
     const next = settings.setDefaults(patch);
@@ -275,6 +276,8 @@ app.whenReady().then(async () => {
     claudeExecutable: () => claude?.path ?? null,
     clientApp: `kban-desktop/${app.getVersion()}`,
     defaults: () => settings.defaults(),
+    // Limits raised or lowered in Settings apply to running sessions from their next turn.
+    settings: (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
   });
   runtime.on((event) => broadcast("agent:event", event));
   const failure = (err: unknown) => {

@@ -42,7 +42,8 @@ export interface MainApi extends TerminalApi {
   /** Reconnects closed boards now, e.g. when the window regains focus. */
   "board:wake": () => void;
   "settings:open": () => void;
-  "settings:get": () => { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[] };
+  /** `director`: the Director's settings, set with "settings:setProject" under DIRECTOR_PROJECT_ID. */
+  "settings:get": () => { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[]; director: ProjectSettings };
   "settings:setProject": (projectId: string, patch: Partial<ProjectSettings>) => ProjectSettings;
   /** Looks for the Claude Code CLI again, e.g. after the user installs it. */
   "settings:checkClaude": () => AppSettingsView;

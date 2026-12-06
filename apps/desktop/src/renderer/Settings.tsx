@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderGit2, Palette, SquareTerminal, TriangleAlert } from "lucide-react";
+import { Compass, FolderGit2, Palette, SquareTerminal, TriangleAlert } from "lucide-react";
 import { PROJECT_COLORS, faviconUrl } from "@kban/shared/colors";
-import type { AppSettingsView, DesktopProject, PermissionMode, ProjectSettings } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type AppSettingsView, type DesktopProject, type PermissionMode, type ProjectSettings } from "../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../ipc/models";
 import { kban } from "./bridge";
 import { ModelPicker } from "./chat/ModelPicker";
 
-type Loaded = { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[] };
+type Loaded = { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[]; director: ProjectSettings };
 
 const MODES: { mode: PermissionMode; label: string; detail: string }[] = [
   { mode: "auto", label: "Auto", detail: "Claude Code's auto mode: agents work without asking, and risky actions are checked first." },
@@ -54,6 +54,14 @@ export function SettingsApp() {
             <Palette size={15} strokeWidth={1.75} />
             <span>Appearance</span>
           </button>
+          <button
+            type="button"
+            className={`desk-project${section === DIRECTOR_PROJECT_ID ? " is-active" : ""}`}
+            onClick={() => setSection(DIRECTOR_PROJECT_ID)}
+          >
+            <Compass size={15} strokeWidth={1.75} />
+            <span>Director</span>
+          </button>
         </nav>
         <div className="desk-section">Projects</div>
         <nav className="desk-projects">
@@ -76,6 +84,8 @@ export function SettingsApp() {
         {data &&
           (current ? (
             <ProjectSettingsForm key={current.project.id} project={current.project} settings={current.settings} appDefaults={data.app.defaults} />
+          ) : section === DIRECTOR_PROJECT_ID ? (
+            <DirectorSettingsForm settings={data.director} appDefaults={data.app.defaults} />
           ) : section === "appearance" ? (
             <Appearance iconColor={data.app.iconColor} />
           ) : (
@@ -187,6 +197,53 @@ function Appearance({ iconColor }: { iconColor: string | null }) {
           />
         ))}
       </div>
+    </section>
+  );
+}
+
+/** The Director's model and spending limits. It has no file or shell tools, so no permissions or landing. */
+function DirectorSettingsForm({ settings: initial, appDefaults }: { settings: ProjectSettings; appDefaults: ModelChoice }) {
+  const [settings, setSettings] = useState(initial);
+  useEffect(() => setSettings(initial), [initial]);
+
+  const update = async (patch: Partial<ProjectSettings>) => {
+    setSettings((s) => ({ ...s, ...patch }));
+    setSettings(await kban.invoke("settings:setProject", DIRECTOR_PROJECT_ID, patch));
+  };
+
+  return (
+    <section className="settings-pane">
+      <h1>Director</h1>
+      <p className="settings-intro">The chat across all your projects. It talks to supervisors and files cards, but never touches a repository.</p>
+
+      <h2>Model</h2>
+      <ModelRow
+        detail="What the Director uses, unless a chat picks something else."
+        value={{ model: settings.model, effort: settings.effort }}
+        inherited={appDefaults}
+        inheritName="App default"
+        onChange={(patch) => void update(patch)}
+      />
+
+      <h2>Limits</h2>
+      <NumberRow
+        label="Spending per session"
+        detail="Stops a Director chat when it costs more than this, in US dollars. Empty for no limit."
+        value={settings.sessionBudgetUsd}
+        min={0}
+        step={0.5}
+        prefix="$"
+        onCommit={(sessionBudgetUsd) => void update({ sessionBudgetUsd })}
+      />
+      <NumberRow
+        label="Spending per day"
+        detail="Stops the Director for the rest of the day once its chats have spent this much. Empty for no limit."
+        value={settings.dailyBudgetUsd}
+        min={0}
+        step={1}
+        prefix="$"
+        onCommit={(dailyBudgetUsd) => void update({ dailyBudgetUsd })}
+      />
     </section>
   );
 }

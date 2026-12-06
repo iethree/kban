@@ -196,7 +196,7 @@ function SessionChat({
         {approvals.map((a) => (
           <ApprovalCard key={a.id} approval={a} />
         ))}
-        {record?.state === "failed" && record.error && <p className="chat-failed">{record.error}</p>}
+        {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p className="chat-failed">{record.error}</p>}
       </div>
       {error && <p className="form-error chat-error">{error}</p>}
       <div className="chat-controls">

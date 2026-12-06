@@ -1,5 +1,5 @@
 import { isColor } from "@kban/shared/colors";
-import type { PermissionMode, ProjectSettings, Workspace, WorkspacePanes } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings, type Workspace, type WorkspacePanes } from "../ipc/contract";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
 import type { SqlDatabase } from "./db";
 
@@ -58,12 +58,19 @@ export function normalizeWorkspace(raw: unknown, base: Workspace = EMPTY_WORKSPA
   };
 }
 
-/** Per-project settings, stored with each project, and the app's defaults for agents. */
+/**
+ * Per-project settings, stored with each project, and the app's defaults for agents. The Director
+ * isn't a project, so its settings (permission mode, model, spending limits) are kept with the app's.
+ */
 export class SettingsStore {
   constructor(private readonly db: SqlDatabase) {}
 
   project(id: string): ProjectSettings {
-    const row = this.db.prepare("SELECT settings FROM projects WHERE id = ?").get(id) as { settings: string } | undefined;
+    const row = (
+      id === DIRECTOR_PROJECT_ID
+        ? this.db.prepare("SELECT value AS settings FROM app_settings WHERE name = 'director_settings'").get()
+        : this.db.prepare("SELECT settings FROM projects WHERE id = ?").get(id)
+    ) as { settings: string } | undefined;
     let stored: unknown = {};
     try {
       stored = JSON.parse(row?.settings ?? "{}");
@@ -74,7 +81,9 @@ export class SettingsStore {
   /** Applies the fields in `patch` and returns the result. */
   setProject(id: string, patch: Partial<ProjectSettings>): ProjectSettings {
     const next = normalizeProjectSettings(patch, this.project(id));
-    this.db.prepare("UPDATE projects SET settings = ? WHERE id = ?").run(JSON.stringify(next), id);
+    if (id === DIRECTOR_PROJECT_ID) {
+      this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('director_settings', ?)").run(JSON.stringify(next));
+    } else this.db.prepare("UPDATE projects SET settings = ? WHERE id = ?").run(JSON.stringify(next), id);
     return next;
   }
 

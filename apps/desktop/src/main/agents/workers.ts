@@ -4,7 +4,7 @@ import { newId } from "@kban/shared/validate";
 import { doneColumnOf, logEntry, progressColumnOf, todoColumnOf } from "@kban/shared/workflow";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { RuntimeError, type AgentRuntime } from "./runtime";
+import { BudgetError, RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord, SessionStore } from "./store";
 import { LandingQueue, Worktrees, type LandResult, type Worktree } from "./worktrees";
 
@@ -114,7 +114,7 @@ export class CardWorkers {
       try {
         this.resume(session, prompt);
       } catch (err) {
-        this.deps.sessions.setState(id, "failed", err instanceof Error ? err.message : String(err));
+        this.deps.sessions.setState(id, err instanceof BudgetError ? "needs-you" : "failed", err instanceof Error ? err.message : String(err));
       }
     }
   }

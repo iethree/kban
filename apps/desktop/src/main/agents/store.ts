@@ -111,9 +111,12 @@ export class SessionStore implements LandingJournal {
     this.db.prepare("UPDATE sessions SET state = ?, error = ?, updated_at = ? WHERE id = ?").run(state, error, this.now(), id);
   }
 
-  /** The SDK reports a running total per query; `cost` is that total plus what earlier queries spent. */
-  setCost(id: string, costUsd: number) {
-    this.db.prepare("UPDATE sessions SET cost_usd = ?, updated_at = ? WHERE id = ?").run(costUsd, this.now(), id);
+  /** Records `usd` spent by the session just now: a row for the day's total, and the session's own total. */
+  addSpend(id: string, usd: number) {
+    if (!(usd > 0)) return;
+    const at = this.now();
+    this.db.prepare("INSERT INTO spend (session_id, at, usd) VALUES (?, ?, ?)").run(id, at, usd);
+    this.db.prepare("UPDATE sessions SET cost_usd = cost_usd + ?, updated_at = ? WHERE id = ?").run(usd, at, id);
   }
 
   /** The session's own model and effort; null goes back to the project's default. */
@@ -125,10 +128,12 @@ export class SessionStore implements LandingJournal {
     this.db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, id);
   }
 
-  /** What the project's sessions have cost since `since` (by when they last ran). */
+  /** What the project's sessions have spent since `since`, by when each turn spent it. */
   spentSince(projectId: string, since: number): number {
     const row = this.db
-      .prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM sessions WHERE project_id = ? AND updated_at >= ?")
+      .prepare(
+        "SELECT COALESCE(SUM(sp.usd), 0) AS total FROM spend sp JOIN sessions s ON s.id = sp.session_id WHERE s.project_id = ? AND sp.at >= ?",
+      )
       .get(projectId, since) as { total: number };
     return row.total;
   }

@@ -86,6 +86,16 @@ const MIGRATIONS = [
      started_at INTEGER NOT NULL,
      PRIMARY KEY (repo, branch)
    )`,
+  // What each turn of a session cost and when, so a day's spending counts only that day's turns.
+  // Earlier sessions' totals are kept as one row on the day each session started.
+  `CREATE TABLE spend (
+     session_id TEXT NOT NULL,
+     at INTEGER NOT NULL,
+     usd REAL NOT NULL
+   );
+   CREATE INDEX spend_at ON spend (at);
+   CREATE INDEX spend_session ON spend (session_id);
+   INSERT INTO spend (session_id, at, usd) SELECT id, created_at, cost_usd FROM sessions WHERE cost_usd > 0`,
 ];
 
 /** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */

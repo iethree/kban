@@ -127,7 +127,7 @@ test("refuses to start without Claude Code or over the daily limit", () => {
 
   const { runtime, store } = setup();
   const s = store.create({ id: "old", projectId: "p1", cardId: null, role: "worker", cwd: "/r", title: "", state: "idle", forkedFrom: null });
-  store.setCost(s.id, 5);
+  store.addSpend(s.id, 5);
   expect(() => runtime.start({ projectId: "p1", cwd: "/r", settings: { ...settings, dailyBudgetUsd: 5 } })).toThrow("spent its $5 for today");
   expect(() => runtime.start({ projectId: "p2", cwd: "/r", settings: { ...settings, dailyBudgetUsd: 5 } })).not.toThrow();
 });
@@ -188,7 +188,7 @@ test("resume continues the same session; fork starts a copy; the session budget 
 
   expect(() => runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, settings })).toThrow("already running");
   runtime.stop(s.id);
-  store.setCost(s.id, 1);
+  store.addSpend(s.id, 0.8);
   expect(() => runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, settings: { ...settings, sessionBudgetUsd: 1 } })).toThrow("limit");
 });
 

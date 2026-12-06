@@ -138,6 +138,22 @@ test("worker updates reach the supervisor as one message", async () => {
   expect(update).toContain("#1 Fix login: finished its turn");
 });
 
+test("the project's daily limit pauses the supervisor, and play refuses until it's raised", async () => {
+  const { supervisor, tools, sessions } = setup({ ...DEFAULT_PROJECT_SETTINGS, dailyBudgetUsd: 0.02 });
+  supervisor.play("p1");
+  await settle();
+  // The worker's turn brings the day to $0.02: the supervisor pauses, saying why.
+  await tools().spawn_worker({ card: 1 });
+  await settle(20);
+  const state = supervisor.state("p1");
+  expect(state).toMatchObject({ status: "paused", reason: expect.stringContaining("spent its $0.02 for today") });
+  const worker = sessions.list({ projectId: "p1" }).find((s) => s.role === "worker")!;
+  expect(worker).toMatchObject({ state: "needs-you", error: expect.stringContaining("for today") });
+  expect(() => supervisor.play("p1")).toThrow("for today");
+  expect(supervisor.state("p1").status).toBe("paused");
+  expect(await tools().message_worker({ card: 1, text: "keep going" })).toContain("for today");
+});
+
 test("cards added to the to-do column reach a running supervisor", async () => {
   const { supervisor, board, supervisorCall } = setup();
   supervisor.play("p1");

@@ -131,7 +131,12 @@ export class Director {
         if (status === "stopped" || !sessionId || !deps.runtime.isLive(sessionId)) {
           return `${p.title}'s supervisor isn't running. Use resume_project to start it, then message it.`;
         }
-        deps.runtime.send(sessionId, `From the director: ${text}`);
+        try {
+          deps.runtime.send(sessionId, `From the director: ${text}`);
+        } catch (err) {
+          // e.g. the project reached its spending limit for today.
+          return `Couldn't message ${p.title}'s supervisor: ${err instanceof Error ? err.message : err}`;
+        }
         return `Sent to ${p.title}'s supervisor.${status === "paused" ? " It's paused, so it won't start new cards until resumed." : ""}`;
       },
       pause_project: async ({ project }) => {

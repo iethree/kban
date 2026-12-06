@@ -33,7 +33,7 @@ export class Presence {
         if (s) this.notify(s.projectId, s.id, `${s.title} needs approval`, `Wants to use ${event.approval.toolName}: ${event.approval.summary}`);
       } else if (event.type === "state") {
         const s = event.session;
-        if (s.state === "needs-you") this.notify(s.projectId, s.id, `${s.title} needs you`, "It asked a question or is waiting for you.");
+        if (s.state === "needs-you") this.notify(s.projectId, s.id, `${s.title} needs you`, s.error ?? "It asked a question or is waiting for you.");
         if (s.state === "failed") this.notify(s.projectId, s.id, `${s.title} stopped`, s.error ?? "It stopped on an error.");
       }
       this.refresh();
