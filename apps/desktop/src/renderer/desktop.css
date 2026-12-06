@@ -861,6 +861,26 @@ body.is-resizing-panes .desk-split-pane {
   flex: 1;
 }
 
+/* The open session's name: takes the room it needs and truncates past it. */
+.chat-header-title {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-header-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-header-title.is-supervisor svg {
+  flex: none;
+  color: var(--accent);
+}
+
 .chat-back {
   transform: rotate(180deg);
 }

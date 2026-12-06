@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { addUserMessage, applyMessage, EMPTY_CHAT, supervisorFirst, toolLabel, toolPath, type ChatState } from "../src/renderer/chat/model";
+import { addUserMessage, applyMessage, EMPTY_CHAT, sessionTitle, supervisorFirst, toolLabel, toolPath, type ChatState } from "../src/renderer/chat/model";
 
 const apply = (state: ChatState, ...messages: unknown[]) => messages.reduce<ChatState>((s, m) => applyMessage(s, m), state);
 
@@ -79,4 +79,10 @@ test("the sessions list puts the supervisor first and keeps the rest in order", 
   ];
   expect(supervisorFirst(sessions).map((s) => s.id)).toEqual(["s", "a", "b", "c"]);
   expect(supervisorFirst([])).toEqual([]);
+});
+
+test("a session's title, or a stand-in when it has none", () => {
+  expect(sessionTitle({ title: "Fix the login form" })).toBe("Fix the login form");
+  expect(sessionTitle({ title: "" })).toBe("Untitled session");
+  expect(sessionTitle({ title: "   " })).toBe("Untitled session");
 });

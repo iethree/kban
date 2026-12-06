@@ -149,6 +149,11 @@ export function supervisorFirst<T extends { role: string }>(sessions: T[]): T[] 
   return [...sessions.filter((s) => s.role === "supervisor"), ...sessions.filter((s) => s.role !== "supervisor")];
 }
 
+/** The name a session goes by in the sessions list and the chat header. */
+export function sessionTitle(session: { title: string }): string {
+  return session.title.trim() || "Untitled session";
+}
+
 /** A short label for a tool call: the command, the file or the search. */
 export function toolLabel(name: string, input: Record<string, unknown>): string {
   const s = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");

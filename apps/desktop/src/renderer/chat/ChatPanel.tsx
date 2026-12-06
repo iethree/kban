@@ -5,7 +5,7 @@ import { RunBadge, timeAgo } from "@kban/board-ui/ui";
 import type { Approval, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { kban } from "../bridge";
-import { supervisorFirst, toolLabel, toolPath, type ChatItem } from "./model";
+import { sessionTitle, supervisorFirst, toolLabel, toolPath, type ChatItem } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
 import { UsageMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
@@ -76,10 +76,15 @@ export function ChatPanel({
     <aside className="chat" aria-label="Agent chat">
       <header className="chat-header">
         {session ? (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(null)} title="All sessions">
-            <ChevronRight size={14} className="chat-back" />
-            Sessions
-          </button>
+          <>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(null)} title="All sessions" aria-label="All sessions">
+              <ChevronRight size={14} className="chat-back" />
+            </button>
+            <strong className={`chat-header-title${session.role === "supervisor" ? " is-supervisor" : ""}`} title={sessionTitle(session)}>
+              {session.role === "supervisor" && <Radar size={13} aria-label="Supervisor" />}
+              <span>{sessionTitle(session)}</span>
+            </strong>
+          </>
         ) : (
           <strong>{title}</strong>
         )}
@@ -132,7 +137,7 @@ function SessionList({ sessions, onOpen }: { sessions: SessionRecord[]; onOpen: 
                 Supervisor
               </span>
             )}
-            <span className="chat-session-title">{s.title || "Untitled session"}</span>
+            <span className="chat-session-title">{sessionTitle(s)}</span>
             <span className="chat-session-meta">
               <RunBadge run={{ state: s.state, sessionId: s.id, machine: "", person: "", updatedAt: s.updatedAt }} />
               {s.costUsd > 0 && <span>${s.costUsd.toFixed(2)}</span>}
