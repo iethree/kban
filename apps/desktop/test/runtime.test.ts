@@ -5,6 +5,7 @@ import { migrate } from "../src/main/db";
 import { AgentRuntime, RuntimeError, sdkPermissionMode, summarizeTool, type QueryFn, type RuntimeEvent } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+import { preToolUse } from "./auto-approve";
 import { NO_CHOICE, type ModelChoice } from "../src/ipc/models";
 
 /**
@@ -324,4 +325,22 @@ test("summarizeTool", () => {
   expect(summarizeTool("Bash", { command: "ls\n  -la" })).toBe("Bash: ls -la");
   expect(summarizeTool("Edit", { file_path: "/a.ts" })).toBe("Edit: /a.ts");
   expect(summarizeTool("TodoWrite", {})).toBe("TodoWrite");
+});
+
+test("a worker can't push even in full auto, and isn't asked about it; other sessions aren't guarded", async () => {
+  const { runtime, calls } = setup();
+  const settings = { ...DEFAULT_PROJECT_SETTINGS, permissionMode: "fullAuto" as const };
+  runtime.start({ projectId: "p1", cwd: "/repo", settings, role: "worker" });
+  runtime.start({ projectId: "p1", cwd: "/repo", settings, role: "supervisor" });
+  const [worker, supervisor] = calls.map((c) => c.options);
+  expect(worker!.permissionMode).toBe("bypassPermissions");
+  expect(await preToolUse(worker!, "Bash", { command: "git push --force" }, "/repo")).toMatchObject({ decision: "deny", reason: expect.stringContaining("Blocked by the kban app") });
+  expect(await preToolUse(worker!, "Bash", { command: "git status" }, "/repo")).toBeNull();
+  const asked = await worker!.canUseTool!("Bash", { command: "git push" }, { signal: new AbortController().signal, toolUseID: "t1" } as never);
+  expect(asked).toMatchObject({ behavior: "deny", message: expect.stringContaining("can't push") });
+  expect(runtime.pendingApprovals()).toEqual([]);
+  expect(Object.values(worker!.env!)).toContain("url.kban-push-blocked::.pushInsteadOf");
+
+  expect(await preToolUse(supervisor!, "Bash", { command: "git push" }, "/repo")).toBeNull();
+  expect(Object.values(supervisor!.env!)).not.toContain("url.kban-push-blocked::.pushInsteadOf");
 });

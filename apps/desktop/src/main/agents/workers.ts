@@ -298,6 +298,14 @@ export class CardWorkers {
         appendSystemPrompt: workerRules(settings, worktree, extraInstructions),
         // The board tools never need the user's approval.
         autoApprove: BOARD_TOOL_NAMES,
+        // No pushes and no changes to the branch work lands on, whatever the permission mode. In the main
+        // checkout the worker commits on the checked-out branch, so only its history is protected there.
+        gitGuard: {
+          root: worktree?.path ?? project.repoPath,
+          base: worktree?.target ?? null,
+          worktree: !!worktree,
+          allowPush: !worktree && settings.pushAfterLanding,
+        },
         extra: {
           mcpServers: { kban: deps.mcpServer(handlers) },
         },

@@ -6,7 +6,7 @@ import type { Doc, Op } from "@kban/shared/types";
 import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
-import { autoApproved } from "./auto-approve";
+import { autoApproved, preToolUse } from "./auto-approve";
 import { BOARD_TOOL_NAMES, boardTools, CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 
@@ -220,6 +220,18 @@ test("a second worker gets its own worktree, and card_done lands its commit", as
     expect(second.cwd).toBe(wt.path);
     expect((calls[1]!.options.systemPrompt as { append: string }).append).toContain("worktree on branch kban/2-second-card");
 
+    // Neither worker can push; the second can't touch main, or the main checkout, from its worktree.
+    const bash = (n: number, command: string, cwd: string) => preToolUse(calls[n]!.options, "Bash", { command }, cwd);
+    expect(await bash(0, "git push origin main", repo)).toMatchObject({ decision: "deny" });
+    expect(await bash(1, "git push origin HEAD", wt.path)).toMatchObject({ decision: "deny", reason: expect.stringContaining("onto main") });
+    expect(await bash(1, "git checkout main", wt.path)).toMatchObject({ decision: "deny" });
+    expect(await bash(1, "git branch -f main HEAD", wt.path)).toMatchObject({ decision: "deny" });
+    expect(await bash(1, `git -C ${repo} reset --hard HEAD~1`, wt.path)).toMatchObject({ decision: "deny" });
+    expect(await bash(1, "git add . && git commit -m 'second card'", wt.path)).toBeNull();
+    expect(await bash(0, "git commit --amend --no-edit", repo)).toMatchObject({ decision: "deny" });
+    expect(await bash(0, "git commit -m 'first card'", repo)).toBeNull();
+    for (const call of calls) expect(Object.values(call.options.env!)).toContain("url.kban-push-blocked::.pushInsteadOf");
+
     // Without a commit, it can't land: the user is asked.
     expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("didn't land");
     expect(board.doc.cards.c2!.description).toContain("Landing failed");
@@ -235,6 +247,15 @@ test("a second worker gets its own worktree, and card_done lands its commit", as
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test("a worker in the main checkout may push when the project pushes after landing, but never force", async () => {
+  const { workers, calls } = setup(undefined, "/repo", { ...DEFAULT_PROJECT_SETTINGS, pushAfterLanding: true });
+  await workers.start("p1", "c1");
+  const opts = calls[0]!.options;
+  expect(await preToolUse(opts, "Bash", { command: "git push origin main" }, "/repo")).toBeNull();
+  expect(await preToolUse(opts, "Bash", { command: "git push --force origin main" }, "/repo")).toMatchObject({ decision: "deny" });
+  expect(Object.values(opts.env!)).not.toContain("url.kban-push-blocked::.pushInsteadOf");
 });
 
 test("won't start more workers than the project allows", async () => {

@@ -12,6 +12,7 @@ import type { PermissionMode, ProjectSettings } from "../../ipc/contract";
 import { homedir } from "node:os";
 import { applyRateLimitInfo, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, resolveChoice, type EffortLevel, type ModelChoice } from "../../ipc/models";
+import { blockPushEnv, checkToolUse, gitProbe, type GitGuard } from "./git-guard";
 import { startOfDay, type SessionRecord, type SessionRole, type SessionState, type SessionStore } from "./store";
 
 /** `query` from the Agent SDK; tests pass a fake. */
@@ -77,6 +78,11 @@ export interface StartOptions {
    * rather than `allowedTools`, which would keep `canUseTool` from ever seeing them (and the SDK warns about that).
    */
   autoApprove?: string[];
+  /**
+   * Keeps a worker from pushing or changing the branch its work lands on, in every permission mode.
+   * A worker started without one gets the strictest guard: no pushes, and the checked-out branch protected.
+   */
+  gitGuard?: GitGuard;
   /** Extra SDK options, e.g. MCP servers or subagents for the supervisor. */
   extra?: Partial<Options>;
 }
@@ -228,8 +234,22 @@ export class AgentRuntime {
     const inbox = new Inbox();
     const approvals = new Map<string, (result: PermissionResult) => void>();
 
-    const canUseTool: CanUseTool = (toolName, input, { signal }) =>
-      new Promise<PermissionResult>((resolve) => {
+    const guard: GitGuard | null =
+      options.gitGuard ?? (store.get(id)!.role === "worker" ? { root: options.cwd, base: null, worktree: false, allowPush: false } : null);
+    const probe = guard ? gitProbe(guard.root) : null;
+    const guardDenies = (toolName: string, input: Record<string, unknown>, cwd: string) =>
+      guard ? checkToolUse(toolName, input, cwd, guard, probe!) : Promise.resolve(null);
+    const guardTool: HookCallback = async (input) => {
+      if (input.hook_event_name !== "PreToolUse") return {};
+      const reason = await guardDenies(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, input.cwd || options.cwd);
+      return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
+    };
+
+    const canUseTool: CanUseTool = async (toolName, input, { signal }) => {
+      // The hook already refuses these; this is a second check before the user is asked.
+      const denied = await guardDenies(toolName, input, options.cwd);
+      if (denied) return { behavior: "deny", message: denied };
+      return new Promise<PermissionResult>((resolve) => {
         const approval: Approval = { id: crypto.randomUUID(), sessionId: id, toolName, input, summary: summarizeTool(toolName, input) };
         const finish = (result: PermissionResult) => {
           if (!approvals.delete(approval.id)) return;
@@ -244,6 +264,7 @@ export class AgentRuntime {
         this.setState(id, "needs-you");
         this.emit({ type: "approval", approval });
       });
+    };
 
     const logTool: HookCallback = async (input) => {
       if (input.hook_event_name === "PostToolUse" || input.hook_event_name === "PostToolUseFailure") {
@@ -273,7 +294,11 @@ export class AgentRuntime {
       includePartialMessages: true,
       hooks: {
         ...options.extra?.hooks,
-        ...(autoApprove.size ? { PreToolUse: [...(options.extra?.hooks?.PreToolUse ?? []), { hooks: [approveOwnTools] }] } : {}),
+        PreToolUse: [
+          ...(guard ? [{ hooks: [guardTool] }] : []),
+          ...(options.extra?.hooks?.PreToolUse ?? []),
+          ...(autoApprove.size ? [{ hooks: [approveOwnTools] }] : []),
+        ],
         PostToolUse: [...(options.extra?.hooks?.PostToolUse ?? []), { hooks: [logTool] }],
         PostToolUseFailure: [...(options.extra?.hooks?.PostToolUseFailure ?? []), { hooks: [logTool] }],
       },
@@ -282,6 +307,7 @@ export class AgentRuntime {
       settingSources: ["user", "project", "local"],
       env: {
         ...process.env,
+        ...(guard && !guard.allowPush ? blockPushEnv(process.env) : {}),
         CLAUDE_AGENT_SDK_CLIENT_APP: this.deps.clientApp,
       },
       ...(sessionBudgetUsd !== null ? { maxBudgetUsd: sessionBudgetUsd - record.costUsd } : {}),
