@@ -130,6 +130,18 @@ test("card_done logs the summary and moves the card to done", async () => {
   expect(board.doc.cards.c1!.description).toMatch(/claude — done:\*\* Fixed in abc123/);
 });
 
+test("card_follow_up adds a to-do card assigned to the user and notes it on the worker's card", async () => {
+  const { workers, board, calls } = setup({ name: "card_follow_up", args: { title: "Deploy the login fix", description: "Run `bun run deploy`." } });
+  await workers.start("p1", "c1");
+  await settle();
+  expect((calls[0]!.options.systemPrompt as { append: string }).append).toContain("card_follow_up");
+  const added = Object.values(board.doc.cards).find((c) => c.title === "Deploy the login fix")!;
+  expect(added).toMatchObject({ number: 2, assignee: "ryan" });
+  expect(added.description).toBe("Run `bun run deploy`.\n\nFollow-up from #1 Fix login.");
+  expect(board.doc.columns.find((c) => c.id === "todo")!.cardIds).toContain(added.id);
+  expect(board.doc.cards.c1!.description).toContain("Follow-up for ryan: #2 Deploy the login fix");
+});
+
 test("request_human puts the question on the card and leaves the session needing the user", async () => {
   const { workers, sessions, board } = setup({ name: "request_human", args: { question: "Which login flow?" } });
   const s = await workers.start("p1", "c1");

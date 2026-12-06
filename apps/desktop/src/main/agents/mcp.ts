@@ -23,6 +23,12 @@ export function boardMcpServer(sdk: typeof Sdk, handlers: BoardToolHandlers) {
         async (args) => text(await handlers.card_done(args)),
       ),
       tool(
+        "card_follow_up",
+        "Add a card for follow-up work only the user can do once your change lands (e.g. deploying), assigned to them, in the to-do column. Say exactly what to do in the description. Returns the new card's number.",
+        { title: z.string().min(1).max(200), description: z.string().max(20000) },
+        async (args) => text(await handlers.card_follow_up(args)),
+      ),
+      tool(
         "ask_supervisor",
         "Ask the project's supervisor a question when you're blocked or need a decision about this card. Returns the answer, or says it went to the user.",
         { question: z.string().min(1).max(4000) },

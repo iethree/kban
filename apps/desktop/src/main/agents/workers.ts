@@ -1,5 +1,6 @@
 import type { Card, Doc, Op } from "@kban/shared/types";
-import { doneColumnOf, logEntry, progressColumnOf } from "@kban/shared/workflow";
+import { newId } from "@kban/shared/validate";
+import { doneColumnOf, logEntry, progressColumnOf, todoColumnOf } from "@kban/shared/workflow";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { RuntimeError, type AgentRuntime } from "./runtime";
@@ -10,6 +11,7 @@ import { LandingQueue, Worktrees, type LandResult, type Worktree } from "./workt
 export interface BoardToolHandlers {
   card_log(args: { text: string }): Promise<string>;
   card_done(args: { summary: string }): Promise<string>;
+  card_follow_up(args: { title: string; description: string }): Promise<string>;
   ask_supervisor(args: { question: string }): Promise<string>;
   request_human(args: { question: string }): Promise<string>;
 }
@@ -40,7 +42,7 @@ export interface WorkerDeps {
   land?: (repo: string, worktree: Worktree, settings: ProjectSettings) => Promise<LandResult>;
 }
 
-export const BOARD_TOOL_NAMES = ["card_log", "card_done", "ask_supervisor", "request_human"].map((t) => `mcp__kban__${t}`);
+export const BOARD_TOOL_NAMES = ["card_log", "card_done", "card_follow_up", "ask_supervisor", "request_human"].map((t) => `mcp__kban__${t}`);
 
 /** Starts agents on cards and keeps each card's run badge in step with its session. */
 export class CardWorkers {
@@ -234,6 +236,31 @@ export function boardTools(
       if (done) board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: done.id, index: 0 });
       return `Moved #${card()?.number} to ${done?.name ?? "done"}. You're finished: end your turn.`;
     },
+    async card_follow_up({ title, description }) {
+      if (!board.online(projectId)) return offline;
+      const doc = board.doc(projectId);
+      const from = card();
+      if (!doc || !from) return "The card isn't on the board any more.";
+      const column = todoColumnOf(doc.columns);
+      if (!column) return "The board has no columns to put a card in.";
+      const id = newId();
+      board.dispatch(projectId, {
+        type: "addCard",
+        columnId: column.id,
+        card: {
+          id,
+          title: title.trim(),
+          description: `${description.trim()}\n\nFollow-up from #${from.number} ${from.title}.`.trim(),
+          priority: "none",
+          size: "none",
+          assignee: ctx.person,
+        },
+      });
+      const added = board.doc(projectId)?.cards[id];
+      if (!added) return "The card couldn't be added (the board may be full).";
+      append(`Follow-up for ${ctx.person}: #${added.number} ${added.title}`);
+      return `Added #${added.number} ${added.title} to ${column.name}, assigned to ${ctx.person}. Mention it in your card_done summary.`;
+    },
     async ask_supervisor({ question }) {
       if (!ctx.askSupervisor) return askHuman(question);
       try {
@@ -270,6 +297,7 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
         ? "- Push the branch after committing."
         : "- Don't push.",
     "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash) when you've finished.",
+    "- If the change needs something from the user after it lands that you can't do yourself (deploying, a release, setting a secret, running a migration against a real database, a manual check), call card_follow_up to make a card for it, assigned to them, saying exactly what to do and why. Mention the new card in your card_done summary. Don't make follow-up cards for work you could do yourself.",
     "- If you're blocked or need a decision, use ask_supervisor, or request_human for things only the user can decide, then end your turn.",
     extra ?? "",
   ]
