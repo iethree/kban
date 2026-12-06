@@ -15,7 +15,16 @@ const MODELS = [
 ];
 
 /** The project's agent sessions, and a chat with the one picked: streaming replies, tool calls and approvals. */
-export function ChatPanel({ project, onClose }: { project: DesktopProject; onClose: () => void }) {
+export function ChatPanel({
+  project,
+  focus,
+  onClose,
+}: {
+  project: DesktopProject;
+  /** A session to show, e.g. one just started from a card. A new object each time, so the same id can be shown again. */
+  focus?: { id: string } | null;
+  onClose: () => void;
+}) {
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +46,12 @@ export function ChatPanel({ project, onClose }: { project: DesktopProject; onClo
       }
     });
   }, [project.id, reload]);
+
+  useEffect(() => {
+    if (!focus) return;
+    setSelected(focus.id);
+    void reload();
+  }, [focus, reload]);
 
   const session = sessions.find((s) => s.id === selected) ?? null;
 

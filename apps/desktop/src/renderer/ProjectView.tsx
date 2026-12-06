@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bot, ExternalLink, KeyRound, WifiOff } from "lucide-react";
+import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { LIMITS } from "@kban/shared/types";
 import { projectPath, type ProjectRoute } from "@kban/shared/urls";
@@ -46,6 +47,7 @@ export function ProjectView({
       return true;
     }
   });
+  const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
   const toggleChat = (open: boolean) => {
     setChatOpen(open);
     try {
@@ -174,6 +176,19 @@ export function ProjectView({
             cards={doc.cards}
             dispatch={dispatch}
             onClose={() => setOpenCardId(null)}
+            actions={
+              readOnly ? null : (
+                <CardAgent
+                  projectId={project.id}
+                  card={openCardEntry.card}
+                  onOpenSession={(id) => {
+                    setOpenCardId(null);
+                    toggleChat(true);
+                    setFocusSession({ id });
+                  }}
+                />
+              )
+            }
           />
         )}
 
@@ -181,7 +196,7 @@ export function ProjectView({
           <EnterKeyDialog problem={keyProblem} onKey={setKey} onClose={() => setEnterKeyOpen(false)} />
         )}
       </div>
-      {chatOpen && <ChatPanel project={project} onClose={() => toggleChat(false)} />}
+      {chatOpen && <ChatPanel project={project} focus={focusSession} onClose={() => toggleChat(false)} />}
       </div>
     </ReadOnlyContext.Provider>
   );

@@ -22,7 +22,7 @@ for (const [entry, name] of [
 ] as const) {
   // The Agent SDK stays in node_modules: it finds Claude Code's binary relative to its own files.
   const result = await build(
-    { entrypoints: [entry], target: "node", format: "cjs", external: ["electron", "@anthropic-ai/claude-agent-sdk"] },
+    { entrypoints: [entry], target: "node", format: "cjs", external: ["electron", "@anthropic-ai/claude-agent-sdk", "zod"] },
     name,
   );
   await Bun.write(`dist/${name}`, result.outputs[0]!);

@@ -13,6 +13,9 @@ import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { apiKeyFormatProblem, checkApiKey, SettingsStore } from "./settings";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore } from "./agents/store";
+import { CardWorkers } from "./agents/workers";
+import { boardMcpServer } from "./agents/mcp";
+import { hostname, userInfo } from "node:os";
 
 app.setName("kban");
 // A separate profile for development and checks, so they don't touch the real one.
@@ -257,6 +260,28 @@ app.whenReady().then(async () => {
   handle("agents:approvals", () => runtime.pendingApprovals());
   handle("agents:respond", (approvalId, allow, message) => runtime.respond(approvalId, allow, message));
   handle("agents:toolCalls", (id) => sessions.toolCalls(id));
+  const workers = new CardWorkers({
+    runtime,
+    sessions,
+    board: {
+      doc: (id) => boards.open(id).doc,
+      online: (id) => boards.status(id) === "open",
+      dispatch: (id, op) => boards.dispatch(id, op),
+    },
+    project: (id) => registry.get(id),
+    settings: (id) => settings.project(id),
+    agentName: "claude",
+    person: userInfo().username,
+    machine: hostname().replace(/\.local$/, ""),
+    mcpServer: (handlers) => boardMcpServer(sdk, handlers),
+  });
+  handle("agents:startCard", (projectId, cardId, force) => {
+    try {
+      return { ok: true, session: workers.start(projectId, cardId, { force: !!force }) };
+    } catch (err) {
+      return failure(err);
+    }
+  });
   handle("agents:history", async (id) => {
     const session = sessions.get(id);
     if (!session) return [];

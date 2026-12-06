@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Trash2, X } from "lucide-react";
 import { LIMITS, PRIORITIES, SIZES, type Card, type CardFields, type Column, type Op } from "@kban/shared/types";
 import { useReadOnly } from "./lib/readonly";
@@ -14,7 +14,10 @@ export function CardModal({
   cards,
   dispatch,
   onClose,
+  actions,
 }: {
+  /** Extra controls at the top of the side panel, e.g. the desktop app's agent buttons. */
+  actions?: ReactNode;
   card: Card;
   column: Column;
   columns: Column[];
@@ -73,6 +76,7 @@ export function CardModal({
           </div>
 
           <aside className="card-modal-side">
+            {actions}
             <div className="side-field">
               <span className="side-label">Status</span>
               <select

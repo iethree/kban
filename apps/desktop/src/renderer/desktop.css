@@ -762,3 +762,19 @@ textarea,
   font: inherit;
   resize: none;
 }
+
+.card-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-agent .btn {
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.card-agent-error {
+  margin: 0 !important;
+  font-size: 12px !important;
+}

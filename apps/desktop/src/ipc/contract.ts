@@ -47,6 +47,8 @@ export interface MainApi {
   "agents:toolCalls": (sessionId: string) => { tool: string; summary: string; ok: boolean; at: number }[];
   /** The session's saved transcript, oldest first: SDK user and assistant messages. */
   "agents:history": (sessionId: string) => unknown[];
+  /** Claims the card and starts a worker on it. `force` takes over a card someone else claimed. */
+  "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string };
   "agents:setModel": (sessionId: string, model: string | null) => void;
   /** Opens a file or folder in the repository with its default app. Paths outside the repository are refused. */
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
@@ -165,6 +167,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:respond",
   "agents:toolCalls",
   "agents:history",
+  "agents:startCard",
   "agents:setModel",
   "app:openPath",
 ] satisfies InvokeChannel[];

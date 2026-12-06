@@ -3,6 +3,7 @@
  * resolution and output formatting. Kept free of I/O so it can be unit tested.
  */
 import type { ActivityEntry } from "@kban/shared/activity";
+import { doneColumnOf, logEntry, progressColumnOf, timestamp, todoColumnOf } from "@kban/shared/workflow";
 import { PRIORITIES, SIZES, type Card, type Priority, type Size } from "@kban/shared/types";
 import { parseProjectRef as parseSharedRef, projectPath } from "@kban/shared/urls";
 import type { ExportedProject } from "@kban/shared/validate";
@@ -137,24 +138,19 @@ export function findColumn(board: ExportedProject, name: string): ExportedColumn
   throw new CliError(`No column "${name}". Columns: ${columns.map((c) => c.name).join(", ")}`, 2);
 }
 
-function columnLike(board: ExportedProject, pattern: RegExp, fallback: (cols: ExportedColumn[]) => ExportedColumn | undefined) {
-  const columns = board.project.columns;
-  const column = columns.find((c) => pattern.test(c.name)) ?? fallback(columns);
+function required<C>(column: C | undefined): C {
   if (!column) throw new CliError("This project has no columns.");
   return column;
 }
 
 /** Where `next` looks for work: a column named like "Todo"/"Next"/"Ready", else the first column. */
-export const todoColumn = (board: ExportedProject) =>
-  columnLike(board, /\b(to[ -]?do|next|up next|ready|selected)\b/i, (cols) => cols[0]);
+export const todoColumn = (board: ExportedProject) => required(todoColumnOf(board.project.columns));
 
 /** Where `start` moves cards: a column named like "In progress"/"Doing", else the second column. */
-export const progressColumn = (board: ExportedProject) =>
-  columnLike(board, /progress|doing|active|working|wip|started/i, (cols) => cols[1] ?? cols[0]);
+export const progressColumn = (board: ExportedProject) => required(progressColumnOf(board.project.columns));
 
 /** Where `done` moves cards: a column named like "Done"/"Complete", else the last column. */
-export const doneColumn = (board: ExportedProject) =>
-  columnLike(board, /\b(done|complete|completed|finished|shipped|closed|released)\b/i, (cols) => cols.at(-1));
+export const doneColumn = (board: ExportedProject) => required(doneColumnOf(board.project.columns));
 
 const PRIORITY_RANK: Record<Priority, number> = { high: 0, medium: 1, low: 2, none: 3 };
 
@@ -207,7 +203,6 @@ export function formatBoard(board: ExportedProject, ref: ProjectRef, s: Style = 
   return lines.join("\n");
 }
 
-export const timestamp = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
 export function formatCard(card: BoardCard, ref: ProjectRef, projectTitle: string, s: Style = plain): string {
   const label = (text: string) => s.dim(text.padEnd(10));
@@ -267,11 +262,6 @@ export function formatActivity(e: ActivityEntry, s: Style = plain): string {
 }
 
 /** A progress note appended to a card: "**2026-10-15 14:03 UTC · claude:** text". */
-export function logEntry(text: string, who: string, now = Date.now(), label = ""): string {
-  const body = text.trim();
-  const head = `**${timestamp(now)} · ${who}${label ? ` — ${label}` : ""}:**`;
-  return body.includes("\n") ? `${head}\n\n${body}` : `${head} ${body}`;
-}
 
 /**
  * Help, colored by line shape so the text itself stays the single source:
@@ -378,3 +368,5 @@ function helpBody(origin: string): string {
     `Update: curl -fsSL ${origin}/install | sh     API reference: ${origin}/llms.txt`,
   ].join("\n");
 }
+
+export { logEntry, timestamp };

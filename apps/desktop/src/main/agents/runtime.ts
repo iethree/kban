@@ -120,6 +120,8 @@ interface Live {
 export class AgentRuntime {
   private live = new Map<string, Live>();
   private pending = new Map<string, Approval>();
+  /** Sessions that asked the user something: their turn ends as "needs-you", not "idle". */
+  private held = new Set<string>();
   private listeners = new Set<(event: RuntimeEvent) => void>();
 
   constructor(
@@ -269,6 +271,7 @@ export class AgentRuntime {
     const live = this.live.get(sessionId);
     if (!live) throw new RuntimeError("That session isn't running. Resume it first.");
     live.inbox.push(text);
+    this.held.delete(sessionId);
     this.setState(sessionId, "running");
   }
 
@@ -294,6 +297,11 @@ export class AgentRuntime {
 
   async setPermissionMode(sessionId: string, mode: PermissionMode) {
     await this.live.get(sessionId)?.query.setPermissionMode(sdkPermissionMode(mode).permissionMode);
+  }
+
+  /** The session asked the user a question: when its turn ends, it waits as "needs-you". */
+  holdForUser(sessionId: string) {
+    this.held.add(sessionId);
   }
 
   /** Switches the model for the session's next turns; undefined goes back to the default. */
@@ -362,6 +370,7 @@ export class AgentRuntime {
           if (message.subtype === "error_max_budget_usd") this.setState(id, "failed", "Stopped at the session's spending limit.");
           else if (message.subtype !== "success") this.setState(id, "failed", message.errors?.join("\n") || message.subtype);
           else if (message.is_error) this.setState(id, "failed", turnError ?? message.result);
+          else if (this.held.delete(id)) this.setState(id, "needs-you");
           else this.setState(id, live.approvals.size ? "needs-you" : "idle");
           turnError = null;
         } else if (message.type === "assistant" && message.error) {
