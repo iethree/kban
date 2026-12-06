@@ -28,7 +28,7 @@ jobs:
       # The desktop app's workspace pulls in Electron; its tests don't need the binary.
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: oven-sh/setup-bun@v2
         with:
