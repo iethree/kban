@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Modal } from "@kban/board-ui/ui";
 import type { AddProjectRequest, DesktopProject, FolderInfo } from "../ipc/contract";
+import { planFolders, planRequest } from "./add-projects";
 import { kban } from "./bridge";
 
 type Mode = "link-file" | "new" | "existing";
@@ -148,5 +149,121 @@ function Choice({ mode, current, set, label }: { mode: Mode; current: Mode; set:
     <button type="button" role="radio" aria-checked={mode === current} className="desk-segmented-item" onClick={() => set(mode)}>
       {label}
     </button>
+  );
+}
+
+type RowState = { status: "waiting" } | { status: "adding" } | { status: "added" } | { status: "failed"; error: string };
+
+/**
+ * Adds several folders at once: each linked folder connects to the board in its .kban file, and each
+ * other repository gets a new board (named after the folder unless the user renames it). Folders that
+ * can't be added are listed and skipped.
+ */
+export function AddProjectsDialog({
+  folders,
+  onClose,
+}: {
+  folders: FolderInfo[];
+  /** Called once the dialog closes, with the projects it added. */
+  onClose: (added: { project: DesktopProject; keyInHistory: boolean }[]) => void;
+}) {
+  const [plans, setPlans] = useState(() => planFolders(folders));
+  const [rows, setRows] = useState<RowState[]>(() => plans.map(() => ({ status: "waiting" })));
+  const [added, setAdded] = useState<{ project: DesktopProject; keyInHistory: boolean }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const pending = plans.filter((plan, i) => plan.action !== "skip" && rows[i]!.status !== "added").length;
+  const finished = rows.some((r) => r.status === "added" || r.status === "failed");
+
+  const setRow = (index: number, row: RowState) => setRows((all) => all.map((r, i) => (i === index ? row : r)));
+
+  const submit = async () => {
+    setBusy(true);
+    const done: typeof added = [];
+    for (const [index, plan] of plans.entries()) {
+      const request = planRequest(plan);
+      if (!request || rows[index]!.status === "added") continue;
+      setRow(index, { status: "adding" });
+      try {
+        const result = await kban.invoke("projects:add", request);
+        if (result.ok) {
+          done.push({ project: result.project, keyInHistory: result.keyInHistory });
+          setRow(index, { status: "added" });
+        } else {
+          setRow(index, { status: "failed", error: result.needsKey ? `${result.error} Add this folder on its own to enter the key.` : result.error });
+        }
+      } catch (err) {
+        setRow(index, { status: "failed", error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    setBusy(false);
+    const all = [...added, ...done];
+    setAdded(all);
+    // Close by itself when everything went in; otherwise leave the failures on screen.
+    if (done.length === plans.filter((p) => p.action !== "skip").length - added.length) onClose(all);
+  };
+
+  return (
+    <Modal open onClose={() => onClose(added)} className="add-project-modal" dismissible={!busy}>
+      <form
+        className="modal-panel"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy && pending > 0) void submit();
+        }}
+      >
+        <header className="modal-header">
+          <h2>Add {folders.length} folders</h2>
+        </header>
+        <ul className="add-projects-list">
+          {plans.map((plan, i) => {
+            const row = rows[i]!;
+            return (
+              <li key={`${plan.folder.path}-${i}`} className={`add-projects-row${plan.action === "skip" ? " is-skipped" : ""}`}>
+                <div className="add-projects-folder">
+                  <strong>{plan.folder.name}</strong>
+                  <span className="add-project-path">{plan.folder.path}</span>
+                </div>
+                <div className="add-projects-board">
+                  {plan.action === "skip" ? (
+                    <span>{plan.reason}</span>
+                  ) : row.status === "added" ? (
+                    <span className="add-projects-ok">Added</span>
+                  ) : row.status === "adding" ? (
+                    <span>Adding…</span>
+                  ) : plan.action === "link-file" ? (
+                    <span title={plan.folder.link?.project}>Board in .kban</span>
+                  ) : (
+                    <input
+                      aria-label={`Board name for ${plan.folder.name}`}
+                      value={plan.title}
+                      maxLength={200}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setPlans((all) => all.map((p, j) => (j === i && p.action === "new" ? { ...p, title: e.target.value } : p)))
+                      }
+                    />
+                  )}
+                </div>
+                {row.status === "failed" && <p className="form-error add-projects-error">{row.error}</p>}
+              </li>
+            );
+          })}
+        </ul>
+        <p className="add-project-note">
+          Folders with a .kban file connect to that board; the others get a new board. To link a folder to a board
+          that already exists, add it on its own.
+        </p>
+        <footer className="modal-footer">
+          <button type="button" className="btn" onClick={() => onClose(added)} disabled={busy}>
+            {finished ? "Close" : "Cancel"}
+          </button>
+          {pending > 0 && (
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? "Adding…" : finished ? "Try Again" : `Add ${pending} ${pending === 1 ? "Project" : "Projects"}`}
+            </button>
+          )}
+        </footer>
+      </form>
+    </Modal>
   );
 }

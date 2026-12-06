@@ -18,7 +18,8 @@ export interface MainApi {
   "app:info": () => { version: string; platform: string };
   "projects:list": () => DesktopProject[];
   /** Shows the folder picker; null if the user cancels. */
-  "projects:chooseFolder": () => FolderInfo | null;
+  /** The folders the user picked (several at once is fine); empty when they cancel. */
+  "projects:chooseFolder": () => FolderInfo[];
   "projects:add": (request: AddProjectRequest) => AddProjectResult;
   "projects:remove": (id: string) => void;
   /** Connects to the project's board, if it isn't connected, and returns its state. Updates follow as `board:state`. */

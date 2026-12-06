@@ -176,10 +176,9 @@ app.whenReady().then(async () => {
   handle("projects:list", () => registry.list());
   handle("projects:chooseFolder", async () => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
-    const options: Electron.OpenDialogOptions = { title: "Add Project", buttonLabel: "Add", properties: ["openDirectory", "createDirectory"] };
+    const options: Electron.OpenDialogOptions = { title: "Add Project", buttonLabel: "Add", properties: ["openDirectory", "createDirectory", "multiSelections"] };
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-    const path = result.filePaths[0];
-    return result.canceled || !path ? null : registry.inspect(path);
+    return result.canceled ? [] : result.filePaths.map((path) => registry.inspect(path));
   });
   handle("projects:add", (request) => addProject(registry, request));
 

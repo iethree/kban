@@ -4,7 +4,7 @@ import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo } from "../ipc/contract";
-import { AddProjectDialog } from "./AddProject";
+import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
 import { Overview } from "./Overview";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
@@ -13,7 +13,7 @@ export function App() {
   const [sidebar, setSidebar] = useState(true);
   const [projects, setProjects] = useState<DesktopProject[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [folder, setFolder] = useState<FolderInfo | null>(null);
+  const [folders, setFolders] = useState<FolderInfo[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<ProjectViewKind>({ kind: "board" });
   const [overview, setOverview] = useState(() => location.pathname === "/all");
@@ -28,8 +28,20 @@ export function App() {
 
   const chooseFolder = useCallback(async () => {
     const picked = await kban.invoke("projects:chooseFolder");
-    if (picked) setFolder(picked);
+    if (picked.length > 0) setFolders(picked);
   }, []);
+
+  const projectsAdded = (added: { project: DesktopProject; keyInHistory: boolean }[]) => {
+    if (added.length === 0) return;
+    select(added[0]!.project.id);
+    void reload();
+    const tracked = added.filter((a) => a.keyInHistory).map((a) => `${a.project.repoPath}/.kban`);
+    if (tracked.length > 0) {
+      setNotice(
+        `Git tracks ${tracked.join(", ")}, so ${tracked.length === 1 ? "its key is in the repository's" : "their keys are in the repositories'"} history. Run "git rm --cached .kban", and make a new key for ${tracked.length === 1 ? "the board" : "each board"}.`,
+      );
+    }
+  };
 
   useEffect(() => {
     void reload();
@@ -175,19 +187,22 @@ export function App() {
           )
         )}
       </main>
-      {folder && (
+      {folders.length === 1 && (
         <AddProjectDialog
-          folder={folder}
-          onClose={() => setFolder(null)}
+          folder={folders[0]!}
+          onClose={() => setFolders([])}
           onAdded={(added, keyInHistory) => {
-            setFolder(null);
-            select(added.id);
-            void reload();
-            if (keyInHistory) {
-              setNotice(
-                `Git tracks ${added.repoPath}/.kban, so its key is in the repository's history. Run "git rm --cached .kban", and make a new key for the board.`,
-              );
-            }
+            setFolders([]);
+            projectsAdded([{ project: added, keyInHistory }]);
+          }}
+        />
+      )}
+      {folders.length > 1 && (
+        <AddProjectsDialog
+          folders={folders}
+          onClose={(added) => {
+            setFolders([]);
+            projectsAdded(added);
           }}
         />
       )}
