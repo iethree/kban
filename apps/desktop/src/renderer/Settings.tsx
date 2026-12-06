@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderGit2, SquareTerminal, TriangleAlert } from "lucide-react";
+import { FolderGit2, Palette, SquareTerminal, TriangleAlert } from "lucide-react";
+import { PROJECT_COLORS, faviconUrl } from "@kban/shared/colors";
 import type { AppSettingsView, DesktopProject, PermissionMode, ProjectSettings } from "../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../ipc/models";
 import { kban } from "./bridge";
@@ -45,6 +46,14 @@ export function SettingsApp() {
             <SquareTerminal size={15} strokeWidth={1.75} />
             <span>Claude Code</span>
           </button>
+          <button
+            type="button"
+            className={`desk-project${section === "appearance" ? " is-active" : ""}`}
+            onClick={() => setSection("appearance")}
+          >
+            <Palette size={15} strokeWidth={1.75} />
+            <span>Appearance</span>
+          </button>
         </nav>
         <div className="desk-section">Projects</div>
         <nav className="desk-projects">
@@ -67,6 +76,8 @@ export function SettingsApp() {
         {data &&
           (current ? (
             <ProjectSettingsForm key={current.project.id} project={current.project} settings={current.settings} appDefaults={data.app.defaults} />
+          ) : section === "appearance" ? (
+            <Appearance iconColor={data.app.iconColor} />
           ) : (
             <SignIn app={data.app} />
           ))}
@@ -131,6 +142,51 @@ function SignIn({ app }: { app: AppSettingsView }) {
         inheritName="Claude Code default"
         onChange={(patch) => void kban.invoke("settings:setDefaults", patch)}
       />
+    </section>
+  );
+}
+
+/** The app's ink, last of the project colours; picking it puts back the default icon. */
+const INK: string = PROJECT_COLORS[PROJECT_COLORS.length - 1]!;
+
+function Appearance({ iconColor }: { iconColor: string | null }) {
+  const [color, setColor] = useState(iconColor);
+  useEffect(() => setColor(iconColor), [iconColor]);
+  const pick = async (next: string) => {
+    const value = next === INK ? null : next;
+    setColor(value);
+    setColor(await kban.invoke("settings:setIconColor", value));
+  };
+
+  return (
+    <section className="settings-pane">
+      <h1>Appearance</h1>
+      <h2>Dock icon</h2>
+      <div className="settings-row settings-icon-row">
+        <span>
+          <strong>Icon colour</strong>
+          <span className="settings-detail">
+            Colours the app's icon in the Dock, like a board's favicon on the web. macOS shows the usual icon while the
+            app isn't running.
+          </span>
+        </span>
+        <img className="settings-icon-preview" src={faviconUrl(color ?? INK)} alt="" width={40} height={40} />
+      </div>
+      <div className="settings-swatches" role="radiogroup" aria-label="Dock icon colour">
+        {PROJECT_COLORS.map((c) => (
+          <button
+            key={c}
+            type="button"
+            role="radio"
+            aria-checked={c === (color ?? INK)}
+            aria-label={c === INK ? `${c} (default)` : c}
+            title={c === INK ? "Default" : c}
+            className="swatch"
+            style={{ background: c }}
+            onClick={() => void pick(c)}
+          />
+        ))}
+      </div>
     </section>
   );
 }

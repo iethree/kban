@@ -1,3 +1,4 @@
+import { isColor } from "@kban/shared/colors";
 import type { PermissionMode, ProjectSettings } from "../ipc/contract";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
 import type { SqlDatabase } from "./db";
@@ -71,5 +72,18 @@ export class SettingsStore {
     const next = normalizeChoice(patch, this.defaults());
     this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('agent_defaults', ?)").run(JSON.stringify(next));
     return next;
+  }
+
+  /** The dock icon's colour as #rrggbb; null for the app's own ink. */
+  iconColor(): string | null {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'icon_color'").get() as { value: string } | undefined;
+    return isColor(row?.value) ? row.value.toLowerCase() : null;
+  }
+
+  /** Stores the dock icon's colour; null, or anything that isn't #rrggbb, goes back to the app's ink. */
+  setIconColor(color: string | null): string | null {
+    if (isColor(color)) this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('icon_color', ?)").run(color.toLowerCase());
+    else this.db.prepare("DELETE FROM app_settings WHERE name = 'icon_color'").run();
+    return this.iconColor();
   }
 }

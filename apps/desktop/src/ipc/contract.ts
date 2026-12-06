@@ -42,6 +42,8 @@ export interface MainApi {
   "settings:checkClaude": () => AppSettingsView;
   /** The model and effort agents use unless their project or session picks one. */
   "settings:setDefaults": (patch: Partial<ModelChoice>) => ModelChoice;
+  /** Colours the dock icon (#rrggbb), or puts back the app's ink with null. Returns what's stored. */
+  "settings:setIconColor": (color: string | null) => string | null;
   "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
   /** Starts an agent in the project's repository, or resumes or forks one of its sessions. */
   "agents:start": (request: StartAgentRequest) => { ok: true; session: SessionRecord } | { ok: false; error: string };
@@ -118,6 +120,8 @@ export interface AppSettingsView {
   claude: { path: string; version: string } | null;
   /** The model and effort agents use unless their project or session picks one; null leaves it to Claude Code. */
   defaults: ModelChoice;
+  /** The dock icon's colour as #rrggbb; null for the app's own ink. */
+  iconColor: string | null;
 }
 
 /** Director sessions aren't in a project; they're stored, listed and started under this id. */
@@ -195,6 +199,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:setProject",
   "settings:checkClaude",
   "settings:setDefaults",
+  "settings:setIconColor",
   "agents:list",
   "agents:start",
   "agents:send",

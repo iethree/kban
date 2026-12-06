@@ -30,3 +30,12 @@ test("encodes a PNG that decodes back to the same pixels", () => {
   expect(appIconPng(64).readUInt32BE(16)).toBe(64);
   expect(trayIconPng().readUInt32BE(16)).toBe(32);
 });
+
+test("draws the square in another colour, keeping the bars white", () => {
+  const size = 200;
+  const pixels = drawIcon({ size, color: "#386de6" });
+  expect(at(pixels, size, 100, 175)).toEqual([0x38, 0x6d, 0xe6, 255]);
+  expect(at(pixels, size, 62, 100)).toEqual([255, 255, 255, 255]);
+  // Anything that isn't #rrggbb is drawn in the app's ink.
+  expect(at(drawIcon({ size, color: "blue" }), size, 100, 175)).toEqual([0x1a, 0x1a, 0x19, 255]);
+});

@@ -72,3 +72,15 @@ test("upgrading forgets the API key the app used to keep", () => {
   migrate(db);
   expect(db.prepare("SELECT name FROM secrets").all()).toEqual([{ name: "other" }]);
 });
+
+test("the dock icon's colour is stored, and anything but #rrggbb puts back the default", () => {
+  const { settings } = store();
+  expect(settings.iconColor()).toBeNull();
+  expect(settings.setIconColor("#386DE6")).toBe("#386de6");
+  expect(store().settings.iconColor()).toBeNull(); // a fresh database
+  expect(settings.iconColor()).toBe("#386de6");
+  expect(settings.setIconColor("red")).toBeNull();
+  expect(settings.setIconColor("#e5484d")).toBe("#e5484d");
+  expect(settings.setIconColor(null)).toBeNull();
+  expect(settings.iconColor()).toBeNull();
+});

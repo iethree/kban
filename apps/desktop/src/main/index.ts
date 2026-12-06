@@ -146,8 +146,6 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  // A packaged app has its icon in the bundle; running from source shows Electron's unless it's set here.
-  if (!app.isPackaged) app.dock?.setIcon(nativeImage.createFromBuffer(appIconPng(512)));
   protocol.handle(APP_SCHEME, (request) => {
     const asset = resolveAsset(RENDERER, request.url);
     if (!asset) return new Response("Not found", { status: 404 });
@@ -203,12 +201,17 @@ app.whenReady().then(async () => {
   handle("board:wake", () => boards.wakeAll());
 
   const settings = new SettingsStore(db);
+  // A packaged app has its icon in the bundle; running from source shows Electron's unless it's set here.
+  // A colour picked in Settings is drawn here too, since the bundle's icon is the default ink. macOS shows
+  // the bundle's icon again while the app isn't running.
+  const showDockIcon = (color: string | null) => app.dock?.setIcon(nativeImage.createFromBuffer(appIconPng(512, color ?? undefined)));
+  if (!app.isPackaged || settings.iconColor()) showDockIcon(settings.iconColor());
   // An app opened from the Finder gets a short PATH: take a login shell's, so claude and the tools
   // agents run (git, bun, …) are found as in a terminal.
   const shellPath = await loginShellPath();
   if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
-  const appView = () => ({ claude, defaults: settings.defaults() });
+  const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor() });
   handle("settings:open", () => openSettings());
   handle("settings:checkClaude", async () => {
     claude = await locateClaude(process.env.PATH ?? "", homedir());
@@ -221,6 +224,12 @@ app.whenReady().then(async () => {
   }));
   handle("settings:setDefaults", (patch) => {
     const next = settings.setDefaults(patch);
+    broadcast("settings:changed", null);
+    return next;
+  });
+  handle("settings:setIconColor", (color) => {
+    const next = settings.setIconColor(color);
+    showDockIcon(next);
     broadcast("settings:changed", null);
     return next;
   });

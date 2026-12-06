@@ -462,6 +462,18 @@ textarea,
   height: 16px;
 }
 
+.settings-icon-preview {
+  flex: none;
+}
+
+.settings-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0 2px;
+}
+
 .settings-modes {
   display: flex;
   flex-direction: column;

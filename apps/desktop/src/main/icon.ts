@@ -12,7 +12,13 @@ const BARS: Rect[] = [
   { x: 8.7, y: 5, w: 2.6, h: 6.5, r: 1.3 },
   { x: 12.4, y: 5, w: 2.6, h: 8, r: 1.3 },
 ];
-const DARK = [0x1a, 0x1a, 0x19] as const;
+/** The favicon's own ink; the dock icon can be another colour (Settings › Appearance). */
+export const DEFAULT_ICON_COLOR = "#1a1a19";
+
+const rgb = (hex: string): [number, number, number] => {
+  const n = /^#[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.slice(1), 16) : parseInt(DEFAULT_ICON_COLOR.slice(1), 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+};
 
 function inside(rect: Rect, x: number, y: number): boolean {
   if (x < rect.x || y < rect.y || x > rect.x + rect.w || y > rect.y + rect.h) return false;
@@ -32,10 +38,13 @@ export interface IconOptions {
    * Otherwise the favicon's own colours.
    */
   template?: boolean;
+  /** The square's colour as #rrggbb, like a project's favicon. Default: the app's ink. */
+  color?: string;
 }
 
 /** The icon as straight-alpha RGBA pixels, anti-aliased with 4×4 samples a pixel. */
-export function drawIcon({ size, fill = 18 / 20, template = false }: IconOptions): Uint8Array {
+export function drawIcon({ size, fill = 18 / 20, template = false, color = DEFAULT_ICON_COLOR }: IconOptions): Uint8Array {
+  const DARK = rgb(color);
   const pixels = new Uint8Array(size * size * 4);
   const unit = (size * fill) / SQUARE.w; // pixels per grid unit
   const offset = (size - SQUARE.w * unit) / 2;
@@ -111,9 +120,9 @@ export function encodePng(rgba: Uint8Array, width: number, height: number): Buff
   ]);
 }
 
-/** The app icon on Apple's grid: an 824-pixel square in a 1024-pixel image. */
-export function appIconPng(size = 1024): Buffer {
-  return encodePng(drawIcon({ size, fill: 824 / 1024 }), size, size);
+/** The app icon on Apple's grid: an 824-pixel square in a 1024-pixel image, in `color` or the app's ink. */
+export function appIconPng(size = 1024, color?: string): Buffer {
+  return encodePng(drawIcon({ size, fill: 824 / 1024, color }), size, size);
 }
 
 /** The menu bar icon at 2x (16 points), as a template PNG. */
