@@ -19,11 +19,16 @@ export function ChatPanel({
   project,
   focus,
   onClose,
+  title = "Agents",
+  placeholder = "Ask an agent to do something in this repository…",
 }: {
   project: DesktopProject;
   /** A session to show, e.g. one just started from a card. A new object each time, so the same id can be shown again. */
   focus?: { id: string } | null;
-  onClose: () => void;
+  /** Without onClose the panel has no close button, e.g. the Director's. */
+  onClose?: () => void;
+  title?: string;
+  placeholder?: string;
 }) {
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -77,7 +82,7 @@ export function ChatPanel({
             Sessions
           </button>
         ) : (
-          <strong>Agents</strong>
+          <strong>{title}</strong>
         )}
         <span className="chat-header-fill" />
         {session && (
@@ -85,9 +90,11 @@ export function ChatPanel({
             <Plus size={14} />
           </button>
         )}
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close chat">
-          <X size={14} />
-        </button>
+        {onClose && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close chat">
+            <X size={14} />
+          </button>
+        )}
       </header>
       {error && <p className="form-error chat-error">{error}</p>}
       {session ? (
@@ -100,7 +107,7 @@ export function ChatPanel({
       ) : (
         <>
           <SessionList sessions={sessions} onOpen={setSelected} />
-          <Composer placeholder="Ask an agent to do something in this repository…" busy={false} onSend={(text) => void start(text)} />
+          <Composer placeholder={placeholder} busy={false} onSend={(text) => void start(text)} />
         </>
       )}
     </aside>

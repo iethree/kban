@@ -104,6 +104,9 @@ export interface AppSettingsView {
   auth: { kind: "apiKey"; hint: string } | { kind: "none" };
 }
 
+/** Director sessions aren't in a project; they're stored, listed and started under this id. */
+export const DIRECTOR_PROJECT_ID = "director";
+
 /** A repository the app works on, and its board. Keys never cross to the renderer in this shape. */
 export interface DesktopProject {
   id: string;

@@ -4,7 +4,8 @@ import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ORIGIN } from "@kban/shared/domains";
 import { pathToFileURL } from "node:url";
-import type { EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
+import type { DesktopProject, EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
+import type { Op } from "@kban/shared/types";
 import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
 import { BoardSync, projectGet } from "./board-sync";
 import { migrate } from "./db";
@@ -14,8 +15,9 @@ import { apiKeyFormatProblem, checkApiKey, SettingsStore } from "./settings";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
 import { CardWorkers } from "./agents/workers";
-import { boardMcpServer, supervisorMcpServer } from "./agents/mcp";
+import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents/mcp";
 import { Supervisor } from "./agents/supervisor";
+import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
 import { projectOverview } from "./overview";
 import { hostname, userInfo } from "node:os";
 
@@ -225,6 +227,13 @@ app.whenReady().then(async () => {
   };
   handle("agents:list", (filter) => sessions.list(filter));
   handle("agents:start", (request) => {
+    if (request.projectId === DIRECTOR_PROJECT_ID) {
+      try {
+        return { ok: true, session: director.start({ prompt: request.prompt ?? "", title: request.title, resume: request.resume, fork: request.fork, resumeAt: request.resumeAt }) };
+      } catch (err) {
+        return failure(err);
+      }
+    }
     const project = registry.get(request.projectId);
     if (!project) return { ok: false, error: "That project isn't in the app." };
     try {
@@ -249,6 +258,10 @@ app.whenReady().then(async () => {
       else {
         // A finished or stopped session: pick it up again with this message.
         const session = sessions.get(id);
+        if (session?.role === "director") {
+          director.start({ prompt: text, resume: id });
+          return { ok: true };
+        }
         if (!session || !registry.get(session.projectId)) return { ok: false, error: "That session's project isn't in the app." };
         if (session.role === "supervisor") {
           // The supervisor only runs with its tools: start it again, then pass the message on.
@@ -299,23 +312,38 @@ app.whenReady().then(async () => {
   supervisor.onChange((state) => broadcast("supervisor:state", state));
   // Offline boards pause their supervisor; it plays again when the board is back.
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
-  handle("overview:get", () => {
-    const live = new Set(runtime.liveSessions().map((s) => s.id));
-    const approvals = new Set(runtime.pendingApprovals().map((a) => a.sessionId));
+  const overviewOf = (project: DesktopProject) => {
     const since = startOfDay(Date.now());
-    return registry.list().map((project) =>
-      projectOverview({
-        project,
-        doc: boards.open(project.id).doc,
-        boardStatus: boards.status(project.id),
-        supervisor: supervisor.state(project.id).status,
-        sessions: sessions.list({ projectId: project.id }).slice(0, 200),
-        live,
-        approvals,
-        spentToday: sessions.spentSince(project.id, since),
-        startOfDay: since,
-      }),
-    );
+    return projectOverview({
+      project,
+      doc: boards.open(project.id).doc,
+      boardStatus: boards.status(project.id),
+      supervisor: supervisor.state(project.id).status,
+      sessions: sessions.list({ projectId: project.id }).slice(0, 200),
+      live: new Set(runtime.liveSessions().map((s) => s.id)),
+      approvals: new Set(runtime.pendingApprovals().map((a) => a.sessionId)),
+      spentToday: sessions.spentSince(project.id, since),
+      startOfDay: since,
+    });
+  };
+  handle("overview:get", () => registry.list().map(overviewOf));
+  const boardAccess = {
+    doc: (id: string) => boards.open(id).doc,
+    online: (id: string) => boards.status(id) === "open",
+    dispatch: (id: string, op: Op) => boards.dispatch(id, op),
+  };
+  const director = new Director({
+    runtime,
+    supervisor,
+    board: boardAccess,
+    projects: () => registry.list(),
+    overview: (id) => {
+      const project = registry.get(id);
+      return project ? overviewOf(project) : null;
+    },
+    settings: () => settings.project(DIRECTOR_PROJECT_ID),
+    cwd: app.getPath("userData"),
+    mcpServer: (handlers) => directorMcpServer(sdk, handlers),
   });
   handle("supervisor:state", (projectId) => supervisor.state(projectId));
   handle("supervisor:play", (projectId) => {
@@ -353,8 +381,13 @@ app.whenReady().then(async () => {
   // Sessions that were working when the app quit carry on; supervisors wait for play.
   supervisor.settleAfterRestart();
   runtime.resumeInterrupted(
-    (projectId) => (registry.get(projectId) ? settings.project(projectId) : null),
-    (session, prompt) => (session.cardId && session.role === "worker" ? workers.resume(session, prompt) : null),
+    (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
+    (session, prompt) =>
+      session.role === "director"
+        ? director.start({ prompt, resume: session.id })
+        : session.cardId && session.role === "worker"
+          ? workers.resume(session, prompt)
+          : null,
   );
 
   app.on("before-quit", () => {

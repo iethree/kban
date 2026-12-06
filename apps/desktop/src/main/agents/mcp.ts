@@ -2,6 +2,7 @@ import { z } from "zod";
 import type * as Sdk from "@anthropic-ai/claude-agent-sdk";
 import type { BoardToolHandlers } from "./workers";
 import type { SupervisorToolHandlers } from "./supervisor";
+import type { DirectorToolHandlers } from "./director";
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] });
 
@@ -65,6 +66,51 @@ export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHan
         "Answer a question a worker asked you with ask_supervisor.",
         { card, answer: z.string().min(1).max(4000) },
         async (args) => text(await handlers.answer_worker(args)),
+      ),
+    ],
+  });
+}
+
+/** The Director's tools as an in-process MCP server named "kban_director". */
+export function directorMcpServer(sdk: typeof Sdk, handlers: DirectorToolHandlers) {
+  const { createSdkMcpServer, tool } = sdk;
+  const project = z.string().min(1).describe("The project's title (or id).");
+  const card = z.number().int().positive().describe("The card's number, e.g. 12 for #12.");
+  const priority = z.enum(["none", "low", "medium", "high"]).optional();
+  const size = z.enum(["none", "xs", "s", "m", "l", "xl"]).optional();
+  return createSdkMcpServer({
+    name: "kban_director",
+    version: "1.0.0",
+    tools: [
+      tool("projects_list", "List every project with its state: supervisor, agents working, what waits for the user, cards done today and spend.", {}, async () =>
+        text(await handlers.projects_list({})),
+      ),
+      tool("project_status", "One project in detail: its supervisor, what waits for the user, and the whole board.", { project }, async (args) =>
+        text(await handlers.project_status(args)),
+      ),
+      tool("message_supervisor", "Send a message to a project's supervisor, e.g. what to work on next.", { project, text: z.string().min(1).max(4000) }, async (args) =>
+        text(await handlers.message_supervisor(args)),
+      ),
+      tool("pause_project", "Pause a project's supervisor: no new cards start; running workers finish.", { project }, async (args) =>
+        text(await handlers.pause_project(args)),
+      ),
+      tool("resume_project", "Start a project's supervisor, or let a paused one carry on.", { project }, async (args) =>
+        text(await handlers.resume_project(args)),
+      ),
+      tool(
+        "card_create",
+        "Add a card to a project's board. Goes in the first column unless you name one.",
+        { project, title: z.string().min(1).max(200), description: z.string().max(20000).optional(), column: z.string().optional(), priority, size },
+        async (args) => text(await handlers.card_create(args)),
+      ),
+      tool(
+        "card_update",
+        "Change a card's title, description, priority or size. The description replaces the old one.",
+        { project, card, title: z.string().max(200).optional(), description: z.string().max(20000).optional(), priority, size },
+        async (args) => text(await handlers.card_update(args)),
+      ),
+      tool("card_move", "Move a card to another column, named as on the board.", { project, card, column: z.string().min(1) }, async (args) =>
+        text(await handlers.card_move(args)),
       ),
     ],
   });

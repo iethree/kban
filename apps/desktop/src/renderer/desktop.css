@@ -852,7 +852,7 @@ textarea,
 .desk-overview-columns {
   display: grid;
   flex: 1;
-  grid-template-columns: repeat(4, minmax(200px, 1fr));
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
   gap: 12px;
   min-height: 0;
   padding: 20px;
@@ -948,4 +948,9 @@ textarea,
 .desk-overview-open:hover,
 .desk-overview-need:hover {
   background: rgba(127, 127, 127, 0.08);
+}
+
+/* With no sessions, the note takes the space so the composer stays at the bottom. */
+p.chat-empty {
+  flex: 1;
 }

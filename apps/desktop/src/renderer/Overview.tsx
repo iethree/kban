@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { CircleAlert, CircleCheck, CircleDashed, FolderGit2, LoaderCircle, WifiOff } from "lucide-react";
-import type { OverviewColumn, ProjectOverview } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type DesktopProject, type OverviewColumn, type ProjectOverview } from "../ipc/contract";
 import { kban } from "./bridge";
+import { ChatPanel } from "./chat/ChatPanel";
 
 const COLUMNS: { id: OverviewColumn; name: string; icon: typeof CircleDashed }[] = [
   { id: "idle", name: "Idle", icon: CircleDashed },
@@ -46,6 +47,7 @@ function useOverview() {
 export function Overview({ onOpen }: { onOpen: (projectId: string, sessionId?: string) => void }) {
   const items = useOverview();
   return (
+    <div className="desk-project-split has-chat">
     <div className="desk-overview">
       <header className="desk-titlebar desk-project-bar">
         <span className="desk-project-name">All projects</span>
@@ -68,8 +70,13 @@ export function Overview({ onOpen }: { onOpen: (projectId: string, sessionId?: s
         })}
       </div>
     </div>
+    <ChatPanel project={DIRECTOR} title="Director" placeholder="Ask about your projects, or tell a supervisor what's next…" />
+    </div>
   );
 }
+
+/** The Director's sessions are listed and started like a project's, under its own id. */
+const DIRECTOR: DesktopProject = { id: DIRECTOR_PROJECT_ID, title: "Director", origin: "", repoPath: "", hasKey: false, url: "" };
 
 function OverviewCard({ item, onOpen }: { item: ProjectOverview; onOpen: (projectId: string, sessionId?: string) => void }) {
   const { project } = item;
