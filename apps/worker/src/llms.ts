@@ -3,6 +3,8 @@ import { LIMITS } from "@kban/shared/types";
 import { LABEL_COLORS } from "@kban/shared/colors";
 import { toShortId } from "@kban/shared/ids";
 import { projectPath } from "@kban/shared/urls";
+import { KEEP_BACKUPS } from "./backups";
+import { MAX_IMPORT_FILE_BYTES } from "./project-size";
 
 /** The "use the CLI" section, shown before the raw HTTP API in both llms.txt files. */
 function cliSection(origin: string, projectUrl?: string, isProtected = false): string {
@@ -56,7 +58,10 @@ human for one. Send JSON with \`Content-Type: application/json\`.
 | GET | \`${base}/documents/<documentId>\` | One document as raw Markdown, with its title and timestamps as front matter. |
 | POST | \`${base}/ops\` | Apply edits. Body: \`{"ops": [op, ...]}\` (max 100). Applied in order and shown live to anyone viewing the board. |
 | POST | \`${base}/media\` | Upload an image or video to show in a card: the body is the file itself, with its \`Content-Type\` (PNG, JPEG, GIF, WebP, AVIF, MP4, WebM or MOV, up to 100 MB) and optionally its name in \`X-Kban-Filename\`. Returns \`{"url", "name", "type", "size"}\`; put \`![name](url)\` in a description. |
-| POST | \`${base}/import\` | Replace the **entire** project with an export file. Destructive — only if a human asks. |
+| POST | \`${base}/import\` | Replace the **entire** project with an export file (at most ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB). Destructive — only if a human asks. The project as it was is saved as a backup first; the response is \`{"ok": true, "backup": <id>}\`. |
+| GET | \`${base}/backups\` | The last ${KEEP_BACKUPS} copies of the project saved before an import or restore replaced it, newest first: \`{"backups": [{"id", "at", "reason", "by", "title", "cards", "documents", "bytes", "url"}]}\`. Older ones are deleted as new ones are saved. |
+| GET | \`${base}/backups/<id>\` | One backup as an export file. |
+| POST | \`${base}/backups/<id>\` | Restore a backup, replacing the whole project (which is backed up first, so a restore can be undone too). Only if a human asks. |
 | GET | \`${base}/keys\` | The project's keys: \`{"keys": [{"id", "hint", "createdAt", "current"}]}\`. \`hint\` is the key's first 4 characters; \`current\` marks the key you sent. |
 | POST | \`${base}/keys\` | Create a key. Returns \`{"key", "id", "hint", "createdAt"}\`; the key is never shown again. The first key protects the project, so keep it. Only if a human asks. |
 | DELETE | \`${base}/keys/<id>\` | Revoke a key. You can't revoke the key you're using. Only if a human asks. |

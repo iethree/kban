@@ -15,7 +15,7 @@ export { StatsRoom } from "./stats-room";
 /** How long the public /api/stats answer is cached at the edge, so the page can't be used to hammer the registry. */
 const STATS_CACHE_SECONDS = 300;
 
-const ROUTE = /^\/api\/p\/([^/]+)(?:\/(ws|export|import|ops|activity|keys|access|media|llms\.txt|(?:documents|keys)\/[A-Za-z0-9_-]{1,64}))?\/?$/;
+const ROUTE = /^\/api\/p\/([^/]+)(?:\/(ws|export|import|ops|activity|keys|access|media|backups|llms\.txt|(?:documents|keys|backups)\/[A-Za-z0-9_-]{1,64}))?\/?$/;
 
 /** The methods each API action accepts; anything not listed is GET-only (HEAD included). */
 function allowedMethods(action: string): string[] {
@@ -23,6 +23,8 @@ function allowedMethods(action: string): string[] {
   if (action === "keys") return ["GET", "HEAD", "POST"];
   if (action === "access") return ["GET", "HEAD", "PUT"];
   if (action.startsWith("keys/")) return ["DELETE"];
+  // GET a backup to download it, POST to restore it.
+  if (action.startsWith("backups/")) return ["GET", "HEAD", "POST"];
   return ["GET", "HEAD"];
 }
 

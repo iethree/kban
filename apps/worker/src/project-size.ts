@@ -72,6 +72,14 @@ export function refuseGrowth(op: Op | null, before: number, after: number, limit
   return after > before && after > limit;
 }
 
+/**
+ * The most an `/import` body may be. It's the project limit with a quarter more, because an export
+ * file holds the same text as the stored project plus indentation and per-column wrapping. The
+ * imported project itself must still fit in LIMITS.projectBytes (checked with refuseGrowth); this
+ * only stops a huge upload from being read into memory to find that out.
+ */
+export const MAX_IMPORT_FILE_BYTES = Math.floor(LIMITS.projectBytes * 1.25);
+
 export const PROJECT_FULL = "project_full";
 
 const mb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")} MB`;
@@ -82,4 +90,9 @@ export function projectFullError(after: number, limit = LIMITS.projectBytes): st
     `This project is full: that change would make it ${mb(after)}, and a project can hold at most ${mb(limit)} of text. ` +
     "Delete cards or documents, or shorten long descriptions, to make room."
   );
+}
+
+/** The error for an `/import` body over MAX_IMPORT_FILE_BYTES. */
+export function importTooLargeError(limit = MAX_IMPORT_FILE_BYTES): string {
+  return `That file is too large to import: an import file can be at most ${mb(limit)}, and the project it makes at most ${mb(LIMITS.projectBytes)}.`;
 }

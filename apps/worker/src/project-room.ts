@@ -12,11 +12,20 @@ import { dayOf, type DayCounts, type ProjectReport } from "@kban/shared/site-sta
 import { guessColumnIcons } from "./icon-guess";
 import { storeMedia } from "./media";
 import { documentMarkdown, projectLlmsTxt } from "./llms";
+import { Backups, type BackupReason } from "./backups";
+import { readBodyWithin } from "./limited-body";
 import { OpIds } from "./op-ids";
-import { PROJECT_FULL, projectBytes, projectFullError, refuseGrowth, sizeDelta } from "./project-size";
+import {
+  MAX_IMPORT_FILE_BYTES,
+  PROJECT_FULL,
+  importTooLargeError,
+  projectBytes,
+  projectFullError,
+  refuseGrowth,
+  sizeDelta,
+} from "./project-size";
 import { statsRoom } from "./stats-room";
 
-const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 const MAX_HTTP_OPS = 100;
 /** Activity rows kept per project; older ones are pruned. */
 const MAX_ACTIVITY = 10_000;
@@ -45,6 +54,8 @@ export class ProjectRoom extends DurableObject<Env> {
   private pendingStats: Record<number, DayCounts> | null = null;
   /** Op ids already taken from sockets, so an op resent after a reconnect isn't applied twice. */
   private opIds: OpIds;
+  /** Copies of the project taken before an import or restore replaced it. */
+  private backups: Backups;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -59,6 +70,7 @@ export class ProjectRoom extends DurableObject<Env> {
       `CREATE TABLE IF NOT EXISTS keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL, created_at INTEGER NOT NULL)`,
     );
     this.opIds = new OpIds(this.sql);
+    this.backups = new Backups(this.sql);
     // Keepalive pings from clients are answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -455,28 +467,63 @@ export class ProjectRoom extends DurableObject<Env> {
       }
 
       case "import": {
-        const length = Number(request.headers.get("Content-Length") ?? 0);
-        if (length > MAX_IMPORT_BYTES) return Response.json({ error: "File too large" }, { status: 413 });
+        let text: string | null;
+        try {
+          // Counted as it streams, so a chunked upload without a Content-Length can't get past the limit.
+          text = await readBodyWithin(request, MAX_IMPORT_FILE_BYTES);
+        } catch {
+          return badRequest("Couldn't read the request body.");
+        }
+        if (text === null) return Response.json({ ok: false, error: importTooLargeError() }, { status: 413 });
         let next: Doc;
         try {
-          next = importDoc(await request.json());
+          next = importDoc(JSON.parse(text));
         } catch (err) {
-          return Response.json({ error: err instanceof Error ? err.message : "Invalid JSON" }, { status: 400 });
+          return Response.json({ ok: false, error: err instanceof Error ? err.message : "Invalid JSON" }, { status: 400 });
         }
-        const prev = this.load();
-        if (prev.initialized) next.createdAt = prev.createdAt;
-        const bytes = projectBytes(next);
-        if (refuseGrowth(null, this.bytes, bytes)) return projectFull(bytes);
-        this.save(prev, next, bytes);
-        this.broadcast({ t: "reset", doc: next, version: this.version });
-        this.record([{ kind: "project.imported", title: next.title }], Date.now(), actorOf(request));
-        this.countUsage({ [actorOf(request)]: 1 });
-        this.guessIcons();
-        return Response.json({ ok: true });
+        return this.replace(next, actorOf(request), "import");
       }
+
+      case "backups":
+        return refuse(request, this.handleBackups(request, url.origin, projectId!, itemId));
     }
 
     return new Response("Not found", { status: 404 });
+  }
+
+  /**
+   * Replaces the whole project with `next` (an import, or a restored backup), first saving what was
+   * there as a backup. Returns the response for the request that asked for it.
+   */
+  private replace(next: Doc, by: Actor, reason: BackupReason): Response {
+    const prev = this.load();
+    if (prev.initialized) next.createdAt = prev.createdAt;
+    const bytes = projectBytes(next);
+    if (refuseGrowth(null, this.bytes, bytes)) return projectFull(bytes);
+    // Taken before anything is replaced; if it can't be written, neither is the import.
+    const backup = prev.initialized ? this.backups.save(prev, reason, by) : null;
+    this.save(prev, next, bytes);
+    this.broadcast({ t: "reset", doc: next, version: this.version });
+    this.record([{ kind: "project.imported", title: next.title }], Date.now(), by);
+    this.countUsage({ [by]: 1 });
+    this.guessIcons();
+    return Response.json({ ok: true, ...(backup === null ? {} : { backup }) });
+  }
+
+  /**
+   * `GET /backups` lists the project's backups, newest first; `GET /backups/<id>` is one as an export
+   * file (the format `/import` takes); `POST /backups/<id>` restores it, backing up the current project first.
+   */
+  private handleBackups(request: Request, origin: string, projectId: string, itemId: string | undefined): Response {
+    if (!itemId) {
+      const base = `${origin}/api/p/${projectId}/backups`;
+      return Response.json({ backups: this.backups.list().map((b) => ({ ...b, url: `${base}/${b.id}` })) });
+    }
+    const id = /^\d{1,15}$/.test(itemId) ? Number(itemId) : NaN;
+    const file = Number.isNaN(id) ? null : this.backups.file(id);
+    if (file === null) return Response.json({ ok: false, error: `No backup with id "${itemId}".` }, { status: 404 });
+    if (request.method !== "POST") return new Response(file, { headers: { "Content-Type": "application/json; charset=utf-8" } });
+    return this.replace(importDoc(JSON.parse(file)), actorOf(request), "restore");
   }
 
   /**
@@ -668,7 +715,7 @@ const READ_ACTIONS = new Set(["", "export", "llms.txt", "documents", "activity",
 const socketState = (ws: WebSocket): SocketState => (ws.deserializeAttachment() as SocketState | null) ?? {};
 
 /**
- * Who sent an HTTP request that isn't an op batch (currently only /import).
+ * Who sent an HTTP request that isn't an op batch (an import or a restore).
  * The browser app marks its own uploads with `X-Kban-Actor: user` (`X-Kanban-Actor` before the rename); anything
  * else over HTTP is treated as an agent.
  */
