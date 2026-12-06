@@ -3411,9 +3411,66 @@ div.md-source.is-static:hover {
   background: var(--text-3);
 }
 
-.run-running .run-dot {
-  background: var(--accent);
-  animation: run-pulse 1.6s ease-in-out infinite;
+/* A working agent: four columns of four 2px dots, each column's lit height hopping like a
+   music visualizer. The mask cuts each column into dots; the lit part is a background layer
+   whose height steps between whole dots (2, 5, 8, 11px). */
+.run-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 11px;
+}
+
+.run-eq i {
+  width: 2px;
+  height: 11px;
+  background:
+    linear-gradient(var(--accent), var(--accent)) bottom / 100% 5px no-repeat,
+    color-mix(in srgb, var(--accent) 22%, transparent);
+  mask: repeating-linear-gradient(to top, #000 0 2px, transparent 2px 3px);
+  animation: run-eq 1.2s step-end infinite;
+}
+
+.run-eq i:nth-child(2) {
+  animation-duration: 0.9s;
+  animation-delay: -0.5s;
+}
+
+.run-eq i:nth-child(3) {
+  animation-duration: 1.4s;
+  animation-delay: -0.2s;
+}
+
+.run-eq i:nth-child(4) {
+  animation-duration: 1s;
+  animation-delay: -0.75s;
+}
+
+@keyframes run-eq {
+  0% {
+    background-size: 100% 5px;
+  }
+  14% {
+    background-size: 100% 11px;
+  }
+  28% {
+    background-size: 100% 8px;
+  }
+  42% {
+    background-size: 100% 2px;
+  }
+  57% {
+    background-size: 100% 8px;
+  }
+  71% {
+    background-size: 100% 5px;
+  }
+  85% {
+    background-size: 100% 11px;
+  }
+  100% {
+    background-size: 100% 5px;
+  }
 }
 
 .run-needs-you {
@@ -3433,15 +3490,16 @@ div.md-source.is-static:hover {
   box-shadow: inset 0 0 0 1.5px var(--text-3);
 }
 
-@keyframes run-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
+/* Without motion (the reduced-motion rule above stops the animation), a still equalizer. */
 @media (prefers-reduced-motion: reduce) {
-  .run-running .run-dot {
-    animation: none;
+  .run-eq i:nth-child(2) {
+    background-size: 100% 11px;
+  }
+  .run-eq i:nth-child(3) {
+    background-size: 100% 8px;
+  }
+  .run-eq i:nth-child(4) {
+    background-size: 100% 2px;
   }
 }
 

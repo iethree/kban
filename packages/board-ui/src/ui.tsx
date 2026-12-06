@@ -405,7 +405,22 @@ function useNow(ms: number) {
   return now;
 }
 
-/** A card's agent session: a dot, plus a label when someone needs to act. */
+/** A 4×4 dot-matrix equalizer, the mark of an agent working now. Pure CSS; see `.run-eq`. */
+export function RunVisualizer() {
+  return (
+    <span className="run-eq" aria-hidden>
+      <i />
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+/**
+ * A card's agent session: a dot (a dancing dot-matrix equalizer while the agent works), plus a
+ * label when someone needs to act.
+ */
 export function RunBadge({ run }: { run: CardRun }) {
   const now = useNow(30_000);
   const stale = isRunStale(run, now);
@@ -414,7 +429,7 @@ export function RunBadge({ run }: { run: CardRun }) {
   const where = [run.person, run.machine].filter(Boolean).join(" on ");
   return (
     <span className={`run-badge run-${state}`} title={`${label}${where ? ` (${where})` : ""} · updated ${timeAgo(run.updatedAt)}`}>
-      <span className="run-dot" aria-hidden />
+      {state === "running" ? <RunVisualizer /> : <span className="run-dot" aria-hidden />}
       {state === "needs-you" && <span className="run-label">{label}</span>}
       <span className="sr-only">{label}</span>
     </span>
