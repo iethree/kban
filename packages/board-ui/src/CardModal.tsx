@@ -17,7 +17,10 @@ export function CardModal({
   dispatch,
   onClose,
   actions,
+  contained = false,
 }: {
+  /** Centre in the nearest positioned ancestor and dim only that, e.g. the desktop app's board pane. */
+  contained?: boolean;
   /** Extra controls at the top of the side panel, e.g. the desktop app's agent buttons. */
   actions?: ReactNode;
   card: Card;
@@ -44,7 +47,7 @@ export function CardModal({
   }, [confirmDelete]);
 
   return (
-    <Modal open onClose={onClose} className="card-modal">
+    <Modal open onClose={onClose} className="card-modal" contained={contained}>
       <div className="modal-panel">
         <button type="button" className="icon-btn card-modal-close" aria-label="Close" onClick={onClose}>
           <X size={16} />

@@ -2241,6 +2241,34 @@ button.add-column:hover:not(:disabled) {
   padding-top: 4px;
 }
 
+/* A modal kept to one part of the window (Modal's `contained`): it dims and centres itself in its
+   nearest positioned ancestor, e.g. the desktop app's board pane, and leaves the panes beside it be. */
+.modal-host {
+  container: modal-host / size;
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  padding: 16px;
+  overflow: hidden;
+  background: var(--backdrop);
+  animation: fade-in 0.16s ease-out;
+}
+
+.modal-host[hidden] {
+  display: none;
+}
+
+.modal-host > .modal {
+  position: relative;
+  inset: auto;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  overflow: auto;
+  outline: none;
+}
+
 /* -- Keys ----------------------------------------------------------------- */
 
 .key-modal {
@@ -2614,6 +2642,33 @@ button.add-column:hover:not(:disabled) {
 
 /* Stack the sidebar under the description on narrow screens. */
 @media (max-width: 680px) {
+  .card-modal-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .card-modal-desc {
+    min-height: 120px;
+  }
+  .card-modal-side {
+    padding: 18px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .card-modal-title {
+    padding-right: 28px;
+  }
+  .side-footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .side-delete {
+    margin: 0 -10px 0 0;
+  }
+}
+
+/* The same in a contained dialog (see .modal-host) with as little room: its pane is narrow, not the window. */
+@container modal-host (max-width: 648px) {
   .card-modal-body {
     grid-template-columns: minmax(0, 1fr);
     gap: 18px;

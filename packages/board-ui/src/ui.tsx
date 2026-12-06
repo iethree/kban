@@ -154,20 +154,65 @@ export function Modal({
   children,
   className = "",
   dismissible = true,
+  contained = false,
 }: {
   open: boolean;
   onClose: () => void;
   children: ReactNode;
   className?: string;
   dismissible?: boolean;
+  /**
+   * Centre the dialog in its nearest positioned ancestor and dim only that, instead of the whole
+   * window: e.g. one pane of several, whose neighbours stay usable. The caller makes whatever it
+   * covers inert.
+   */
+  contained?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
+    if (open && !el.open && !contained) el.showModal();
+    if (open && !el.open && contained) {
+      el.show();
+      // show() doesn't always move focus in; the dialog takes it so Escape and Tab start here.
+      if (!el.contains(document.activeElement)) el.focus();
+    }
     if (!open && el.open) el.close();
-  }, [open]);
+  }, [open, contained]);
+
+  // A non-modal dialog gets no cancel event, so Escape is handled here, the same way: only when
+  // focus is inside, and only if nothing in it (a list, a menu, an editor) claimed the key first.
+  // On window, so it runs after the document listeners those use.
+  useEffect(() => {
+    if (!open || !contained || !dismissible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || !ref.current?.contains(e.target as Node)) return;
+      e.preventDefault();
+      close.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, contained, dismissible]);
+
+  if (contained) {
+    return (
+      <div
+        className="modal-host"
+        hidden={!open}
+        onPointerDown={(e) => {
+          // Clicking the dimmed area around the dialog closes it.
+          if (dismissible && e.target === e.currentTarget) onClose();
+        }}
+      >
+        <dialog ref={ref} tabIndex={-1} className={`modal ${className}`}>
+          {open && children}
+        </dialog>
+      </div>
+    );
+  }
 
   return (
     <dialog

@@ -110,6 +110,33 @@ export function ProjectView({
     return card && column ? { card, column } : null;
   }, [doc, openCardId]);
 
+  const cardModal = doc && view.kind !== "docs" && openCardEntry && (
+    <CardModal
+      key={openCardEntry.card.id}
+      contained
+      card={openCardEntry.card}
+      column={openCardEntry.column}
+      columns={doc.columns}
+      cards={doc.cards}
+      labelColors={doc.labelColors}
+      dispatch={dispatch}
+      onClose={() => setOpenCardId(null)}
+      actions={
+        readOnly ? null : (
+          <CardAgent
+            projectId={project.id}
+            card={openCardEntry.card}
+            onOpenSession={(id) => {
+              setOpenCardId(null);
+              toggleChat(true);
+              setFocusSession({ id });
+            }}
+          />
+        )
+      }
+    />
+  );
+
   return (
     <ReadOnlyContext.Provider value={readOnly}>
       <div className="desk-workspace">
@@ -166,7 +193,9 @@ export function ProjectView({
         panes.board && {
           ...PANE_SIZES.board,
           node: (
-        <div className="desk-project-view">
+        // The card dialog covers only this pane: the board behind it is inert, the other panes stay usable.
+        <div className="desk-board-pane">
+        <div className="desk-project-view" inert={!!cardModal}>
         {status === "locked" ? (
           <KeyPrompt problem={keyProblem} onKey={setKey} />
         ) : !doc ? (
@@ -230,6 +259,8 @@ export function ProjectView({
           </>
         )}
         </div>
+        {cardModal}
+        </div>
           ),
         },
         panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} onClose={() => toggleChat(false)} /> },
@@ -239,32 +270,6 @@ export function ProjectView({
         },
           ] as (SplitPane | false)[]).filter((pane): pane is SplitPane => !!pane)}
         />
-
-        {doc && view.kind !== "docs" && openCardEntry && (
-          <CardModal
-            key={openCardEntry.card.id}
-            card={openCardEntry.card}
-            column={openCardEntry.column}
-            columns={doc.columns}
-            cards={doc.cards}
-            labelColors={doc.labelColors}
-            dispatch={dispatch}
-            onClose={() => setOpenCardId(null)}
-            actions={
-              readOnly ? null : (
-                <CardAgent
-                  projectId={project.id}
-                  card={openCardEntry.card}
-                  onOpenSession={(id) => {
-                    setOpenCardId(null);
-                    toggleChat(true);
-                    setFocusSession({ id });
-                  }}
-                />
-              )
-            }
-          />
-        )}
 
         {enterKeyOpen && (
           <EnterKeyDialog problem={keyProblem} onKey={setKey} onClose={() => setEnterKeyOpen(false)} />
