@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, protocol, safeStorage, shell } from "electron";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ORIGIN } from "@kban/shared/domains";
 import { pathToFileURL } from "node:url";
@@ -231,6 +231,7 @@ app.whenReady().then(async () => {
         ...(request.prompt ? { prompt: request.prompt } : {}),
         ...(request.title ? { title: request.title } : {}),
         ...(request.resume ? { resume: request.resume, fork: !!request.fork } : {}),
+        ...(request.resume && request.fork && request.resumeAt ? { resumeAt: request.resumeAt } : {}),
       });
       return { ok: true, session };
     } catch (err) {
@@ -239,7 +240,13 @@ app.whenReady().then(async () => {
   });
   handle("agents:send", (id, text) => {
     try {
-      runtime.send(id, text);
+      if (runtime.isLive(id)) runtime.send(id, text);
+      else {
+        // A finished or stopped session: pick it up again with this message.
+        const session = sessions.get(id);
+        if (!session || !registry.get(session.projectId)) return { ok: false, error: "That session's project isn't in the app." };
+        runtime.start({ projectId: session.projectId, cwd: session.cwd, settings: settings.project(session.projectId), resume: id, prompt: text });
+      }
       return { ok: true };
     } catch (err) {
       return failure(err);
@@ -250,6 +257,22 @@ app.whenReady().then(async () => {
   handle("agents:approvals", () => runtime.pendingApprovals());
   handle("agents:respond", (approvalId, allow, message) => runtime.respond(approvalId, allow, message));
   handle("agents:toolCalls", (id) => sessions.toolCalls(id));
+  handle("agents:history", async (id) => {
+    const session = sessions.get(id);
+    if (!session) return [];
+    return sdk.getSessionMessages(id, { dir: session.cwd });
+  });
+  handle("agents:setModel", (id, model) => runtime.setModel(id, model ?? undefined));
+  handle("app:openPath", async (projectId, path) => {
+    const project = registry.get(projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    const full = resolve(project.repoPath, path);
+    if (full !== project.repoPath && !full.startsWith(project.repoPath + sep)) {
+      return { ok: false, error: "Only files in the project's repository can be opened." };
+    }
+    const error = await shell.openPath(full);
+    return error ? { ok: false, error } : { ok: true };
+  });
   // Sessions that were working when the app quit carry on.
   runtime.resumeInterrupted((projectId) => (registry.get(projectId) ? settings.project(projectId) : null));
 

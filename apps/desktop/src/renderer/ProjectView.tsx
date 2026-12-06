@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ExternalLink, KeyRound, WifiOff } from "lucide-react";
+import { Bot, ExternalLink, KeyRound, WifiOff } from "lucide-react";
+import { ChatPanel } from "./chat/ChatPanel";
 import { LIMITS } from "@kban/shared/types";
 import { projectPath, type ProjectRoute } from "@kban/shared/urls";
 import { ActivityView } from "@kban/board-ui/ActivityView";
@@ -38,6 +39,19 @@ export function ProjectView({
   const { doc, status, peers, pendingCount, keyProblem, readOnly, dispatch, subscribeActivity, setKey } = useBoard(project.id);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(() => {
+    try {
+      return localStorage.getItem("kban.chatOpen") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleChat = (open: boolean) => {
+    setChatOpen(open);
+    try {
+      localStorage.setItem("kban.chatOpen", open ? "1" : "0");
+    } catch {}
+  };
   // Board-ui builds links from the web paths; the app's navigate() turns them back into views.
   const base = projectPath(project.id, doc?.title ?? project.title);
 
@@ -56,6 +70,7 @@ export function ProjectView({
 
   return (
     <ReadOnlyContext.Provider value={readOnly}>
+      <div className={`desk-project-split${chatOpen ? " has-chat" : ""}`}>
       <div className="desk-project-view">
         <header className="desk-titlebar desk-project-bar">
           <span className="desk-project-name">{doc?.initialized ? doc.title || "Untitled project" : project.title}</span>
@@ -67,6 +82,15 @@ export function ProjectView({
                 Enter key
               </button>
             )}
+            <button
+              type="button"
+              className={`btn btn-sm btn-ghost${chatOpen ? " is-active" : ""}`}
+              onClick={() => toggleChat(!chatOpen)}
+              aria-pressed={chatOpen}
+              title="Agents"
+            >
+              <Bot size={14} />
+            </button>
             <a className="btn btn-sm btn-ghost" href={`${project.origin}${base}`} target="_blank" rel="noreferrer" title="Open on the web">
               <ExternalLink size={14} />
             </a>
@@ -156,6 +180,8 @@ export function ProjectView({
         {enterKeyOpen && (
           <EnterKeyDialog problem={keyProblem} onKey={setKey} onClose={() => setEnterKeyOpen(false)} />
         )}
+      </div>
+      {chatOpen && <ChatPanel project={project} onClose={() => toggleChat(false)} />}
       </div>
     </ReadOnlyContext.Provider>
   );

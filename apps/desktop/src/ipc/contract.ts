@@ -45,6 +45,11 @@ export interface MainApi {
   /** Allows or denies a tool call an agent asked about. */
   "agents:respond": (approvalId: string, allow: boolean, message?: string) => boolean;
   "agents:toolCalls": (sessionId: string) => { tool: string; summary: string; ok: boolean; at: number }[];
+  /** The session's saved transcript, oldest first: SDK user and assistant messages. */
+  "agents:history": (sessionId: string) => unknown[];
+  "agents:setModel": (sessionId: string, model: string | null) => void;
+  /** Opens a file or folder in the repository with its default app. Paths outside the repository are refused. */
+  "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
 }
 
 export type { Approval, RuntimeEvent, SessionRecord };
@@ -56,6 +61,8 @@ export interface StartAgentRequest {
   title?: string;
   resume?: string;
   fork?: boolean;
+  /** With `fork`: the message to fork from. */
+  resumeAt?: string;
 }
 
 /**
@@ -157,6 +164,9 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:approvals",
   "agents:respond",
   "agents:toolCalls",
+  "agents:history",
+  "agents:setModel",
+  "app:openPath",
 ] satisfies InvokeChannel[];
 export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event"] satisfies EventName[];
 

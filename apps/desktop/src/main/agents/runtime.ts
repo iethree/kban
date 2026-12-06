@@ -56,6 +56,8 @@ export interface StartOptions {
   /** Continue this session. With `fork`, continue a copy of it instead. */
   resume?: string;
   fork?: boolean;
+  /** With `fork`: copy the conversation only up to this message, to try again from there. */
+  resumeAt?: string;
   model?: string;
   /** Added to Claude Code's own system prompt. */
   appendSystemPrompt?: string;
@@ -249,6 +251,7 @@ export class AgentRuntime {
       ...(options.model ? { model: options.model } : {}),
       ...(this.deps.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: this.deps.pathToClaudeCodeExecutable } : {}),
       ...(options.resume ? { resume: options.resume } : {}),
+      ...(options.resume && options.resumeAt ? { resumeSessionAt: options.resumeAt } : {}),
       ...(options.fork ? { forkSession: true, sessionId: id } : options.resume ? {} : { sessionId: id }),
     };
 
@@ -291,6 +294,11 @@ export class AgentRuntime {
 
   async setPermissionMode(sessionId: string, mode: PermissionMode) {
     await this.live.get(sessionId)?.query.setPermissionMode(sdkPermissionMode(mode).permissionMode);
+  }
+
+  /** Switches the model for the session's next turns; undefined goes back to the default. */
+  async setModel(sessionId: string, model: string | undefined) {
+    await this.live.get(sessionId)?.query.setModel(model);
   }
 
   /** Ends the session's process. It can be resumed later from its transcript. */
