@@ -1,17 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { KEEP_OP_IDS, OP_ID_TTL_MS, OpIds } from "../src/op-ids";
-import type { Sql } from "../src/stats-store";
-
-/** bun:sqlite behind the slice of a Durable Object's SqlStorage the store uses. */
-function memorySql(db = new Database(":memory:")): Sql {
-  return {
-    exec: (query, ...bindings) => {
-      const rows = db.query(query).all(...bindings) as Record<string, unknown>[];
-      return { toArray: () => rows };
-    },
-  };
-}
+import { migratedSql as memorySql } from "./memory-sql";
 
 const count = (db: Database) => (db.query(`SELECT COUNT(*) AS n FROM op_ids`).get() as { n: number }).n;
 

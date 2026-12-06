@@ -36,14 +36,8 @@ export type BackupInfo = {
  * kept in the Durable Object's SQLite in chunks. Only the newest KEEP_BACKUPS are kept.
  */
 export class Backups {
-  constructor(private sql: Sql) {
-    sql.exec(
-      `CREATE TABLE IF NOT EXISTS backups (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL, title TEXT NOT NULL, cards INTEGER NOT NULL, documents INTEGER NOT NULL, bytes INTEGER NOT NULL)`,
-    );
-    sql.exec(
-      `CREATE TABLE IF NOT EXISTS backup_chunks (backup INTEGER NOT NULL, part INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (backup, part))`,
-    );
-  }
+  /** Its `backups` and `backup_chunks` tables are made by the room's migrations (schema.ts). */
+  constructor(private sql: Sql) {}
 
   /** Saves `doc` as a new backup, deletes those past KEEP_BACKUPS, and returns the new one's id. */
   save(doc: Doc, reason: BackupReason, by: Actor, now = Date.now()): number {

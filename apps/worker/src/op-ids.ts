@@ -14,11 +14,8 @@ const PRUNE_EVERY = 100;
  * aren't idempotent, so a repeat must be answered without applying it again.
  */
 export class OpIds {
-  constructor(private sql: Sql) {
-    sql.exec(
-      `CREATE TABLE IF NOT EXISTS op_ids (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, at INTEGER NOT NULL)`,
-    );
-  }
+  /** Its `op_ids` table is made by the room's migrations (schema.ts). */
+  constructor(private sql: Sql) {}
 
   /** Remembers `opId`. Returns false if it was already seen, so the op must not be applied again. */
   claim(opId: string, now = Date.now()): boolean {

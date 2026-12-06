@@ -5,17 +5,7 @@ import type { Doc, Op } from "@kban/shared/types";
 import { exportDoc, importDoc } from "@kban/shared/validate";
 import { Backups, CHUNK_UNITS, KEEP_BACKUPS, splitChunks } from "../src/backups";
 import { utf8Bytes } from "../src/project-size";
-import type { Sql } from "../src/stats-store";
-
-/** bun:sqlite behind the slice of a Durable Object's SqlStorage the store uses. */
-function memorySql(db = new Database(":memory:")): Sql {
-  return {
-    exec: (query, ...bindings) => {
-      const rows = db.query(query).all(...bindings) as Record<string, unknown>[];
-      return { toArray: () => rows };
-    },
-  };
-}
+import { migratedSql as memorySql } from "./memory-sql";
 
 /** Durable Object SQLite refuses rows over 2 MB. */
 const MAX_ROW_BYTES = 2 * 1024 * 1024;

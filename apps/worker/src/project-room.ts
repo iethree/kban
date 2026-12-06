@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { describeOp, mergeActivity, type ActivityEntry, type ActivityEvent, type Actor } from "@kban/shared/activity";
 import { randomProjectColor } from "@kban/shared/colors";
 import { needsGuess } from "@kban/shared/column-icons";
-import { applyOp, claimConflict, emptyDoc, normalizeDoc, resolveCardRef } from "@kban/shared/reducer";
+import { applyOp, claimConflict, emptyDoc, resolveCardRef } from "@kban/shared/reducer";
 import type { ClientMessage, Doc, Op, ServerMessage } from "@kban/shared/types";
 import { KEY_CLOSE_CODE, KEY_HEADER, KEY_RE, OLD_KEY_HEADER, PUBLIC_ACCESS, generateKey, hashKey, keyHint, type KeyInfo, type PublicAccess } from "@kban/shared/keys";
 import { spellLabels } from "@kban/shared/labels";
@@ -24,6 +24,7 @@ import {
   refuseGrowth,
   sizeDelta,
 } from "./project-size";
+import { SCHEMA_TOO_NEW, SCHEMA_VERSION, migrate } from "./schema";
 import { statsRoom } from "./stats-room";
 
 const MAX_HTTP_OPS = 100;
@@ -56,19 +57,23 @@ export class ProjectRoom extends DurableObject<Env> {
   private opIds: OpIds;
   /** Copies of the project taken before an import or restore replaced it. */
   private backups: Backups;
+  /**
+   * The schema version of storage written by a newer build of the server (after a rollback), or null.
+   * Such storage is left alone: every request is refused rather than risk writing over what this
+   * build doesn't understand.
+   */
+  private tooNew: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
-    this.sql.exec(
-      `CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, data TEXT NOT NULL)`,
-    );
-    this.sql.exec(
-      `CREATE TABLE IF NOT EXISTS keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL, created_at INTEGER NOT NULL)`,
-    );
+    // Runs before any request or socket message is delivered, since the constructor is synchronous.
+    const schema = migrate(ctx.storage);
+    if (!schema.ok) {
+      this.tooNew = schema.found;
+      const found = Number.isNaN(schema.found) ? "an unreadable schema version" : `schema version ${schema.found}`;
+      console.error(`Project storage has ${found}, newer than this build's ${SCHEMA_VERSION}; refusing to touch it.`);
+    }
     this.opIds = new OpIds(this.sql);
     this.backups = new Backups(this.sql);
     // Keepalive pings from clients are answered without waking the object.
@@ -91,11 +96,8 @@ export class ProjectRoom extends DurableObject<Env> {
     }
     const rows = (table: string) =>
       Object.fromEntries(this.sql.exec<Row>(`SELECT id, data FROM ${table}`).toArray().map((r) => [r.id, JSON.parse(r.data)]));
-    const stored: Doc = { ...JSON.parse(project), cards: rows("cards"), documents: rows("documents") };
-    // Projects saved by older versions lack card numbers etc. Fill them in once and persist,
-    // so numbers stay stable across reloads.
-    const doc = normalizeDoc(stored);
-    if (doc !== stored) this.persist(emptyDoc(), doc);
+    // Projects saved by older builds were brought up to date by the migrations in schema.ts.
+    const doc: Doc = { ...JSON.parse(project), cards: rows("cards"), documents: rows("documents") };
     this.doc = doc;
     this.bytes = projectBytes(doc);
     this.guessIcons();
@@ -249,6 +251,11 @@ export class ProjectRoom extends DurableObject<Env> {
 
   /** Sends pending usage counts, with the project's current size, to the /stats registry. */
   override async alarm() {
+    if (this.tooNew !== null) {
+      // Pending counts are only ever kept while an alarm is set; keep one set for the newer build to send them.
+      await this.ctx.storage.setAlarm(Date.now() + STATS_FLUSH_MS);
+      return;
+    }
     const days = this.loadPendingStats();
     if (!Object.keys(days).length) return;
     this.pendingStats = {};
@@ -399,6 +406,7 @@ export class ProjectRoom extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const [, , , projectId, action = "", itemId] = url.pathname.split("/");
+    if (this.tooNew !== null) return refuse(request, schemaTooNew());
     this.countUsage({ requests: 1 });
 
     if (action === "ws") {
@@ -635,6 +643,15 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (this.tooNew !== null) {
+      // A socket accepted by the newer build before a rollback. 1013 is "try again later".
+      try {
+        ws.close(1013, SCHEMA_TOO_NEW);
+      } catch {
+        // Already closing.
+      }
+      return;
+    }
     this.countUsage({ requests: 1 });
     if (typeof raw !== "string") return;
     let msg: ClientMessage;
@@ -763,6 +780,17 @@ const projectFull = (bytes: number, index?: number) =>
   Response.json(
     { ok: false, code: PROJECT_FULL, error: `${index === undefined ? "" : `ops[${index}]: `}${projectFullError(bytes)}` },
     { status: 413 },
+  );
+
+/** 503 while the project's storage is from a newer build: it's there, but this build can't safely open it. */
+const schemaTooNew = () =>
+  Response.json(
+    {
+      ok: false,
+      code: SCHEMA_TOO_NEW,
+      error: "This project was saved by a newer version of the kban server than the one running now. Try again in a few minutes.",
+    },
+    { status: 503, headers: { "Retry-After": "300" } },
   );
 
 const badRequest = (error: string) => Response.json({ ok: false, error }, { status: 400 });
