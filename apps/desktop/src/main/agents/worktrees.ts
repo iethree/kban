@@ -1,21 +1,13 @@
-import { execFile } from "node:child_process";
-import { mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { slugify } from "@kban/shared/urls";
+import { children, type ChildProcesses, type RunResult } from "./processes";
 
-export interface GitResult {
-  ok: boolean;
-  stdout: string;
-  stderr: string;
-}
+export type GitResult = RunResult;
 
-/** Runs git in `cwd`. Never throws; callers check `ok`. */
+/** Runs git in `cwd`. Never throws; callers check `ok`. Stopped (and refused) once the app quits. */
 export function git(cwd: string, args: string[], timeoutMs = 120_000): Promise<GitResult> {
-  return new Promise((done) => {
-    execFile("git", args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) =>
-      done({ ok: !err, stdout: String(stdout).trim(), stderr: String(stderr).trim() }),
-    );
-  });
+  return children.run("git", args, { cwd, timeoutMs, maxBuffer: 16 * 1024 * 1024 });
 }
 
 async function must(cwd: string, args: string[]): Promise<string> {
@@ -202,8 +194,22 @@ export class Worktrees {
 }
 
 export type LandResult =
-  | { ok: true; commit: string; commits: number; pushed: boolean; pushError?: string }
-  | { ok: false; reason: "no-commit" | "conflict" | "dirty" | "tests" | "moved" | "error"; message: string };
+  | {
+      ok: true;
+      commit: string;
+      /** How many commits landed; 0 if unknown (one that had landed already, with no journal record). */
+      commits: number;
+      pushed: boolean;
+      pushError?: string;
+      /** The commit had landed already, by a landing that the app quitting or crashing cut short. */
+      alreadyLanded?: boolean;
+    }
+  | {
+      ok: false;
+      /** "interrupted": the app is quitting; the next start finishes or undoes the landing. */
+      reason: "no-commit" | "conflict" | "dirty" | "tests" | "moved" | "error" | "interrupted";
+      message: string;
+    };
 
 export interface LandOptions {
   /** Shell command run in the worktree after the rebase; empty to skip. */
@@ -212,9 +218,38 @@ export interface LandOptions {
 }
 
 /**
+ * A landing under way, kept in the app's database so that one cut short (the app crashed or quit)
+ * can be finished or undone on the next start.
+ */
+export interface LandingRecord {
+  repo: string;
+  branch: string;
+  path: string;
+  target: string;
+  /** The branch's commit before the rebase. */
+  startHead: string;
+  /** How many commits were landing. */
+  commits: number;
+  /** Set just before `target` moves to this commit: once `target` has it, the work has landed. */
+  commit: string | null;
+  startedAt: number;
+}
+
+/** Where landings under way are kept (the app's database; see SessionStore). */
+export interface LandingJournal {
+  landings(repo?: string): LandingRecord[];
+  saveLanding(record: LandingRecord): void;
+  clearLanding(repo: string, branch: string): void;
+}
+
+/**
  * Lands workers' commits on the branch they started from, one at a time: rebase the worker's
  * branch onto the branch's current tip, run the tests, fast-forward the branch, remove the
  * worktree. Anything that would need a judgement call stops and says why instead.
+ *
+ * With a journal, each step is recorded, so a landing cut short is dealt with by `recover` on the
+ * next start, and a worker that calls card_done again after a restart gets its landed commit
+ * reported as landed.
  */
 export class LandingQueue {
   private tail: Promise<unknown> = Promise.resolve();
@@ -222,82 +257,154 @@ export class LandingQueue {
   constructor(
     private readonly repo: string,
     private readonly runTests: (cwd: string, command: string) => Promise<{ ok: boolean; output: string }> = shellTests,
+    private readonly journal: LandingJournal | null = null,
+    private readonly processes: ChildProcesses = children,
   ) {}
 
   land(w: Worktree, options: LandOptions = {}): Promise<LandResult> {
-    const run = this.tail.then(() => this.landNow(w, options));
+    return this.enqueue(() => this.landNow(w, options));
+  }
+
+  /**
+   * Deals with landings in the journal that the app quitting or crashing cut short: one whose
+   * commit reached the target is kept as landed (the worker's next card_done tidies up and reports
+   * it); otherwise a rebase left half done is aborted, so the worktree is as the worker left it.
+   * Landings queued after this wait for it.
+   */
+  recover(): Promise<void> {
+    return this.enqueue(() => this.recoverNow());
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(fn);
     this.tail = run.catch(() => {});
     return run;
   }
 
-  private async landNow(w: Worktree, options: LandOptions): Promise<LandResult> {
-    try {
-      const status = await git(w.path, ["status", "--porcelain"]);
-      if (status.stdout) {
-        return { ok: false, reason: "dirty", message: "The worktree has uncommitted changes. Commit them (one commit for the card) first." };
+  private async recoverNow() {
+    if (!this.journal) return;
+    for (const r of this.journal.landings(this.repo)) {
+      if (this.processes.stopped) return;
+      if (!(await git(this.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${r.branch}`])).ok) {
+        this.journal.clearLanding(this.repo, r.branch);
+        continue;
       }
-      const commits = Number(await must(w.path, ["rev-list", "--count", `${w.target}..HEAD`]));
-      if (!commits) return { ok: false, reason: "no-commit", message: `There's no commit on ${w.branch} to land.` };
-
-      const rebase = await git(w.path, ["rebase", w.target]);
-      if (!rebase.ok) {
-        const conflicted = (await git(w.path, ["diff", "--name-only", "--diff-filter=U"])).stdout;
-        await git(w.path, ["rebase", "--abort"]);
-        return {
-          ok: false,
-          reason: "conflict",
-          message: `Rebasing onto ${w.target} conflicts${conflicted ? ` in ${conflicted.split("\n").join(", ")}` : ""}.`,
-        };
-      }
-
-      if (options.testCommand?.trim()) {
-        const tests = await this.runTests(w.path, options.testCommand);
-        if (!tests.ok) return { ok: false, reason: "tests", message: `The tests failed after rebasing:\n${tests.output.slice(-2000)}` };
-      }
-
-      const commit = await must(w.path, ["rev-parse", "HEAD"]);
-      const changed = (await must(w.path, ["diff", "--name-only", `${w.target}..HEAD`])).split("\n").filter(Boolean);
-      const checkedOut = await new Worktrees(this.repo).currentBranch();
-
-      if (checkedOut === w.target) {
-        // The user's checkout moves too, so refuse if they have edits in the same files.
-        const dirty = [
-          ...(await must(this.repo, ["diff", "--name-only", "HEAD"])).split("\n"),
-          ...(await must(this.repo, ["ls-files", "--others", "--exclude-standard"])).split("\n"),
-        ].filter(Boolean);
-        const overlap = changed.filter((f) => dirty.includes(f));
-        if (overlap.length) {
-          return { ok: false, reason: "dirty", message: `You have uncommitted changes in ${overlap.join(", ")}, which this card also changes.` };
-        }
-        const ff = await git(this.repo, ["merge", "--ff-only", "--quiet", commit]);
-        if (!ff.ok) return { ok: false, reason: "moved", message: `Couldn't fast-forward ${w.target}: ${ff.stderr}` };
-      } else {
-        // The branch isn't checked out (the user switched): move it only if nobody else did.
-        const tip = await must(this.repo, ["rev-parse", w.target]);
-        const isAncestor = (await git(this.repo, ["merge-base", "--is-ancestor", tip, commit])).ok;
-        if (!isAncestor) return { ok: false, reason: "moved", message: `${w.target} moved while landing. Try again.` };
-        await must(this.repo, ["update-ref", `refs/heads/${w.target}`, commit, tip]);
-      }
-
-      let pushed = false;
-      let pushError: string | undefined;
-      if (options.push) {
-        const push = await git(this.repo, ["push", "--quiet", "origin", w.target], 300_000);
-        pushed = push.ok;
-        if (!push.ok) pushError = push.stderr || push.stdout;
-      }
-      await new Worktrees(this.repo).remove(w);
-      return { ok: true, commit, commits, pushed, ...(pushError ? { pushError } : {}) };
-    } catch (err) {
-      return { ok: false, reason: "error", message: err instanceof Error ? err.message : String(err) };
+      if (r.commit && (await git(this.repo, ["merge-base", "--is-ancestor", r.commit, `refs/heads/${r.target}`])).ok) continue;
+      // It didn't land. A finished rebase is kept (it holds the same work); one under way is undone.
+      if (existsSync(r.path)) await git(r.path, ["rebase", "--abort"]);
+      this.journal.clearLanding(this.repo, r.branch);
     }
+  }
+
+  private async landNow(w: Worktree, options: LandOptions): Promise<LandResult> {
+    let result: LandResult;
+    try {
+      result = await this.attempt(w, options);
+    } catch (err) {
+      result = { ok: false, reason: "error", message: err instanceof Error ? err.message : String(err) };
+    }
+    if (!result.ok && this.processes.stopped) {
+      // Cut short by the app quitting: the record stays for `recover` on the next start.
+      return { ok: false, reason: "interrupted", message: "The app quit while landing. It carries on when the app opens again." };
+    }
+    if (!result.ok) this.journal?.clearLanding(this.repo, w.branch);
+    return result;
+  }
+
+  private record(w: Worktree, fields: Pick<LandingRecord, "startHead" | "commits" | "commit">) {
+    this.journal?.saveLanding({ repo: this.repo, branch: w.branch, path: w.path, target: w.target, startedAt: Date.now(), ...fields });
+  }
+
+  private async attempt(w: Worktree, options: LandOptions): Promise<LandResult> {
+    const status = await git(w.path, ["status", "--porcelain"]);
+    if (status.stdout) {
+      return { ok: false, reason: "dirty", message: "The worktree has uncommitted changes. Commit them (one commit for the card) first." };
+    }
+    const head = await must(w.path, ["rev-parse", "HEAD"]);
+    const commits = Number(await must(w.path, ["rev-list", "--count", `${w.target}..HEAD`]));
+    if (!commits) {
+      // Nothing to land, or it landed already: the app quit or crashed after moving the target.
+      const landed = await this.landedAlready(w, head);
+      if (landed) return this.finish(w, head, landed.commits, options, true);
+      return { ok: false, reason: "no-commit", message: `There's no commit on ${w.branch} to land.` };
+    }
+    this.record(w, { startHead: head, commits, commit: null });
+
+    const rebase = await git(w.path, ["rebase", w.target]);
+    if (!rebase.ok) {
+      if (this.processes.stopped) return { ok: false, reason: "error", message: rebase.stderr };
+      const conflicted = (await git(w.path, ["diff", "--name-only", "--diff-filter=U"])).stdout;
+      await git(w.path, ["rebase", "--abort"]);
+      return {
+        ok: false,
+        reason: "conflict",
+        message: `Rebasing onto ${w.target} conflicts${conflicted ? ` in ${conflicted.split("\n").join(", ")}` : ""}.`,
+      };
+    }
+
+    if (options.testCommand?.trim()) {
+      const tests = await this.runTests(w.path, options.testCommand);
+      if (!tests.ok) return { ok: false, reason: "tests", message: `The tests failed after rebasing:\n${tests.output.slice(-2000)}` };
+    }
+
+    const commit = await must(w.path, ["rev-parse", "HEAD"]);
+    const changed = (await must(w.path, ["diff", "--name-only", `${w.target}..HEAD`])).split("\n").filter(Boolean);
+    const checkedOut = await new Worktrees(this.repo).currentBranch();
+    this.record(w, { startHead: head, commits, commit });
+
+    if (checkedOut === w.target) {
+      // The user's checkout moves too, so refuse if they have edits in the same files.
+      const dirty = [
+        ...(await must(this.repo, ["diff", "--name-only", "HEAD"])).split("\n"),
+        ...(await must(this.repo, ["ls-files", "--others", "--exclude-standard"])).split("\n"),
+      ].filter(Boolean);
+      const overlap = changed.filter((f) => dirty.includes(f));
+      if (overlap.length) {
+        return { ok: false, reason: "dirty", message: `You have uncommitted changes in ${overlap.join(", ")}, which this card also changes.` };
+      }
+      const ff = await git(this.repo, ["merge", "--ff-only", "--quiet", commit]);
+      if (!ff.ok) return { ok: false, reason: "moved", message: `Couldn't fast-forward ${w.target}: ${ff.stderr}` };
+    } else {
+      // The branch isn't checked out (the user switched): move it only if nobody else did.
+      const tip = await must(this.repo, ["rev-parse", w.target]);
+      const isAncestor = (await git(this.repo, ["merge-base", "--is-ancestor", tip, commit])).ok;
+      if (!isAncestor) return { ok: false, reason: "moved", message: `${w.target} moved while landing. Try again.` };
+      await must(this.repo, ["update-ref", `refs/heads/${w.target}`, commit, tip]);
+    }
+    return this.finish(w, commit, commits, options);
+  }
+
+  /** After the target has the commit: push if asked, remove the worktree, forget the landing. */
+  private async finish(w: Worktree, commit: string, commits: number, options: LandOptions, alreadyLanded = false): Promise<LandResult> {
+    let pushed = false;
+    let pushError: string | undefined;
+    if (options.push) {
+      const push = await git(this.repo, ["push", "--quiet", "origin", w.target], 300_000);
+      pushed = push.ok;
+      if (!push.ok) pushError = push.stderr || push.stdout;
+    }
+    await new Worktrees(this.repo).remove(w);
+    this.journal?.clearLanding(this.repo, w.branch);
+    return { ok: true, commit, commits, pushed, ...(pushError ? { pushError } : {}), ...(alreadyLanded ? { alreadyLanded } : {}) };
+  }
+
+  /**
+   * Whether the branch's HEAD, which the target already has, is work that landed rather than a
+   * branch nobody committed on: the journal says this commit was landing, or the branch has moved
+   * since it was made (its oldest reflog entry), e.g. a landing cut short before the journal existed.
+   */
+  private async landedAlready(w: Worktree, head: string): Promise<{ commits: number } | null> {
+    const record = this.journal?.landings(this.repo).find((r) => r.branch === w.branch);
+    if (record?.commit === head) return { commits: record.commits };
+    const reflog = await git(this.repo, ["reflog", "show", "--format=%H", `refs/heads/${w.branch}`]);
+    const start = reflog.ok ? reflog.stdout.split("\n").filter(Boolean).at(-1) : undefined;
+    if (!start || start === head) return null;
+    return { commits: record?.commits ?? 0 };
   }
 }
 
 function shellTests(cwd: string, command: string): Promise<{ ok: boolean; output: string }> {
-  return new Promise((done) => {
-    execFile("/bin/sh", ["-c", command], { cwd, timeout: 20 * 60_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) =>
-      done({ ok: !err, output: `${stdout}${stderr}` }),
-    );
-  });
+  return children
+    .run("/bin/sh", ["-c", command], { cwd, timeoutMs: 20 * 60_000, maxBuffer: 32 * 1024 * 1024 })
+    .then((r) => ({ ok: r.ok, output: [r.stdout, r.stderr].filter(Boolean).join("\n") }));
 }

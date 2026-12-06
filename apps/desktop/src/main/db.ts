@@ -74,6 +74,18 @@ const MIGRATIONS = [
    );
    ALTER TABLE sessions ADD COLUMN model TEXT;
    ALTER TABLE sessions ADD COLUMN effort TEXT`,
+  // Landings under way, so one cut short by a crash or quit is finished or undone on the next start.
+  `CREATE TABLE landings (
+     repo TEXT NOT NULL,
+     branch TEXT NOT NULL,
+     path TEXT NOT NULL,
+     target TEXT NOT NULL,
+     start_head TEXT NOT NULL,
+     commits INTEGER NOT NULL,
+     commit_sha TEXT,
+     started_at INTEGER NOT NULL,
+     PRIMARY KEY (repo, branch)
+   )`,
 ];
 
 /** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */

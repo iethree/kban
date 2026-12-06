@@ -355,3 +355,92 @@ test("a card that's finished or deleted gets its worktree tidied, keeping work t
     expect(sessions.worktree(four.id)).toEqual(wt4);
   });
 });
+
+test("after a restart, a worker resumes only once its board is online", async () => {
+  const { workers, runtime, sessions, board, calls } = setup();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  runtime.shutdown(); // the app quit while it was working
+  sessions.setState(s.id, "running");
+  board.setOnline(false);
+
+  const prompt = "The kban app restarted while you were working. Carry on from where you stopped.";
+  expect(workers.resumeAfterRestart(sessions.get(s.id)!, prompt).id).toBe(s.id);
+  expect(runtime.isLive(s.id)).toBe(false);
+  expect(calls).toHaveLength(1);
+  expect(sessions.get(s.id)!.state).toBe("running"); // still remembered if the app quits again
+  workers.boardOnline("p1"); // a status change that isn't "online" yet
+  expect(runtime.isLive(s.id)).toBe(false);
+
+  board.setOnline(true);
+  workers.boardOnline("p1");
+  expect(runtime.isLive(s.id)).toBe(true);
+  expect(calls[1]!.options).toMatchObject({ resume: s.id });
+  expect(Object.keys(calls[1]!.options.mcpServers!)).toEqual(["kban"]);
+  // Only once.
+  workers.boardOnline("p1");
+  expect(calls).toHaveLength(2);
+});
+
+test("a worker waiting for its board can be stopped, and then isn't resumed", async () => {
+  const { workers, runtime, sessions, board, calls } = setup();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  runtime.shutdown();
+  sessions.setState(s.id, "running");
+  board.setOnline(false);
+  workers.resumeAfterRestart(sessions.get(s.id)!, "Carry on");
+  expect(workers.isPendingResume(s.id)).toBe(true);
+
+  workers.cancelPendingResume(s.id);
+  expect(workers.isPendingResume(s.id)).toBe(false);
+  expect(sessions.get(s.id)!.state).toBe("idle");
+  board.setOnline(true);
+  workers.boardOnline("p1");
+  expect(runtime.isLive(s.id)).toBe(false);
+  expect(calls).toHaveLength(1);
+});
+
+test("card_done during a quit doesn't report a failed landing; the next start deals with it", async () => {
+  const { runtime, sessions, board } = setup();
+  const tools = boardTools({
+    runtime,
+    sessions,
+    board: board.access,
+    project: () => null,
+    settings: () => DEFAULT_PROJECT_SETTINGS,
+    agentName: "claude",
+    person: "",
+    machine: "",
+    mcpServer: () => ({}) as never,
+    projectId: "p1",
+    cardId: "c1",
+    sessionId: () => "s1",
+    land: async () => ({ ok: false, reason: "interrupted", message: "The app quit while landing." }),
+  });
+  expect(await tools.card_done({ summary: "Done" })).toBe("The app quit while landing.");
+  expect(board.doc.cards.c1!.description).not.toContain("Landing failed");
+  expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).not.toContain("c1");
+});
+
+test("on start, workers recover landings a crash cut short", async () => {
+  await withRepo(async (repo, sh) => {
+    const { workers, sessions } = setup(undefined, repo);
+    const { writeFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { Worktrees } = await import("../src/main/agents/worktrees");
+    const w = await new Worktrees(repo).create(9, "Card");
+    writeFileSync(join(w.path, "a.txt"), "mine\n");
+    sh(w.path, "commit", "-qam", "card work");
+    writeFileSync(join(repo, "a.txt"), "theirs\n");
+    sh(repo, "commit", "-qam", "other work");
+    const head = sh(w.path, "rev-parse", "HEAD");
+    sh(w.path, "rebase", "main"); // conflicts, and stays under way
+    sessions.saveLanding({ repo, branch: w.branch, path: w.path, target: "main", startHead: head, commits: 1, commit: null, startedAt: 1 });
+
+    await workers.recoverLandings();
+    expect(sh(w.path, "status", "--porcelain")).toBe("");
+    expect(sh(w.path, "rev-parse", "HEAD")).toBe(head);
+    expect(sessions.landings()).toEqual([]);
+  });
+});

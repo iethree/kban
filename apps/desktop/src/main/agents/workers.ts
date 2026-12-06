@@ -52,13 +52,12 @@ export class CardWorkers {
   private worktreeOps = new Map<string, Promise<unknown>>();
   /** Per project: the cards that aren't done, to notice one finishing or being deleted. */
   private openCards = new Map<string, Set<string>>();
+  /** Per project: workers to resume after a restart once the board is online. */
+  private pendingResumes = new Map<string, Map<string, string>>();
 
   constructor(private readonly deps: WorkerDeps) {
-    deps.land ??= (repo, worktree, settings) => {
-      let queue = this.queues.get(repo);
-      if (!queue) this.queues.set(repo, (queue = new LandingQueue(repo)));
-      return queue.land(worktree, { testCommand: settings.testCommand, push: settings.pushAfterLanding });
-    };
+    deps.land ??= (repo, worktree, settings) =>
+      this.queue(repo).land(worktree, { testCommand: settings.testCommand, push: settings.pushAfterLanding });
     deps.runtime.on((event) => {
       if (event.type !== "state" || !event.session.cardId) return;
       const s = event.session;
@@ -69,6 +68,69 @@ export class CardWorkers {
         run: { state: s.state, sessionId: s.id, machine: deps.machine, person: deps.person },
       });
     });
+  }
+
+  /** The repository's landing queue, which first deals with landings an earlier run left unfinished. */
+  private queue(repo: string): LandingQueue {
+    let queue = this.queues.get(repo);
+    if (!queue) {
+      this.queues.set(repo, (queue = new LandingQueue(repo, undefined, this.deps.sessions)));
+      void queue.recover().catch((err) => console.warn(`kban: recovering landings in ${repo} failed:`, err));
+    }
+    return queue;
+  }
+
+  /**
+   * On start: finishes or undoes landings that a crash or quit cut short (see LandingQueue.recover),
+   * before any new landing in the same repository.
+   */
+  recoverLandings(): Promise<void> {
+    const repos = new Set(this.deps.sessions.landings().map((r) => r.repo));
+    return Promise.all([...repos].map((repo) => this.queue(repo).recover())).then(() => {});
+  }
+
+  /**
+   * After a restart: resumes a worker that was working when the app quit, but only once its board is
+   * online (it can't report to the board before then). Until then the session keeps its stored state,
+   * so it's still picked up if the app quits again first.
+   */
+  resumeAfterRestart(session: SessionRecord, prompt: string): SessionRecord {
+    if (this.deps.board.online(session.projectId)) return this.resume(session, prompt);
+    let pending = this.pendingResumes.get(session.projectId);
+    if (!pending) this.pendingResumes.set(session.projectId, (pending = new Map()));
+    pending.set(session.id, prompt);
+    return session;
+  }
+
+  /** Called when a board comes online: resumes the workers waiting for it. */
+  boardOnline(projectId: string) {
+    const pending = this.pendingResumes.get(projectId);
+    if (!pending || !this.deps.board.online(projectId)) return;
+    this.pendingResumes.delete(projectId);
+    for (const [id, prompt] of pending) {
+      const session = this.deps.sessions.get(id);
+      // Skip one the user picked up or stopped meanwhile.
+      if (!session || this.deps.runtime.isLive(id) || (session.state !== "running" && session.state !== "needs-you")) continue;
+      try {
+        this.resume(session, prompt);
+      } catch (err) {
+        this.deps.sessions.setState(id, "failed", err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
+  /** Whether the session is waiting for its board to come online before it's resumed. */
+  isPendingResume(sessionId: string): boolean {
+    return [...this.pendingResumes.values()].some((p) => p.has(sessionId));
+  }
+
+  /** Stops a worker waiting to be resumed: it won't be, now or after the next restart. */
+  cancelPendingResume(sessionId: string) {
+    for (const [projectId, pending] of this.pendingResumes) {
+      if (!pending.delete(sessionId)) continue;
+      if (!pending.size) this.pendingResumes.delete(projectId);
+      this.deps.sessions.setState(sessionId, "idle");
+    }
   }
 
   /** Where workers' ask_supervisor questions go; the supervisor sets this. */
@@ -283,6 +345,8 @@ export function boardTools(
       if (!doc || !card()) return "The card isn't on the board any more.";
       if (ctx.land) {
         const landed = await ctx.land();
+        // The app is quitting; the landing is finished or undone when it opens again, and this worker resumed.
+        if (!landed.ok && landed.reason === "interrupted") return landed.message;
         if (!landed.ok) {
           append(`**Landing failed:** ${landed.message}`);
           ctx.runtime.holdForUser(ctx.sessionId());

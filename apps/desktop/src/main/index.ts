@@ -16,6 +16,7 @@ import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
 import { CardWorkers } from "./agents/workers";
+import { children } from "./agents/processes";
 import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents/mcp";
 import { Supervisor } from "./agents/supervisor";
 import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
@@ -340,7 +341,10 @@ app.whenReady().then(async () => {
     }
   });
   handle("agents:interrupt", (id) => runtime.interrupt(id));
-  handle("agents:stop", (id) => runtime.stop(id));
+  handle("agents:stop", (id) => {
+    workers.cancelPendingResume(id);
+    runtime.stop(id);
+  });
   handle("agents:approvals", () => runtime.pendingApprovals());
   handle("agents:respond", (approvalId, allow, message) => runtime.respond(approvalId, allow, message));
   handle("agents:toolCalls", (id) => sessions.toolCalls(id));
@@ -373,6 +377,8 @@ app.whenReady().then(async () => {
     agentName: "claude",
     mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
   });
+  // Landings a crash or quit cut short are finished or undone before anything else lands.
+  void workers.recoverLandings().catch((err) => console.warn("kban: recovering landings failed:", err));
   supervisor.onChange((state) => broadcast("supervisor:state", state));
   // Offline boards pause their supervisor; it plays again when the board is back.
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
@@ -447,7 +453,8 @@ app.whenReady().then(async () => {
     const error = await shell.openPath(full);
     return error ? { ok: false, error } : { ok: true };
   });
-  // Sessions that were working when the app quit carry on; supervisors wait for play.
+  // Sessions that were working when the app quit carry on (workers once their board is online);
+  // supervisors wait for play.
   supervisor.settleAfterRestart();
   runtime.resumeInterrupted(
     (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
@@ -455,7 +462,7 @@ app.whenReady().then(async () => {
       session.role === "director"
         ? director.start({ prompt, resume: session.id })
         : session.cardId && session.role === "worker"
-          ? workers.resume(session, prompt)
+          ? workers.resumeAfterRestart(session, prompt)
           : null,
   );
 
@@ -463,6 +470,8 @@ app.whenReady().then(async () => {
   boardConnected = (projectId) => {
     const doc = boards.open(projectId).doc;
     if (!doc) return;
+    // Workers that were working when the app quit, waiting for the board (before the badges are put right).
+    workers.boardOnline(projectId);
     for (const op of staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id))) boards.dispatch(projectId, op);
     // Worktrees left by cards finished or deleted while the app wasn't watching.
     void workers.sweep(projectId);
@@ -498,11 +507,18 @@ app.whenReady().then(async () => {
     void startUpdateChecks();
   }
 
+  let quitting = false;
   app.on("before-quit", (event) => {
+    if (quitting) return;
     if (!smokeShot && !presence.confirmQuit()) return event.preventDefault();
+    quitting = true;
     runtime.shutdown();
     boards.closeAll();
     terminals.closeAll();
+    // Landing's git commands and test runs stop too, with whatever they started; quit once they have.
+    if (!children.count) return void children.stopAll();
+    event.preventDefault();
+    void children.stopAll().then(() => app.quit());
   });
 
   buildMenu(() => mainWindow, openSettings);

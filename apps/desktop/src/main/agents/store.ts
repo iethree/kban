@@ -1,5 +1,6 @@
 import type { EffortLevel, ModelChoice } from "../../ipc/models";
 import type { SqlDatabase } from "../db";
+import type { LandingJournal, LandingRecord } from "./worktrees";
 
 /**
  * Where a session is. Matches the card run states on the board: "running" is working, "needs-you"
@@ -60,8 +61,19 @@ const toRecord = (r: Row): SessionRecord => ({
   updatedAt: r.updated_at,
 });
 
+interface LandingRow {
+  repo: string;
+  branch: string;
+  path: string;
+  target: string;
+  start_head: string;
+  commits: number;
+  commit_sha: string | null;
+  started_at: number;
+}
+
 /** Agent sessions on this Mac, which card each works on, what it cost and the tools it used. */
-export class SessionStore {
+export class SessionStore implements LandingJournal {
   constructor(
     private readonly db: SqlDatabase,
     private readonly now: () => number = Date.now,
@@ -141,6 +153,35 @@ export class SessionStore {
         `SELECT w.session_id AS sessionId, w.path, w.branch, w.target FROM worktrees w JOIN sessions s ON s.id = w.session_id WHERE s.project_id = ?`,
       )
       .all(projectId) as (StoredWorktree & { sessionId: string })[];
+  }
+
+  /** Landings under way (see LandingQueue), in `repo` if given. */
+  landings(repo?: string): LandingRecord[] {
+    const rows = (
+      repo ? this.db.prepare("SELECT * FROM landings WHERE repo = ? ORDER BY started_at").all(repo) : this.db.prepare("SELECT * FROM landings ORDER BY started_at").all()
+    ) as LandingRow[];
+    return rows.map((r) => ({
+      repo: r.repo,
+      branch: r.branch,
+      path: r.path,
+      target: r.target,
+      startHead: r.start_head,
+      commits: r.commits,
+      commit: r.commit_sha,
+      startedAt: r.started_at,
+    }));
+  }
+
+  saveLanding(r: LandingRecord) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO landings (repo, branch, path, target, start_head, commits, commit_sha, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(r.repo, r.branch, r.path, r.target, r.startHead, r.commits, r.commit, r.startedAt);
+  }
+
+  clearLanding(repo: string, branch: string) {
+    this.db.prepare("DELETE FROM landings WHERE repo = ? AND branch = ?").run(repo, branch);
   }
 
   logToolCall(call: { sessionId: string; toolUseId: string; tool: string; summary: string; ok: boolean; durationMs?: number }) {
