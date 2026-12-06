@@ -5,6 +5,10 @@
 # before shipping, so a failure there stops a deploy or release even if this workflow isn't required.
 # This one reports on pull requests too, and runs the whole suite, desktop tests included:
 # they need only Bun and git, so Linux is enough.
+#
+# Pull requests that touch the desktop app also package it on macOS, as desktop-build.yml does, so a
+# broken build fails the pull request instead of the release after it merges. That job never
+# publishes: it has read-only permissions and builds without a version tag or release.
 name: Test
 
 on:
@@ -42,3 +46,77 @@ jobs:
 
       - name: Test
         run: bun test
+
+  # Whether to package the desktop app: on pull requests that touch what goes into it, and on manual
+  # runs. Not on pushes to main, where desktop-build.yml packages it anyway.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.diff.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2 # the merge commit and its parents
+
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$EVENT" in
+            workflow_dispatch) desktop=true ;;
+            pull_request)
+              # A pull request is checked out as its merge commit onto the base branch: HEAD^1 is the base.
+              # The paths are desktop-build.yml's, plus the web app's package.json (the build copies
+              # its Inter font files) and this workflow.
+              changed=$(git diff --name-only HEAD^1 HEAD)
+              if grep -qE '^(apps/desktop/|packages/|apps/web/package\.json$|package\.json$|bun\.lock$|tsconfig\.json$|\.github/workflows/(test|desktop-build)\.yml$)' <<<"$changed"; then
+                desktop=true
+              else
+                desktop=false
+              fi ;;
+            *) desktop=false ;;
+          esac
+          echo "Package the desktop app: $desktop"
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    # The same runner as desktop-build.yml: packaging needs macOS (iconutil, node-pty's darwin-arm64 build).
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Test
+        run: bun test apps/desktop
+
+      # As desktop-build.yml's Package step, but at package.json's version. electron-builder's
+      # publish setting is "never" in scripts/package.ts, so nothing is uploaded.
+      - name: Package
+        working-directory: apps/desktop
+        env:
+          KBAN_UPDATE_GITHUB: ${{ github.repository }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: bun run package
+
+      - name: Check release files
+        working-directory: apps/desktop
+        run: |
+          # The files desktop-build.yml's Release step uploads.
+          version=$(bun -e 'console.log((await Bun.file("package.json").json()).version)')
+          out=release/dist-mac
+          for f in "kban-$version-arm64.dmg" "kban-$version-arm64.dmg.blockmap" \
+                   "kban-$version-arm64-mac.zip" "kban-$version-arm64-mac.zip.blockmap" "latest-mac.yml"; do
+            test -f "$out/$f" || { echo "::error::missing $out/$f"; ls -la "$out"; exit 1; }
+          done
+          echo "All release files built for kban $version."
