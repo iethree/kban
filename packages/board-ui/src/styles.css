@@ -3008,6 +3008,13 @@ div.md-source.is-static:hover {
   color: var(--danger);
 }
 
+/* Where a dropped or pasted file will go once it has uploaded. */
+.md-uploading {
+  color: var(--text-3);
+  font-style: italic;
+  user-select: none;
+}
+
 /* Links open with Cmd/Ctrl+click while editing, and with a plain click when read-only. */
 .md-field.is-static .md-content a {
   cursor: pointer;

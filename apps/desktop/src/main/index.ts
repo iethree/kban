@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { DesktopProject, EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
 import type { Op } from "@kban/shared/types";
 import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
-import { BoardSync, projectGet } from "./board-sync";
+import { BoardSync, projectGet, projectUpload } from "./board-sync";
 import { migrate } from "./db";
 import { buildMenu } from "./menu";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
@@ -207,6 +207,7 @@ app.whenReady().then(async () => {
   handle("board:retry", (id) => boards.retry(id));
   handle("board:setKey", (id, key) => boards.setKey(id, key));
   handle("board:get", (id, path) => projectGet(registry, id, path));
+  handle("board:upload", (id, file) => projectUpload(registry, id, file));
   handle("board:wake", () => boards.wakeAll());
 
   const settings = new SettingsStore(db);

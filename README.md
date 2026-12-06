@@ -184,6 +184,7 @@ Agents without a shell can use the API directly. `/llms.txt` explains the app an
 | GET | `/api/p/<id>/documents/<docId>` | One document as Markdown with front matter |
 | POST | `/api/p/<id>/ops` | `{"ops": [...]}`: batch edits, validated together, broadcast live |
 | POST | `/api/p/<id>/import` | Replace the whole project with an export file |
+| POST | `/api/p/<id>/media` | Upload an image or video (the body is the file, with its `Content-Type`; up to 100 MB). Returns `{"url", ...}`, served from `/media/<name>` to anyone with the URL |
 | GET | `/api/p/<id>/keys` | The project's keys: id, first 4 characters, creation time, and whether it's the key you sent |
 | POST | `/api/p/<id>/keys` | Create a key; the response is the only time it's shown |
 | DELETE | `/api/p/<id>/keys/<keyId>` | Revoke a key (not the one you're using) |
@@ -231,7 +232,8 @@ bun run deploy
 ```
 
 Deploys to https://kban.dev as a Workers custom domain (see `routes` in `wrangler.jsonc`). The
-`kban.dev` and `infopanel.org` zones must be on the same Cloudflare account.
+`kban.dev` and `infopanel.org` zones must be on the same Cloudflare account. Images and videos dropped
+into cards are stored in the R2 bucket `kban-media`; create it once with `bunx wrangler r2 bucket create kban-media`.
 
 ### Automatic deploys
 
@@ -287,7 +289,11 @@ folder, and `bun test` at the root runs them all.
 - **`apps/worker/src/stats-room.ts`**: one Durable Object that every project reports its size and daily
   edit and request counts to (by Durable Object id, never by link), at most every five minutes, from an
   alarm. It backs the unlisted, public `/stats` page and `/api/stats`, which is cached for five minutes.
-  Projects appear there once they're opened or edited after the registry was deployed.
+  Projects appear there once they're opened or edited after the registry was deployed. It also keeps
+  the running total of uploaded media.
+- **`apps/worker/src/media.ts`**: images and videos dropped or pasted into a card or document. The
+  project's Durable Object checks the key, then the file streams into R2 under a random name and is
+  served from `/media/<name>`, a URL that doesn't name the project.
 - **`apps/worker/src/llms.ts`**, **`pages.ts`**, **`cli.ts`**: the `llms.txt` files, page markup for agents,
   and serving the CLI.
 - **`packages/shared/src/reducer.ts`**: a pure, deterministic `applyOp(doc, op)` that the server and the

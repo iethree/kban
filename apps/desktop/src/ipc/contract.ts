@@ -38,6 +38,8 @@ export interface MainApi extends TerminalApi {
   "board:setKey": (projectId: string, key: string) => void;
   /** GETs `/api/p/<id><path>` with the project's key. */
   "board:get": (projectId: string, path: string) => { status: number; body: string };
+  /** POSTs an image or video to `/api/p/<id>/media` with the project's key. */
+  "board:upload": (projectId: string, file: { name: string; type: string; data: Uint8Array<ArrayBuffer> }) => { status: number; body: string };
   /** Reconnects closed boards now, e.g. when the window regains focus. */
   "board:wake": () => void;
   "settings:open": () => void;
@@ -220,6 +222,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "board:retry",
   "board:setKey",
   "board:get",
+  "board:upload",
   "board:wake",
   "settings:open",
   "settings:get",

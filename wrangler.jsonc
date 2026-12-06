@@ -20,7 +20,7 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/", "/api/*", "/llms.txt", "/robots.txt", "/p/*", "/install", "/kban.js", "/kban.version", "/kanban.js", "/kanban.version", "/moved", "/stats"]
+    "run_worker_first": ["/", "/api/*", "/llms.txt", "/robots.txt", "/p/*", "/install", "/kban.js", "/kban.version", "/kanban.js", "/kanban.version", "/moved", "/stats", "/media/*"]
   },
   "durable_objects": {
     "bindings": [
@@ -29,6 +29,9 @@
       { "name": "STATS", "class_name": "StatsRoom" }
     ]
   },
+  // Images and videos attached to cards (apps/worker/src/media.ts). Create the bucket before deploying:
+  // `wrangler r2 bucket create kban-media`.
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "kban-media" }],
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["ProjectRoom"] },
     { "tag": "v2", "new_sqlite_classes": ["StatsRoom"] }

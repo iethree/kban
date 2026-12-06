@@ -64,7 +64,7 @@ export function SiteStats() {
           </p>
         </div>
 
-        <div className="stat-tiles">
+        <div className="stat-tiles site-stat-tiles">
           <StatTile label="Projects" value={s?.projects ?? null} format={fmtCount} note={s ? `${fmtCount(s.new7)} new this week, ${fmtCount(s.new30)} in 30 days` : ""} />
           <StatTile label="Active, 7 days" value={s?.active7 ?? null} format={fmtCount} note={s ? `${fmtCount(s.active1)} edited today` : ""} />
           <StatTile label="Active, 30 days" value={s?.active30 ?? null} format={fmtCount} note={s ? `${percent(s.active30, s.projects)} of projects` : ""} />
@@ -73,6 +73,12 @@ export function SiteStats() {
             value={s?.bytes ?? null}
             format={formatBytes}
             note={s ? `largest project ${formatBytes(s.maxBytes)}` : ""}
+          />
+          <StatTile
+            label="Media"
+            value={s?.mediaBytes ?? null}
+            format={formatBytes}
+            note={s ? `${fmtCount(s.mediaFiles)} uploaded ${s.mediaFiles === 1 ? "file" : "files"}` : ""}
           />
         </div>
 

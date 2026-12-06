@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { FolderPlus } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
+import { MediaUploadContext, readUploadResponse, type MediaUploader } from "@kban/board-ui/lib/media";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo } from "../ipc/contract";
 import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
@@ -112,6 +113,18 @@ export function App() {
     [select],
   );
   const project = projects?.find((p) => p.id === selected) ?? null;
+  // Files dropped into a card go through the main process, which has the project's key.
+  const upload = useMemo<MediaUploader | null>(
+    () =>
+      selected
+        ? async (file) => {
+            const data = new Uint8Array(await file.arrayBuffer());
+            const { status, body } = await kban.invoke("board:upload", selected, { name: file.name, type: file.type, data });
+            return readUploadResponse(new Response(body, { status, headers: { "Content-Type": "application/json" } }));
+          }
+        : null,
+    [selected],
+  );
 
   return (
     <div className={`desk${collapsed ? " is-sidebar-collapsed" : ""}`}>
@@ -141,7 +154,9 @@ export function App() {
           <Overview onOpen={select} focusSession={focusSession} />
         ) : project ? (
           <PlatformProvider value={platform}>
-            <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+            <MediaUploadContext.Provider value={upload}>
+              <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+            </MediaUploadContext.Provider>
           </PlatformProvider>
         ) : (
           projects && (

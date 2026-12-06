@@ -10,6 +10,7 @@ import { cleanLabels, exportDoc, importDoc, newId, sanitizeOp } from "@kban/shar
 import { projectPath } from "@kban/shared/urls";
 import { dayOf, type DayCounts, type ProjectReport } from "@kban/shared/site-stats";
 import { guessColumnIcons } from "./icon-guess";
+import { storeMedia } from "./media";
 import { documentMarkdown, projectLlmsTxt } from "./llms";
 import { statsRoom } from "./stats-room";
 
@@ -416,6 +417,14 @@ export class ProjectRoom extends DurableObject<Env> {
 
       case "ops":
         return this.handleOps(request);
+
+      case "media": {
+        if (!this.load().initialized) return refuse(request, notFound());
+        const result = await storeMedia(request, this.env.MEDIA, url.origin, this.ctx.id.toString());
+        if (!result.ok) return refuse(request, Response.json({ ok: false, error: result.error }, { status: result.status }));
+        this.ctx.waitUntil(statsRoom(this.env).addMedia(result.media.size).catch((err) => console.error("Stats media report failed:", err)));
+        return Response.json({ ok: true, ...result.media }, { status: 201 });
+      }
 
       case "activity": {
         const doc = this.load();

@@ -1,5 +1,7 @@
+import { mediaUploadHeaders, type UploadedMedia } from "@kban/shared/media";
 import type { Doc } from "@kban/shared/types";
 import { exportDoc, importDoc } from "@kban/shared/validate";
+import { readUploadResponse } from "@kban/board-ui/lib/media";
 import { apiFetch } from "./keys";
 
 export function downloadProject(doc: Doc) {
@@ -47,4 +49,9 @@ export async function uploadProject(projectId: string, data: unknown): Promise<D
     throw new Error(body?.error ?? `Import failed (${res.status})`);
   }
   return doc;
+}
+
+/** Uploads an image or video dropped into a card or document; the body is the file itself. */
+export async function uploadMedia(projectId: string, file: File): Promise<UploadedMedia> {
+  return readUploadResponse(await apiFetch(projectId, "/media", { method: "POST", headers: mediaUploadHeaders(file), body: file }));
 }

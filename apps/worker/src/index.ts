@@ -3,6 +3,7 @@ import { toProjectUuid } from "@kban/shared/ids";
 import { CLI_VERSION } from "@kban/shared/cli-version";
 import { installScript, serveCli } from "./cli";
 import { rootLlmsTxt } from "./llms";
+import { serveMedia } from "./media";
 import { HANDOVER_PATH, fromMovedHost, receiveHandover } from "./moved";
 import { agentLinks, prefersMarkdown, rewriteHomePage, rewriteProjectPage } from "./pages";
 import { statsRoom } from "./stats-room";
@@ -13,11 +14,11 @@ export { StatsRoom } from "./stats-room";
 /** How long the public /api/stats answer is cached at the edge, so the page can't be used to hammer the registry. */
 const STATS_CACHE_SECONDS = 300;
 
-const ROUTE = /^\/api\/p\/([^/]+)(?:\/(ws|export|import|ops|activity|keys|access|llms\.txt|(?:documents|keys)\/[A-Za-z0-9_-]{1,64}))?\/?$/;
+const ROUTE = /^\/api\/p\/([^/]+)(?:\/(ws|export|import|ops|activity|keys|access|media|llms\.txt|(?:documents|keys)\/[A-Za-z0-9_-]{1,64}))?\/?$/;
 
 /** The methods each API action accepts; anything not listed is GET-only (HEAD included). */
 function allowedMethods(action: string): string[] {
-  if (action === "import" || action === "ops") return ["POST"];
+  if (action === "import" || action === "ops" || action === "media") return ["POST"];
   if (action === "keys") return ["GET", "HEAD", "POST"];
   if (action === "access") return ["GET", "HEAD", "PUT"];
   if (action.startsWith("keys/")) return ["DELETE"];
@@ -43,7 +44,7 @@ function withPrivacyHeaders(res: Response, pathname: string): Response {
   if (res.status === 101) return res;
   const headers = new Headers(res.headers);
   if (!headers.has("Referrer-Policy")) headers.set("Referrer-Policy", "same-origin");
-  if (pathname.startsWith("/p/") || pathname.startsWith("/api/") || pathname === "/stats") headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  if (pathname.startsWith("/p/") || pathname.startsWith("/api/") || pathname.startsWith("/media/") || pathname === "/stats") headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
@@ -77,6 +78,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (prefersMarkdown(request)) return markdown(rootLlmsTxt(url.origin));
     return rewriteHomePage(await env.ASSETS.fetch(request), url.origin);
   }
+
+  // Uploaded images and videos: anyone with a file's URL may fetch it (see packages/shared/src/media.ts).
+  if (url.pathname.startsWith("/media/")) return serveMedia(request, env.MEDIA, url.pathname.slice("/media/".length));
 
   if (url.pathname === "/llms.txt") {
     return markdown(rootLlmsTxt(url.origin));

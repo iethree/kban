@@ -22,6 +22,11 @@ export class StatsRoom extends DurableObject<Env> {
     this.store.report(report, Date.now());
   }
 
+  /** Counts a file uploaded to the media bucket. */
+  addMedia(bytes: number): void {
+    this.store.addMedia(bytes);
+  }
+
   snapshot(): SiteStats {
     return this.store.snapshot(Date.now());
   }

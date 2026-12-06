@@ -55,6 +55,15 @@ describe("StatsStore", () => {
     expect(stats.largest).toEqual([]);
   });
 
+  test("adds up uploaded media", () => {
+    const store = new StatsStore(memorySql());
+    expect(store.snapshot(NOW)).toMatchObject({ mediaBytes: 0, mediaFiles: 0 });
+    store.addMedia(1_500);
+    store.addMedia(2_000_000_000);
+    store.addMedia(-5);
+    expect(store.snapshot(NOW)).toMatchObject({ mediaBytes: 2_000_001_500, mediaFiles: 3 });
+  });
+
   test("counts projects, active projects and edits", () => {
     const store = new StatsStore(memorySql());
     store.report(report("aaaaaaaaaaaa", { days: { [TODAY]: { user: 3, agent: 2, requests: 40 } } }), NOW);

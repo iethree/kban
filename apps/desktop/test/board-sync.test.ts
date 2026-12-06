@@ -4,7 +4,7 @@ import type { ConnectionState } from "@kban/client/connection";
 import { KEY_CLOSE_CODE } from "@kban/shared/keys";
 import { emptyDoc } from "@kban/shared/reducer";
 import type { ClientMessage, Doc, ServerMessage } from "@kban/shared/types";
-import { BoardSync, projectGet } from "../src/main/board-sync";
+import { BoardSync, projectGet, projectUpload } from "../src/main/board-sync";
 import { migrate } from "../src/main/db";
 import { ProjectRegistry, type Sealer } from "../src/main/registry";
 
@@ -171,6 +171,31 @@ test("projectGet sends the key and only allows API paths", async () => {
     expect((await projectGet(registry, ID, "@evil.test/x")).status).toBe(400);
     expect((await projectGet(registry, "nope", "/activity")).status).toBe(404);
     expect(seen).toHaveLength(1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("projectUpload posts the file with the project's key", async () => {
+  const { registry } = await setup();
+  const realFetch = globalThis.fetch;
+  const seen: { url: string; method?: string; headers: Headers; body: string }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    seen.push({ url, method: init?.method, headers: new Headers(init?.headers), body: new TextDecoder().decode(init?.body as Uint8Array) });
+    return Response.json({ ok: true, url: "https://kban.test/media/x.png" }, { status: 201 });
+  }) as typeof fetch;
+  try {
+    const data = new TextEncoder().encode("png bytes") as Uint8Array<ArrayBuffer>;
+    const res = await projectUpload(registry, ID, { name: "shot 1.png", type: "image/png", data });
+    expect(res.status).toBe(201);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toBe(`https://kban.test/api/p/${ID}/media`);
+    expect(seen[0]!.method).toBe("POST");
+    expect(seen[0]!.headers.get("X-Kban-Key")).toBe(KEY);
+    expect(seen[0]!.headers.get("Content-Type")).toBe("image/png");
+    expect(seen[0]!.headers.get("X-Kban-Filename")).toBe("shot%201.png");
+    expect(seen[0]!.body).toBe("png bytes");
+    expect((await projectUpload(registry, "nope", { name: "a.png", type: "image/png", data })).status).toBe(404);
   } finally {
     globalThis.fetch = realFetch;
   }

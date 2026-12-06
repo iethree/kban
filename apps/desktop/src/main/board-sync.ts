@@ -1,6 +1,7 @@
 import { ProjectConnection, type ConnectionState, type ConnectionStatus } from "@kban/client/connection";
 import type { ActivityEntry } from "@kban/shared/activity";
 import { KEY_HEADER } from "@kban/shared/keys";
+import { MAX_MEDIA_BYTES, mediaUploadHeaders } from "@kban/shared/media";
 import type { Doc, Op } from "@kban/shared/types";
 import type { ProjectRegistry } from "./registry";
 
@@ -153,6 +154,27 @@ export async function projectGet(registry: ProjectRegistry, projectId: string, p
   const key = registry.key(projectId);
   try {
     const res = await fetch(`${project.origin}/api/p/${projectId}${path}`, { headers: key ? { [KEY_HEADER]: key } : {} });
+    return { status: res.status, body: await res.text() };
+  } catch (err) {
+    return { status: 503, body: JSON.stringify({ error: `Couldn't reach ${project.origin}: ${err instanceof Error ? err.message : err}` }) };
+  }
+}
+
+/** Uploads an image or video for the window, which has no key. The server checks its type and size. */
+export async function projectUpload(
+  registry: ProjectRegistry,
+  projectId: string,
+  file: { name: string; type: string; data: Uint8Array<ArrayBuffer> },
+): Promise<{ status: number; body: string }> {
+  const project = registry.get(projectId);
+  if (!project) return { status: 404, body: JSON.stringify({ error: "No such project in the app." }) };
+  if (!(file?.data instanceof Uint8Array) || file.data.byteLength > MAX_MEDIA_BYTES) {
+    return { status: 413, body: JSON.stringify({ error: "That file is too large to upload." }) };
+  }
+  const key = registry.key(projectId);
+  const headers: Record<string, string> = { ...mediaUploadHeaders(file), ...(key ? { [KEY_HEADER]: key } : {}) };
+  try {
+    const res = await fetch(`${project.origin}/api/p/${projectId}/media`, { method: "POST", headers, body: file.data });
     return { status: res.status, body: await res.text() };
   } catch (err) {
     return { status: 503, body: JSON.stringify({ error: `Couldn't reach ${project.origin}: ${err instanceof Error ? err.message : err}` }) };

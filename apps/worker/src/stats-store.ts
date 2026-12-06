@@ -95,6 +95,18 @@ export class StatsStore {
     this.sql.exec(`DELETE FROM days WHERE day < ?`, today - RETAIN_DAYS);
   }
 
+  /** Adds an uploaded file to the media bucket's running totals. Files are never deleted, so these only grow. */
+  addMedia(bytes: number) {
+    const n = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+    this.sql.exec(`INSERT INTO meta (key, value) VALUES ('media_bytes', ?) ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + ?`, String(n), n);
+    this.sql.exec(`INSERT INTO meta (key, value) VALUES ('media_files', '1') ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1`);
+  }
+
+  private metaNumber(key: string): number {
+    const row = this.sql.exec(`SELECT value FROM meta WHERE key = ?`, key).toArray()[0];
+    return row ? Number(row.value) || 0 : 0;
+  }
+
   snapshot(now: number): SiteStats {
     const today = dayOf(now);
     const first = today - SERIES_DAYS + 1;
@@ -231,6 +243,8 @@ export class StatsStore {
       documents: totals.documents!,
       bytes: totals.bytes!,
       maxBytes: totals.max_bytes!,
+      mediaBytes: this.metaNumber("media_bytes"),
+      mediaFiles: this.metaNumber("media_files"),
       userEdits7: userEdits7,
       agentEdits7: agentEdits7,
       requests1: requests.get(today) ?? 0,
