@@ -10,6 +10,7 @@ import { BoardSync, projectGet } from "./board-sync";
 import { migrate } from "./db";
 import { buildMenu } from "./menu";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
+import { apiKeyFormatProblem, checkApiKey, SettingsStore } from "./settings";
 
 app.setName("kban");
 // A separate profile for development and checks, so they don't touch the real one.
@@ -22,6 +23,8 @@ const RENDERER = join(DIST, "renderer");
 
 /** `--smoke=<file.png>`: load the window, save a screenshot and quit. Used to check a build. */
 const smokeShot = process.argv.find((a) => a.startsWith("--smoke="))?.slice("--smoke=".length);
+/** `--route=/settings`: open the main window on another page, e.g. to check it with --smoke. */
+const startRoute = process.argv.find((a) => a.startsWith("--route=/"))?.slice("--route=".length) ?? "/";
 
 protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
@@ -42,6 +45,55 @@ function broadcast<E extends EventName>(event: E, payload: MainEvents[E]) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let settingsWindow: BrowserWindow | null = null;
+
+/** Links to the web open in the browser; the app never opens other windows or leaves its origin. */
+function keepInApp(win: BrowserWindow) {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    if (url.startsWith(APP_ORIGIN)) return;
+    event.preventDefault();
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+  });
+}
+
+const SECURE_PREFERENCES = {
+  preload: join(DIST, "preload.cjs"),
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+  spellcheck: true,
+} as const;
+
+/** The settings window: one at a time, brought forward if it's already open. */
+function openSettings() {
+  if (settingsWindow) return settingsWindow.focus();
+  const win = new BrowserWindow({
+    width: 760,
+    height: 560,
+    minWidth: 620,
+    minHeight: 420,
+    title: "Settings",
+    show: false,
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 16, y: 17 },
+    vibrancy: "sidebar",
+    visualEffectState: "followWindow",
+    backgroundColor: "#00000000",
+    fullscreenable: false,
+    webPreferences: SECURE_PREFERENCES,
+  });
+  settingsWindow = win;
+  win.on("closed", () => {
+    if (settingsWindow === win) settingsWindow = null;
+  });
+  keepInApp(win);
+  win.once("ready-to-show", () => win.show());
+  void win.loadURL(`${APP_ORIGIN}/settings`);
+}
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -55,29 +107,14 @@ function createWindow() {
     vibrancy: "sidebar",
     visualEffectState: "followWindow",
     backgroundColor: "#00000000",
-    webPreferences: {
-      preload: join(DIST, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      spellcheck: true,
-    },
+    webPreferences: SECURE_PREFERENCES,
   });
   mainWindow = win;
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
   });
 
-  // Links to the web open in the browser; the app never opens other windows or leaves its origin.
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
-  win.webContents.on("will-navigate", (event, url) => {
-    if (url.startsWith(APP_ORIGIN)) return;
-    event.preventDefault();
-    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
-  });
+  keepInApp(win);
 
   win.once("ready-to-show", () => {
     if (!smokeShot) win.show();
@@ -91,7 +128,7 @@ function createWindow() {
       }, 1500);
     });
   }
-  void win.loadURL(`${APP_ORIGIN}/`);
+  void win.loadURL(`${APP_ORIGIN}${startRoute}`);
 }
 
 app.whenReady().then(() => {
@@ -139,10 +176,33 @@ app.whenReady().then(() => {
   handle("board:setKey", (id, key) => boards.setKey(id, key));
   handle("board:get", (id, path) => projectGet(registry, id, path));
   handle("board:wake", () => boards.wakeAll());
+
+  const settings = new SettingsStore(db, sealer);
+  handle("settings:open", () => openSettings());
+  handle("settings:get", () => ({
+    app: settings.appView(),
+    projects: registry.list().map((project) => ({ project, settings: settings.project(project.id) })),
+  }));
+  handle("settings:setProject", (id, patch) => {
+    const next = settings.setProject(id, patch);
+    broadcast("settings:changed", null);
+    return next;
+  });
+  handle("settings:setApiKey", async (key) => {
+    if (key !== null) {
+      // Check the key before storing it, so a typo doesn't replace a key that works.
+      const problem = apiKeyFormatProblem(key) ?? (await checkApiKey(key.trim()));
+      if (problem) return { ok: false, error: problem };
+    }
+    settings.setApiKey(key);
+    broadcast("settings:changed", null);
+    return { ok: true, app: settings.appView() };
+  });
+
   powerMonitor.on("resume", () => boards.wakeAll());
   app.on("before-quit", () => boards.closeAll());
 
-  buildMenu(() => BrowserWindow.getFocusedWindow() ?? mainWindow);
+  buildMenu(() => mainWindow, openSettings);
   createWindow();
 
   app.on("activate", () => {

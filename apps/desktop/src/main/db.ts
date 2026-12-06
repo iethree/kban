@@ -26,6 +26,11 @@ const MIGRATIONS = [
      settings TEXT NOT NULL DEFAULT '{}',
      added_at INTEGER NOT NULL
    )`,
+  // App-wide secrets, such as the Anthropic API key, sealed like project keys.
+  `CREATE TABLE secrets (
+     name TEXT PRIMARY KEY,
+     sealed BLOB NOT NULL
+   )`,
 ];
 
 export function migrate(db: SqlDatabase) {

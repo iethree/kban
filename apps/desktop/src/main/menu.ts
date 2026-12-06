@@ -2,7 +2,7 @@ import { app, Menu, type BrowserWindow, type MenuItemConstructorOptions } from "
 import type { MenuCommand } from "../ipc/contract";
 
 /** The macOS menu bar. Commands that belong to the UI are sent to the focused window. */
-export function buildMenu(getWindow: () => BrowserWindow | null) {
+export function buildMenu(getWindow: () => BrowserWindow | null, openSettings: () => void) {
   const send = (command: MenuCommand) => () => getWindow()?.webContents.send("menu:command", command);
   const dev = !app.isPackaged;
 
@@ -12,7 +12,7 @@ export function buildMenu(getWindow: () => BrowserWindow | null) {
       submenu: [
         { role: "about" },
         { type: "separator" },
-        { label: "Settings…", accelerator: "CmdOrCtrl+,", click: send("open-settings") },
+        { label: "Settings…", accelerator: "CmdOrCtrl+,", click: openSettings },
         { type: "separator" },
         { role: "services" },
         { type: "separator" },

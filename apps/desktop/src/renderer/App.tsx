@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FolderGit2, FolderPlus, Plus } from "lucide-react";
+import { FolderGit2, FolderPlus, Plus, Settings } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
@@ -110,6 +110,12 @@ export function App() {
             </button>
           ))}
         </nav>
+        <div className="desk-sidebar-footer">
+          <button type="button" className="desk-project" onClick={() => void kban.invoke("settings:open")}>
+            <Settings size={15} strokeWidth={1.75} />
+            <span>Settings</span>
+          </button>
+        </div>
       </aside>
       <main className="desk-main">
         {/* A project draws its own title bar, with its name and status. */}

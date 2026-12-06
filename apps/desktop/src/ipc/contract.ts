@@ -28,6 +28,34 @@ export interface MainApi {
   "board:get": (projectId: string, path: string) => { status: number; body: string };
   /** Reconnects closed boards now, e.g. when the window regains focus. */
   "board:wake": () => void;
+  "settings:open": () => void;
+  "settings:get": () => { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[] };
+  "settings:setProject": (projectId: string, patch: Partial<ProjectSettings>) => ProjectSettings;
+  /** Checks and stores the key, or forgets it with null. */
+  "settings:setApiKey": (key: string | null) => { ok: true; app: AppSettingsView } | { ok: false; error: string };
+}
+
+/**
+ * How much an agent may do without asking. "auto" is Claude Code's auto mode; "ask" asks before
+ * every tool call; "acceptEdits" asks only before shell commands; "fullAuto" never asks.
+ */
+export type PermissionMode = "auto" | "ask" | "acceptEdits" | "fullAuto";
+
+export interface ProjectSettings {
+  permissionMode: PermissionMode;
+  /** Cards the supervisor works on at once. */
+  maxWorkers: number;
+  /** Spending limit for one agent session, in US dollars; null for none. */
+  sessionBudgetUsd: number | null;
+  /** Spending limit for the project per day, in US dollars; null for none. */
+  dailyBudgetUsd: number | null;
+  /** Push the branch after a card's commit lands. */
+  pushAfterLanding: boolean;
+}
+
+export interface AppSettingsView {
+  /** How agents sign in to Anthropic. The key itself never reaches a window. */
+  auth: { kind: "apiKey"; hint: string } | { kind: "none" };
 }
 
 /** A repository the app works on, and its board. Keys never cross to the renderer in this shape. */
@@ -73,9 +101,10 @@ export interface MainEvents {
   "board:activity": { projectId: string; entries: ActivityEntry[] };
   /** The project list changed, e.g. a board was renamed. */
   "projects:changed": null;
+  "settings:changed": null;
 }
 
-export type MenuCommand = "add-project" | "open-settings" | "toggle-sidebar";
+export type MenuCommand = "add-project" | "toggle-sidebar";
 
 export type InvokeChannel = keyof MainApi;
 export type EventName = keyof MainEvents;
@@ -91,8 +120,12 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "board:setKey",
   "board:get",
   "board:wake",
+  "settings:open",
+  "settings:get",
+  "settings:setProject",
+  "settings:setApiKey",
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed"] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed"] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {
