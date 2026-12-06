@@ -213,6 +213,9 @@ bun test           # reducer, ids/URLs, page markup and CLI tests
 bun run typecheck
 ```
 
+GitHub Actions runs the typecheck and every test on each push and pull request
+(`.github/workflows/test.yml`).
+
 `bun run dev` keeps the real local origin, so you can try the CLI against it:
 
 ```bash

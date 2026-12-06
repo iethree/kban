@@ -1,0 +1,43 @@
+# Typechecks and runs every test on each push and pull request, on any branch.
+#
+# The deploy and release workflows (web-deploy.yml, desktop-build.yml) still run their own tests
+# before shipping, so a failure there stops a deploy or release even if this workflow isn't required.
+# This one reports on branches and pull requests too, and runs the whole suite, desktop tests included:
+# they need only Bun and git, so Linux is enough.
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request makes the older run moot.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The desktop app's workspace pulls in Electron; its tests don't need the binary.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Test
+        run: bun test
