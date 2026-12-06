@@ -3,10 +3,8 @@
  * resolution and output formatting. Kept free of I/O so it can be unit tested.
  */
 import type { ActivityEntry } from "@kban/shared/activity";
-import { currentUrl } from "@kban/shared/domains";
-import { toProjectUuid, toShortId } from "@kban/shared/ids";
 import { PRIORITIES, SIZES, type Card, type Priority, type Size } from "@kban/shared/types";
-import { parseProjectPath, projectPath } from "@kban/shared/urls";
+import { parseProjectRef as parseSharedRef, projectPath } from "@kban/shared/urls";
 import type { ExportedProject } from "@kban/shared/validate";
 import { column as columnName, link, num, person, plain, priority as priorityText, type Style } from "./style";
 
@@ -94,17 +92,10 @@ export interface ProjectRef {
 
 /** Accepts a page URL, an API URL, a short id or a UUID. URLs on a host the app moved from point at its new one. */
 export function parseProjectRef(ref: string, defaultOrigin: string): ProjectRef {
+  const parsed = parseSharedRef(ref, defaultOrigin);
+  if (parsed) return parsed;
   const value = ref.trim();
-  if (/^https?:\/\//i.test(value)) {
-    const url = currentUrl(new URL(value));
-    const api = url.pathname.match(/^\/api\/p\/([^/]+)/);
-    const uuid = api ? toProjectUuid(api[1]!) : parseProjectPath(url.pathname)?.id;
-    if (!uuid) throw new CliError(`Couldn't find a project id in ${value}`, 2);
-    return { origin: url.origin, id: toShortId(uuid) };
-  }
-  const uuid = toProjectUuid(value);
-  if (!uuid) throw new CliError(`"${value}" isn't a project URL or id`, 2);
-  return { origin: defaultOrigin.replace(/\/+$/, ""), id: toShortId(uuid) };
+  throw new CliError(/^https?:\/\//i.test(value) ? `Couldn't find a project id in ${value}` : `"${value}" isn't a project URL or id`, 2);
 }
 
 export const pageUrl = (ref: ProjectRef, title: string, suffix = "") =>

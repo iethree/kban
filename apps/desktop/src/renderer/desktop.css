@@ -104,3 +104,125 @@ textarea,
   margin: 0;
   font-size: 13px;
 }
+
+.desk-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.desk-section-action {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+}
+
+.desk-section-action:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.desk-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 8px;
+  overflow-y: auto;
+}
+
+.desk-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+}
+
+.desk-project span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-project:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.desk-project.is-active {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+
+.desk-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.desk-notice span {
+  flex: 1;
+}
+
+.desk-empty .btn {
+  margin-top: 10px;
+}
+
+.add-project-modal {
+  width: min(480px, calc(100vw - 32px));
+}
+
+.add-project-path,
+.add-project-note {
+  overflow-wrap: anywhere;
+}
+
+.add-project-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.add-project-key {
+  align-self: flex-start;
+}
+
+.desk-segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.desk-segmented-item {
+  flex: 1;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+}
+
+.desk-segmented-item[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}

@@ -1,10 +1,14 @@
-import { app, BrowserWindow, ipcMain, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from "electron";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { ORIGIN } from "@kban/shared/domains";
 import { pathToFileURL } from "node:url";
 import type { InvokeChannel, MainApi } from "../ipc/contract";
 import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
+import { migrate } from "./db";
 import { buildMenu } from "./menu";
+import { addProject, ProjectRegistry, type Sealer } from "./registry";
 
 app.setName("kban");
 
@@ -92,6 +96,25 @@ app.whenReady().then(() => {
   });
 
   handle("app:info", () => ({ version: app.getVersion(), platform: process.platform }));
+
+  const db = new DatabaseSync(join(app.getPath("userData"), "kban.db"));
+  migrate(db);
+  // safeStorage encrypts with a secret it keeps in the macOS Keychain, so the database alone can't open a key.
+  const sealer: Sealer = {
+    seal: (plain) => safeStorage.encryptString(plain),
+    open: (sealed) => safeStorage.decryptString(Buffer.from(sealed)),
+  };
+  const registry = new ProjectRegistry(db, sealer, process.env.KBAN_ORIGIN || ORIGIN);
+  handle("projects:list", () => registry.list());
+  handle("projects:chooseFolder", async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+    const options: Electron.OpenDialogOptions = { title: "Add Project", buttonLabel: "Add", properties: ["openDirectory", "createDirectory"] };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    const path = result.filePaths[0];
+    return result.canceled || !path ? null : registry.inspect(path);
+  });
+  handle("projects:add", (request) => addProject(registry, request));
+  handle("projects:remove", (id) => registry.remove(id));
 
   buildMenu(() => BrowserWindow.getFocusedWindow() ?? mainWindow);
   createWindow();

@@ -1,3 +1,4 @@
+import { currentUrl } from "./domains";
 import { toProjectUuid, toShortId } from "./ids";
 
 /** A readable URL segment for a project title. Purely cosmetic: routing only uses the UUID. */
@@ -43,4 +44,25 @@ export function parseProjectPath(pathname: string): ProjectRoute | null {
   }
   if (section === "docs" && extra.length === 0) return { id, view: { kind: "docs", documentId } };
   return null;
+}
+
+/**
+ * A project from a page link, an API link or a bare id (on `defaultOrigin`): its server and short id.
+ * Links to the app's old host are moved to its current one. Null if no project id is found.
+ */
+export function parseProjectRef(ref: string, defaultOrigin: string): { origin: string; id: string } | null {
+  const value = ref.trim();
+  if (/^https?:\/\//i.test(value)) {
+    let url: URL;
+    try {
+      url = currentUrl(new URL(value));
+    } catch {
+      return null;
+    }
+    const api = url.pathname.match(/^\/api\/p\/([^/]+)/);
+    const uuid = api ? toProjectUuid(api[1]!) : parseProjectPath(url.pathname)?.id;
+    return uuid ? { origin: url.origin, id: toShortId(uuid) } : null;
+  }
+  const uuid = toProjectUuid(value);
+  return uuid ? { origin: defaultOrigin.replace(/\/+$/, ""), id: toShortId(uuid) } : null;
 }
