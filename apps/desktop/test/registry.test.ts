@@ -17,8 +17,8 @@ const KEY = "Abcdefgh12345678";
 
 /** Reversible but not plain, so tests can tell a sealed key from the key itself. */
 const sealer: Sealer = {
-  seal: (plain) => new TextEncoder().encode([...plain].reverse().join("")),
-  open: (sealed) => [...new TextDecoder().decode(sealed)].reverse().join(""),
+  seal: async (plain) => new TextEncoder().encode([...plain].reverse().join("")),
+  open: async (sealed) => [...new TextDecoder().decode(sealed)].reverse().join(""),
 };
 
 let dirs: string[] = [];
@@ -109,6 +109,11 @@ test("uses the repository's .kban file and its key, and keeps the key sealed", a
   expect(r.key(id)).toBe(KEY);
   const stored = db.prepare("SELECT key_sealed FROM projects").get() as { key_sealed: Uint8Array };
   expect(new TextDecoder().decode(stored.key_sealed)).not.toContain(KEY);
+  // The next launch unseals it again.
+  const relaunched = new ProjectRegistry(db, sealer, ORIGIN);
+  expect(relaunched.key(id)).toBeNull();
+  await relaunched.unsealKeys();
+  expect(relaunched.key(id)).toBe(KEY);
   // The link file is left as it was.
   expect(readLinkFile(repo)!.agent).toBe("bot");
   expect(r.inspect(repo).alreadyAdded).toBe(true);
@@ -167,4 +172,37 @@ test("reports a tracked .kban, whose key is in the repository's history", async 
   // Running it again doesn't add the entry twice.
   ignoreLinkFile(repo);
   expect(readFileSync(join(repo, ".gitignore"), "utf8").match(/^\.kban$/gm)).toHaveLength(1);
+});
+
+test("setKey takes effect at once, stores the key sealed, and the last call wins", async () => {
+  const { db, registry: r } = registry();
+  const id = boardId();
+  db.prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, ORIGIN, "P", "/repo", null, 0);
+  const first = r.setKey(id, KEY);
+  expect(r.key(id)).toBe(KEY);
+  const second = r.setKey(id, "Zyxwvuts98765432");
+  await Promise.all([first, second]);
+  const relaunched = new ProjectRegistry(db, sealer, ORIGIN);
+  await relaunched.unsealKeys();
+  expect(relaunched.key(id)).toBe("Zyxwvuts98765432");
+
+  await r.setKey(id, null);
+  expect(r.key(id)).toBeNull();
+  expect(r.get(id)!.hasKey).toBe(false);
+});
+
+test("a key that won't unseal counts as none", async () => {
+  const { db } = registry();
+  const id = boardId();
+  db.prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, ORIGIN, "P", "/repo", new Uint8Array([1]), 0);
+  const broken: Sealer = { ...sealer, open: async () => Promise.reject(new Error("Keychain said no")) };
+  const r = new ProjectRegistry(db, broken, ORIGIN);
+  const error = console.error;
+  console.error = () => {};
+  try {
+    await r.unsealKeys();
+  } finally {
+    console.error = error;
+  }
+  expect(r.key(id)).toBeNull();
 });

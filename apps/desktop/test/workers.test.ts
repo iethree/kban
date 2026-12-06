@@ -6,6 +6,7 @@ import type { Doc, Op } from "@kban/shared/types";
 import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
+import { autoApproved } from "./auto-approve";
 import { BOARD_TOOL_NAMES, boardTools, CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 
@@ -90,7 +91,7 @@ test("starting claims the card, moves it to in progress and sends the card as th
   expect(session).toMatchObject({ cardId: "c1", cwd: "/repo", title: "#1 Fix login", role: "worker" });
 
   const opts = calls[0]!.options;
-  expect(opts.allowedTools).toEqual(BOARD_TOOL_NAMES);
+  expect(await autoApproved(opts, [...BOARD_TOOL_NAMES, "Bash"])).toEqual(BOARD_TOOL_NAMES);
   expect(Object.keys(opts.mcpServers!)).toEqual(["kban"]);
   expect((opts.systemPrompt as { append: string }).append).toContain("exactly one git commit");
   expect((opts.systemPrompt as { append: string }).append).toContain("Don't push.");
@@ -227,6 +228,7 @@ test("a resumed worker keeps its board tools", async () => {
   runtime.stop(s.id);
   const resumed = workers.resume(s, "Carry on");
   expect(resumed.id).toBe(s.id);
-  expect(calls[1]!.options).toMatchObject({ resume: s.id, allowedTools: BOARD_TOOL_NAMES });
+  expect(calls[1]!.options).toMatchObject({ resume: s.id });
+  expect(await autoApproved(calls[1]!.options, BOARD_TOOL_NAMES)).toEqual(BOARD_TOOL_NAMES);
   expect(Object.keys(calls[1]!.options.mcpServers!)).toEqual(["kban"]);
 });

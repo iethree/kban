@@ -68,10 +68,10 @@ export class Director {
       ...(options.model !== undefined ? { model: options.model } : {}),
       ...(options.effort !== undefined ? { effort: options.effort } : {}),
       appendSystemPrompt: DIRECTOR_RULES,
+      autoApprove: DIRECTOR_TOOL_NAMES,
       extra: {
         // No built-in tools: no files, no shell, no web.
         tools: [],
-        allowedTools: DIRECTOR_TOOL_NAMES,
         mcpServers: { kban_director: deps.mcpServer(this.tools()) },
       },
     });

@@ -172,10 +172,10 @@ export class CardWorkers {
     return {
       options: {
         appendSystemPrompt: workerRules(settings, worktree, extraInstructions),
+        // The board tools never need the user's approval.
+        autoApprove: BOARD_TOOL_NAMES,
         extra: {
           mcpServers: { kban: deps.mcpServer(handlers) },
-          // The board tools never need the user's approval.
-          allowedTools: BOARD_TOOL_NAMES,
         },
       },
       bind: (id: string) => {

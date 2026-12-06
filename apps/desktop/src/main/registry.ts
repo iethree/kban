@@ -12,8 +12,8 @@ import { ignoreLinkFile, isGitRepo, readLinkFile, writeLinkFile } from "./repo-l
 
 /** Seals keys at rest. In the app this is Electron's safeStorage, whose secret lives in the macOS Keychain. */
 export interface Sealer {
-  seal(plain: string): Uint8Array;
-  open(sealed: Uint8Array): string;
+  seal(plain: string): Promise<Uint8Array>;
+  open(sealed: Uint8Array): Promise<string>;
 }
 
 interface Row {
@@ -31,6 +31,9 @@ export class RegistryError extends Error {}
 
 /** The projects this app works on: one kban board per local repository. */
 export class ProjectRegistry {
+  /** Unsealed keys by project id, read by `unsealKeys` at launch; unsealing is async, but connections ask for keys synchronously. */
+  private readonly keys = new Map<string, string>();
+
   constructor(
     private readonly db: SqlDatabase,
     private readonly sealer: Sealer,
@@ -50,14 +53,43 @@ export class ProjectRegistry {
     return row ? toProject(row) : null;
   }
 
-  /** The project's key, unsealed, or null if it has none. */
-  key(id: string): string | null {
-    const sealed = this.row(id)?.key_sealed;
-    return sealed ? this.sealer.open(sealed) : null;
+  /** Unseals every stored key. Call once before anything asks for a key. A key that won't unseal counts as none, so the user is asked for it again. */
+  async unsealKeys() {
+    const rows = this.db.prepare("SELECT id, key_sealed FROM projects WHERE key_sealed IS NOT NULL").all() as Pick<Row, "id" | "key_sealed">[];
+    await Promise.all(
+      rows.map(async ({ id, key_sealed }) => {
+        try {
+          this.keys.set(id, await this.sealer.open(key_sealed!));
+        } catch (err) {
+          console.error(`Couldn't unseal the key for project ${id}:`, err);
+        }
+      }),
+    );
   }
 
-  setKey(id: string, key: string | null) {
-    this.db.prepare("UPDATE projects SET key_sealed = ? WHERE id = ?").run(key ? this.sealer.seal(key) : null, id);
+  /** The project's key, unsealed, or null if it has none. */
+  key(id: string): string | null {
+    return this.keys.get(id) ?? null;
+  }
+
+  /** Takes effect at once; a new key is stored once it is sealed. */
+  async setKey(id: string, key: string | null) {
+    if (!key) {
+      this.keys.delete(id);
+      this.db.prepare("UPDATE projects SET key_sealed = NULL WHERE id = ?").run(id);
+      return;
+    }
+    this.keys.set(id, key);
+    let sealed: Uint8Array;
+    try {
+      sealed = await this.sealer.seal(key);
+    } catch (err) {
+      // The key still works until the app quits; it just isn't remembered.
+      console.error(`Couldn't seal the key for project ${id}:`, err);
+      return;
+    }
+    // A later setKey wins, even if this one finishes sealing after it.
+    if (this.keys.get(id) === key) this.db.prepare("UPDATE projects SET key_sealed = ? WHERE id = ?").run(sealed, id);
   }
 
   /** What adding this folder would do: is it a repository, and is it linked to a board already? */
@@ -109,6 +141,8 @@ export class ProjectRegistry {
       // Reading the board checks the link and the key, and gives the title.
       title = (await new ProjectApi({ origin, id, key }).board()).project.title || basename(path);
     }
+    // Sealed before the checks below, so nothing can add this board between them and the insert.
+    const sealed = key ? await this.sealer.seal(key) : null;
     if (this.row(id)) throw new RegistryError(`The board "${title}" is already linked to another folder in the app.`);
 
     // Keep the folder's own link file when that is what we used; otherwise write one for the CLI.
@@ -121,12 +155,14 @@ export class ProjectRegistry {
 
     this.db
       .prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .run(id, origin, title, path, key ? this.sealer.seal(key) : null, Date.now());
+      .run(id, origin, title, path, sealed, Date.now());
+    if (key) this.keys.set(id, key);
     return { project: this.get(id)!, keyInHistory: tracked && !!key };
   }
 
   /** Forgets the project. The board and the repository's .kban file stay as they are. */
   remove(id: string) {
+    this.keys.delete(id);
     this.db.prepare("DELETE FROM projects WHERE id = ?").run(id);
   }
 

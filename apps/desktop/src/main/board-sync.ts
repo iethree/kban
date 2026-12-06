@@ -77,7 +77,7 @@ export class BoardSync {
 
   /** Saves a key the user entered and connects again with it. */
   setKey(projectId: string, key: string) {
-    this.registry.setKey(projectId, key);
+    void this.registry.setKey(projectId, key);
     this.retry(projectId);
   }
 
@@ -92,7 +92,7 @@ export class BoardSync {
       projectId,
       getKey: () => this.registry.key(projectId),
       // The server turned the key down, so it was revoked: forget it, as the web app does.
-      clearKey: () => this.registry.setKey(projectId, null),
+      clearKey: () => void this.registry.setKey(projectId, null),
       ...(this.WebSocketImpl ? { WebSocket: this.WebSocketImpl } : {}),
     });
     const board: Board = { connection, unsubscribe: () => {}, queued: false };

@@ -128,9 +128,9 @@ export class Supervisor {
         ? "You've been started again. Check board_read and workers_status, then carry on."
         : "Work through the board. Start with board_read and workers_status.",
       appendSystemPrompt: supervisorRules(settings),
+      autoApprove: [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES],
       extra: {
         tools: SUPERVISOR_BUILTIN_TOOLS,
-        allowedTools: [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES],
         mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId)) },
       },
     });

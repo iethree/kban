@@ -47,9 +47,9 @@ class FakeSocket {
   }
 }
 
-const sealer: Sealer = { seal: (s) => new TextEncoder().encode(s), open: (b) => new TextDecoder().decode(b) };
+const sealer: Sealer = { seal: async (s) => new TextEncoder().encode(s), open: async (b) => new TextDecoder().decode(b) };
 
-function setup(key: string | null = KEY) {
+async function setup(key: string | null = KEY) {
   FakeSocket.all = [];
   const db = new Database(":memory:");
   migrate(db);
@@ -58,10 +58,11 @@ function setup(key: string | null = KEY) {
     "https://kban.test",
     "Old name",
     "/repo",
-    key ? sealer.seal(key) : null,
+    key ? await sealer.seal(key) : null,
     0,
   );
   const registry = new ProjectRegistry(db, sealer, "https://kban.test");
+  await registry.unsealKeys();
   const states: ConnectionState[] = [];
   let renamed = 0;
   const sync = new BoardSync(
@@ -85,7 +86,7 @@ afterEach(() => {
 });
 
 test("connects once per project with the stored key, and pushes coalesced state", async () => {
-  const { sync, states, socket, registry, renamed } = setup();
+  const { sync, states, socket, registry, renamed } = await setup();
   syncs.push(sync);
   expect(sync.open(ID).status).toBe("connecting");
   sync.open(ID);
@@ -118,7 +119,7 @@ test("connects once per project with the stored key, and pushes coalesced state"
 });
 
 test("a rejected key is forgotten, and a new one reconnects", async () => {
-  const { sync, registry, socket } = setup();
+  const { sync, registry, socket } = await setup();
   syncs.push(sync);
   sync.open(ID);
   socket().open();
@@ -138,7 +139,7 @@ test("a rejected key is forgotten, and a new one reconnects", async () => {
 });
 
 test("close stops the connection and its updates", async () => {
-  const { sync, states, socket } = setup();
+  const { sync, states, socket } = await setup();
   sync.open(ID);
   sync.close(ID);
   const count = states.length;
@@ -149,7 +150,7 @@ test("close stops the connection and its updates", async () => {
 });
 
 test("projectGet sends the key and only allows API paths", async () => {
-  const { registry } = setup();
+  const { registry } = await setup();
   const realFetch = globalThis.fetch;
   const seen: { url: string; key: string | null }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {

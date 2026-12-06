@@ -72,6 +72,11 @@ export interface StartOptions {
   effort?: EffortLevel | null;
   /** Added to Claude Code's own system prompt. */
   appendSystemPrompt?: string;
+  /**
+   * Tools that never need the user's approval, such as the app's own MCP tools. Approved by a PreToolUse hook
+   * rather than `allowedTools`, which would keep `canUseTool` from ever seeing them (and the SDK warns about that).
+   */
+  autoApprove?: string[];
   /** Extra SDK options, e.g. MCP servers or subagents for the supervisor. */
   extra?: Partial<Options>;
 }
@@ -254,6 +259,12 @@ export class AgentRuntime {
       return {};
     };
 
+    const autoApprove = new Set(options.autoApprove);
+    const approveOwnTools: HookCallback = async (input) =>
+      input.hook_event_name === "PreToolUse" && autoApprove.has(input.tool_name)
+        ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } }
+        : {};
+
     const sdkOptions: Options = {
       ...options.extra,
       cwd: options.cwd,
@@ -262,6 +273,7 @@ export class AgentRuntime {
       includePartialMessages: true,
       hooks: {
         ...options.extra?.hooks,
+        ...(autoApprove.size ? { PreToolUse: [...(options.extra?.hooks?.PreToolUse ?? []), { hooks: [approveOwnTools] }] } : {}),
         PostToolUse: [...(options.extra?.hooks?.PostToolUse ?? []), { hooks: [logTool] }],
         PostToolUseFailure: [...(options.extra?.hooks?.PostToolUseFailure ?? []), { hooks: [logTool] }],
       },

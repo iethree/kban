@@ -7,6 +7,7 @@ import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
+import { autoApproved } from "./auto-approve";
 import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 
@@ -108,7 +109,7 @@ test("play starts a read-only supervisor with its board tools", async () => {
   expect(sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", title: "Supervisor", cwd: "/repo", cardId: null });
   const opts = supervisorCall().options;
   expect(opts.tools).toEqual(SUPERVISOR_BUILTIN_TOOLS);
-  expect(opts.allowedTools).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
+  expect(await autoApproved(opts, [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES, "Bash"])).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
   expect((opts.systemPrompt as { append: string }).append).toContain("At most 5 workers");
 });
 

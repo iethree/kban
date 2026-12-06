@@ -8,6 +8,7 @@ import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers } from "../src/main/agents/workers";
 import { Supervisor } from "../src/main/agents/supervisor";
+import { autoApproved } from "./auto-approve";
 import { Director, DIRECTOR_PROJECT_ID, DIRECTOR_TOOL_NAMES, type DirectorToolHandlers } from "../src/main/agents/director";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 
@@ -81,7 +82,7 @@ test("the Director runs outside any project, with only its own tools", async () 
   await settle();
   expect(session).toMatchObject({ projectId: DIRECTOR_PROJECT_ID, role: "director", cwd: "/app-data" });
   expect(calls[0]!.options.tools).toEqual([]);
-  expect(calls[0]!.options.allowedTools).toEqual(DIRECTOR_TOOL_NAMES);
+  expect(await autoApproved(calls[0]!.options, [...DIRECTOR_TOOL_NAMES, "Bash"])).toEqual(DIRECTOR_TOOL_NAMES);
   expect(Object.keys(calls[0]!.options.mcpServers!)).toEqual(["kban_director"]);
 });
 

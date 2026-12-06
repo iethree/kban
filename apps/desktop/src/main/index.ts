@@ -161,10 +161,11 @@ app.whenReady().then(async () => {
   migrate(db);
   // safeStorage encrypts with a secret it keeps in the macOS Keychain, so the database alone can't open a key.
   const sealer: Sealer = {
-    seal: (plain) => safeStorage.encryptString(plain),
-    open: (sealed) => safeStorage.decryptString(Buffer.from(sealed)),
+    seal: (plain) => safeStorage.encryptStringAsync(plain),
+    open: async (sealed) => (await safeStorage.decryptStringAsync(Buffer.from(sealed))).result,
   };
   const registry = new ProjectRegistry(db, sealer, process.env.KBAN_ORIGIN || ORIGIN);
+  await registry.unsealKeys();
   handle("projects:list", () => registry.list());
   handle("projects:chooseFolder", async () => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
