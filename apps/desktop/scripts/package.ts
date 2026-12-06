@@ -30,7 +30,7 @@ const STAGE = "release/app";
 await $`rm -rf release`;
 await $`mkdir -p ${STAGE}`;
 await $`cp -R dist ${STAGE}/dist`;
-const runtimeDeps = ["@anthropic-ai/claude-agent-sdk", "zod", "electron-updater"];
+const runtimeDeps = ["@anthropic-ai/claude-agent-sdk", "zod", "electron-updater", "node-pty"];
 await Bun.write(
   `${STAGE}/package.json`,
   JSON.stringify(
@@ -57,6 +57,8 @@ await Bun.write(
   ),
 );
 await $`bun install --linker hoisted --production`.cwd(STAGE);
+// node-pty's package ships its spawn-helper without the execute bit, and shells can't start without it.
+await $`chmod +x ${STAGE}/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper`;
 // The app icon: the favicon on Apple's icon grid (src/main/icon.ts), made into an .icns with macOS's
 // iconutil (electron-builder's own conversion of a PNG stalls).
 const ICONSET = `${STAGE}/build/icon.iconset`;
@@ -83,7 +85,19 @@ await build({
     electronVersion: await installed("electron"),
     directories: { output: "../dist-mac" },
     // Agents run the Claude Code CLI installed on the Mac, so the SDK's own copy isn't shipped.
-    files: ["dist/**", "node_modules/**", "package.json", "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"],
+    // node-pty ships binaries for other platforms, and its sources, which an arm64 Mac build doesn't need.
+    files: [
+      "dist/**",
+      "node_modules/**",
+      "package.json",
+      "!node_modules/@anthropic-ai/claude-agent-sdk-*/**",
+      "!node_modules/node-pty/prebuilds/!(darwin-arm64)/**",
+      "!node_modules/node-pty/{deps,src,third_party,scripts}/**",
+    ],
+    // The terminal's native module and its spawn-helper have to be real files to load and run.
+    asarUnpack: ["node_modules/node-pty/**"],
+    // node-pty's prebuilt module uses Node-API, so it loads in Electron as it is.
+    npmRebuild: false,
     mac: {
       icon: "build/icon.icns",
       category: "public.app-category.developer-tools",

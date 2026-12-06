@@ -7,6 +7,7 @@ import type { SupervisorState } from "../main/agents/supervisor";
 import type { OverviewColumn, ProjectOverview } from "../main/overview";
 import type { EffortLevel, ModelChoice } from "./models";
 import type { PlanUsage } from "./usage";
+import { TERMINAL_CHANNELS, TERMINAL_EVENTS, type TerminalApi, type TerminalEvents } from "./terminal";
 
 export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
 
@@ -16,7 +17,7 @@ export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
  */
 
 /** Calls the renderer can make, as `channel: (args) => result`. Results arrive as promises. */
-export interface MainApi {
+export interface MainApi extends TerminalApi {
   "app:info": () => { version: string; platform: string };
   "projects:list": () => DesktopProject[];
   /** Shows the folder picker; null if the user cancels. */
@@ -167,7 +168,7 @@ export type AddProjectResult =
   | { ok: false; error: string; needsKey?: boolean };
 
 /** Events the main process pushes to the renderer, as `event: payload`. */
-export interface MainEvents {
+export interface MainEvents extends TerminalEvents {
   "menu:command": MenuCommand;
   "board:state": { projectId: string; state: ConnectionState };
   "board:activity": { projectId: string; entries: ActivityEntry[] };
@@ -222,8 +223,9 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "supervisor:pause",
   "supervisor:stop",
   "app:openPath",
+  ...TERMINAL_CHANNELS,
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state", "app:focusSession"] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state", "app:focusSession", ...TERMINAL_EVENTS] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {

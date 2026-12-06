@@ -24,6 +24,7 @@ import { spendLabel, staleRunOps } from "./attention";
 import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { startUpdateChecks } from "./updates";
+import { registerTerminals } from "./terminal-ipc";
 import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -172,6 +173,7 @@ app.whenReady().then(async () => {
     return result.canceled ? [] : result.filePaths.map((path) => registry.inspect(path));
   });
   handle("projects:add", (request) => addProject(registry, request));
+  const terminals = registerTerminals({ handle, emit: broadcast, repoPath: (id) => registry.get(id)?.repoPath ?? null });
 
   // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
   let boardConnected: (projectId: string) => void = () => {};
@@ -190,6 +192,7 @@ app.whenReady().then(async () => {
   });
   handle("projects:remove", (id) => {
     boards.close(id);
+    terminals.close(id);
     registry.remove(id);
   });
   handle("board:open", (id) => boards.open(id));
@@ -469,6 +472,7 @@ app.whenReady().then(async () => {
     if (!smokeShot && !presence.confirmQuit()) return event.preventDefault();
     runtime.shutdown();
     boards.closeAll();
+    terminals.closeAll();
   });
 
   buildMenu(() => mainWindow, openSettings);

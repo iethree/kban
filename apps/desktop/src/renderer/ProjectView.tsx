@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bot, ExternalLink, KeyRound, WifiOff } from "lucide-react";
+import { Bot, ExternalLink, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
+import { TerminalPanel } from "./terminal/TerminalPanel";
+import { loadPanes, savePanes, setPane, type Pane, type Panes } from "./panes";
+import { PaneSplit, type SplitPane } from "./PaneSplit";
 import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
 import { LIMITS } from "@kban/shared/types";
@@ -29,7 +32,20 @@ const TABS = [
   { kind: "stats", label: "Stats" },
 ] as const;
 
-/** One project's board, list, documents, activity and stats, synced through the main process. */
+const PANE_BUTTONS = [
+  { pane: "board", label: "the board", icon: SquareKanban },
+  { pane: "chat", label: "agents", icon: Bot },
+  { pane: "terminal", label: "the terminal", icon: SquareTerminal },
+] as const;
+
+/** Each pane's narrowest and default widths. The board takes the rest of the window when it's shown. */
+const PANE_SIZES: Record<Pane, Omit<SplitPane, "node">> = {
+  board: { id: "board", label: "board", min: 320, width: 640 },
+  chat: { id: "chat", label: "agents", min: 280, width: 380 },
+  terminal: { id: "terminal", label: "terminal", min: 260, width: 540 },
+};
+
+/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat and terminal panes. */
 export function ProjectView({
   project,
   view,
@@ -45,25 +61,21 @@ export function ProjectView({
   const { doc, status, peers, pendingCount, keyProblem, readOnly, dispatch, subscribeActivity, setKey } = useBoard(project.id);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
-  const [chatOpen, setChatOpen] = useState(() => {
-    try {
-      return localStorage.getItem("kban.chatOpen") !== "0";
-    } catch {
-      return true;
-    }
-  });
+  const [panes, setPanes] = useState<Panes>(() => loadPanes(localStorage));
+  const showPane = useCallback((pane: Pane, open: boolean) => {
+    setPanes((current) => {
+      const next = setPane(current, pane, open);
+      savePanes(localStorage, next);
+      return next;
+    });
+  }, []);
+  const toggleChat = (open: boolean) => showPane("chat", open);
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
   useEffect(() => {
     if (!focusFromApp) return;
-    setChatOpen(true);
+    showPane("chat", true);
     setFocusSession(focusFromApp);
-  }, [focusFromApp]);
-  const toggleChat = (open: boolean) => {
-    setChatOpen(open);
-    try {
-      localStorage.setItem("kban.chatOpen", open ? "1" : "0");
-    } catch {}
-  };
+  }, [focusFromApp, showPane]);
   // Board-ui builds links from the web paths; the app's navigate() turns them back into views.
   const base = projectPath(project.id, doc?.title ?? project.title);
 
@@ -82,8 +94,7 @@ export function ProjectView({
 
   return (
     <ReadOnlyContext.Provider value={readOnly}>
-      <div className={`desk-project-split${chatOpen ? " has-chat" : ""}`}>
-      <div className="desk-project-view">
+      <div className="desk-workspace">
         <header className="desk-titlebar desk-project-bar">
           <span className="desk-project-name">{doc?.initialized ? doc.title || "Untitled project" : project.title}</span>
           <div className="desk-project-actions">
@@ -103,15 +114,20 @@ export function ProjectView({
                 Enter key
               </button>
             )}
-            <button
-              type="button"
-              className={`btn btn-sm btn-ghost${chatOpen ? " is-active" : ""}`}
-              onClick={() => toggleChat(!chatOpen)}
-              aria-pressed={chatOpen}
-              title="Agents"
-            >
-              <Bot size={14} />
-            </button>
+            <div className="desk-pane-toggles" role="group" aria-label="Panes">
+              {PANE_BUTTONS.map(({ pane, label, icon: Icon }) => (
+                <button
+                  key={pane}
+                  type="button"
+                  className={`btn btn-sm btn-ghost${panes[pane] ? " is-active" : ""}`}
+                  onClick={() => showPane(pane, !panes[pane])}
+                  aria-pressed={panes[pane]}
+                  title={panes[pane] ? `Hide ${label}` : `Show ${label}`}
+                >
+                  <Icon size={14} />
+                </button>
+              ))}
+            </div>
             <a className="btn btn-sm btn-ghost" href={`${project.origin}${base}`} target="_blank" rel="noreferrer" title="Open on the web">
               <ExternalLink size={14} />
             </a>
@@ -125,6 +141,14 @@ export function ProjectView({
           </div>
         )}
 
+        <PaneSplit
+          storageKey="kban.paneWidths"
+          flex="board"
+          panes={([
+        panes.board && {
+          ...PANE_SIZES.board,
+          node: (
+        <div className="desk-project-view">
         {status === "locked" ? (
           <KeyPrompt problem={keyProblem} onKey={setKey} />
         ) : !doc ? (
@@ -187,6 +211,16 @@ export function ProjectView({
             </div>
           </>
         )}
+        </div>
+          ),
+        },
+        panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} onClose={() => toggleChat(false)} /> },
+        panes.terminal && {
+          ...PANE_SIZES.terminal,
+          node: <TerminalPanel key={project.id} project={project} onClose={() => showPane("terminal", false)} />,
+        },
+          ] as (SplitPane | false)[]).filter((pane): pane is SplitPane => !!pane)}
+        />
 
         {doc && view.kind !== "docs" && openCardEntry && (
           <CardModal
@@ -216,8 +250,6 @@ export function ProjectView({
         {enterKeyOpen && (
           <EnterKeyDialog problem={keyProblem} onKey={setKey} onClose={() => setEnterKeyOpen(false)} />
         )}
-      </div>
-      {chatOpen && <ChatPanel project={project} focus={focusSession} onClose={() => toggleChat(false)} />}
       </div>
     </ReadOnlyContext.Provider>
   );

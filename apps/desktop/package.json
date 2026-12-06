@@ -14,8 +14,11 @@
     "@kban/board-ui": "workspace:*",
     "@kban/client": "workspace:*",
     "@kban/shared": "workspace:*",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "electron-updater": "^6",
     "lucide-react": "^1.56.0",
+    "node-pty": "^1.1.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "zod": "^4"

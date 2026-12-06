@@ -526,20 +526,123 @@ textarea,
 
 /* -- Agent chat -------------------------------------------------------------- */
 
-.desk-project-split {
+/* A project: its title bar across the top, then its board, agent chat and terminal side by side. */
+.desk-workspace {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Panes side by side (PaneSplit), with a handle between each pair that draws the line between them. */
+.desk-split {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
 
-.desk-project-split.has-chat {
-  grid-template-columns: minmax(0, 1fr) 380px;
+.desk-split-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.desk-project-split .desk-project-view {
+.desk-split-pane > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.desk-split-pane > .chat {
+  border-left: 0;
+}
+
+.desk-split-handle {
+  position: relative;
+  z-index: 2;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+/* A wider grip than the line it draws. */
+.desk-split-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.desk-split-handle:hover,
+.desk-split-handle:active,
+.desk-split-handle:focus-visible {
+  background: var(--accent);
+}
+
+/* While dragging, nothing else reacts to the pointer and the cursor stays put. */
+body.is-resizing-panes {
+  cursor: col-resize;
+}
+
+body.is-resizing-panes .desk-split-pane {
+  pointer-events: none;
+}
+
+/* Under the project's title bar, the panes' own headers are plain toolbars. */
+.desk-workspace .chat-header {
+  height: 40px;
+  -webkit-app-region: no-drag;
+}
+
+.desk-pane-toggles {
+  display: flex;
+  gap: 2px;
+}
+
+.terminal-pane {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.terminal-cwd {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-exited {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+.terminal-host {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0 0 10px;
+  user-select: text;
+}
+
+.terminal-host .xterm {
+  height: 100%;
+}
+
+.terminal-host .xterm-viewport {
+  background: transparent !important;
 }
 
 .btn.is-active {

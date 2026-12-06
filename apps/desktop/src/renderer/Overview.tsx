@@ -3,6 +3,7 @@ import { CircleAlert, CircleCheck, CircleDashed, FolderGit2, LoaderCircle, WifiO
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type OverviewColumn, type ProjectOverview } from "../ipc/contract";
 import { kban } from "./bridge";
 import { ChatPanel } from "./chat/ChatPanel";
+import { PaneSplit } from "./PaneSplit";
 
 const COLUMNS: { id: OverviewColumn; name: string; icon: typeof CircleDashed }[] = [
   { id: "idle", name: "Idle", icon: CircleDashed },
@@ -54,7 +55,11 @@ export function Overview({
 }) {
   const items = useOverview();
   return (
-    <div className="desk-project-split has-chat">
+    <PaneSplit
+      storageKey="kban.overviewWidths"
+      flex="overview"
+      panes={[
+        { id: "overview", label: "all projects", min: 360, width: 720, node: (
     <div className="desk-overview">
       <header className="desk-titlebar desk-project-bar">
         <span className="desk-project-name">All projects</span>
@@ -77,8 +82,16 @@ export function Overview({
         })}
       </div>
     </div>
-    <ChatPanel project={DIRECTOR} focus={focusSession} title="Director" placeholder="Ask about your projects, or tell a supervisor what's next…" />
-    </div>
+        ) },
+        {
+          id: "director",
+          label: "director",
+          min: 280,
+          width: 380,
+          node: <ChatPanel project={DIRECTOR} focus={focusSession} title="Director" placeholder="Ask about your projects, or tell a supervisor what's next…" />,
+        },
+      ]}
+    />
   );
 }
 
