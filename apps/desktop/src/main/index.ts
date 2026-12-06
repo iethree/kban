@@ -14,7 +14,8 @@ import { apiKeyFormatProblem, checkApiKey, SettingsStore } from "./settings";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore } from "./agents/store";
 import { CardWorkers } from "./agents/workers";
-import { boardMcpServer } from "./agents/mcp";
+import { boardMcpServer, supervisorMcpServer } from "./agents/mcp";
+import { Supervisor } from "./agents/supervisor";
 import { hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -248,7 +249,11 @@ app.whenReady().then(async () => {
         // A finished or stopped session: pick it up again with this message.
         const session = sessions.get(id);
         if (!session || !registry.get(session.projectId)) return { ok: false, error: "That session's project isn't in the app." };
-        if (session.cardId && session.role === "worker") workers.resume(session, text);
+        if (session.role === "supervisor") {
+          // The supervisor only runs with its tools: start it again, then pass the message on.
+          const state = supervisor.play(session.projectId);
+          if (state.sessionId) runtime.send(state.sessionId, text);
+        } else if (session.cardId && session.role === "worker") workers.resume(session, text);
         else runtime.start({ projectId: session.projectId, cwd: session.cwd, settings: settings.project(session.projectId), resume: id, prompt: text });
       }
       return { ok: true };
@@ -276,6 +281,33 @@ app.whenReady().then(async () => {
     machine: hostname().replace(/\.local$/, ""),
     mcpServer: (handlers) => boardMcpServer(sdk, handlers),
   });
+  const supervisor = new Supervisor({
+    runtime,
+    sessions,
+    workers,
+    board: {
+      doc: (id) => boards.open(id).doc,
+      online: (id) => boards.status(id) === "open",
+      dispatch: (id, op) => boards.dispatch(id, op),
+    },
+    project: (id) => registry.get(id),
+    settings: (id) => settings.project(id),
+    agentName: "claude",
+    mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
+  });
+  supervisor.onChange((state) => broadcast("supervisor:state", state));
+  // Offline boards pause their supervisor; it plays again when the board is back.
+  boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
+  handle("supervisor:state", (projectId) => supervisor.state(projectId));
+  handle("supervisor:play", (projectId) => {
+    try {
+      return { ok: true, state: supervisor.play(projectId) };
+    } catch (err) {
+      return failure(err);
+    }
+  });
+  handle("supervisor:pause", (projectId) => supervisor.pause(projectId));
+  handle("supervisor:stop", (projectId) => supervisor.stop(projectId));
   handle("agents:startCard", async (projectId, cardId, force) => {
     try {
       return { ok: true, session: await workers.start(projectId, cardId, { force: !!force }) };
@@ -299,7 +331,8 @@ app.whenReady().then(async () => {
     const error = await shell.openPath(full);
     return error ? { ok: false, error } : { ok: true };
   });
-  // Sessions that were working when the app quit carry on.
+  // Sessions that were working when the app quit carry on; supervisors wait for play.
+  supervisor.settleAfterRestart();
   runtime.resumeInterrupted(
     (projectId) => (registry.get(projectId) ? settings.project(projectId) : null),
     (session, prompt) => (session.cardId && session.role === "worker" ? workers.resume(session, prompt) : null),

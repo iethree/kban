@@ -789,3 +789,54 @@ textarea,
   color: var(--text);
   font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
 }
+
+/* Supervisor play / pause / stop, in the project bar. */
+.desk-supervisor {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  -webkit-app-region: no-drag;
+}
+
+.desk-supervisor-dot {
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--text-muted, #999);
+  opacity: 0.6;
+}
+
+.desk-supervisor.is-running .desk-supervisor-dot {
+  background: #22c55e;
+  opacity: 1;
+  animation: desk-pulse 1.6s ease-in-out infinite;
+}
+
+.desk-supervisor.is-paused .desk-supervisor-dot {
+  background: #f59e0b;
+  opacity: 1;
+}
+
+.desk-supervisor.has-error .desk-supervisor-dot {
+  background: #ef4444;
+}
+
+.desk-supervisor-error {
+  max-width: 220px;
+  overflow: hidden;
+  padding: 0 6px;
+  color: #ef4444;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes desk-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}

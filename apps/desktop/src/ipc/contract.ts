@@ -3,6 +3,7 @@ import type { ActivityEntry } from "@kban/shared/activity";
 import type { Op } from "@kban/shared/types";
 import type { Approval, RuntimeEvent } from "../main/agents/runtime";
 import type { SessionRecord } from "../main/agents/store";
+import type { SupervisorState } from "../main/agents/supervisor";
 
 export type { ConnectionState };
 
@@ -50,11 +51,19 @@ export interface MainApi {
   /** Claims the card and starts a worker on it. `force` takes over a card someone else claimed. */
   "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string };
   "agents:setModel": (sessionId: string, model: string | null) => void;
+  /** The project's supervisor: stopped, running or paused. Changes follow as `supervisor:state`. */
+  "supervisor:state": (projectId: string) => SupervisorState;
+  /** Starts the supervisor, or lets a paused one carry on. */
+  "supervisor:play": (projectId: string) => { ok: true; state: SupervisorState } | { ok: false; error: string };
+  /** Stops new work starting; running workers carry on. */
+  "supervisor:pause": (projectId: string) => SupervisorState;
+  /** Ends the supervisor and every worker on the project. */
+  "supervisor:stop": (projectId: string) => SupervisorState;
   /** Opens a file or folder in the repository with its default app. Paths outside the repository are refused. */
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
 }
 
-export type { Approval, RuntimeEvent, SessionRecord };
+export type { Approval, RuntimeEvent, SessionRecord, SupervisorState };
 
 export interface StartAgentRequest {
   projectId: string;
@@ -138,6 +147,7 @@ export interface MainEvents {
   "settings:changed": null;
   /** Everything agents do: messages as they stream, state changes and approvals. */
   "agent:event": RuntimeEvent;
+  "supervisor:state": SupervisorState;
 }
 
 export type MenuCommand = "add-project" | "toggle-sidebar";
@@ -171,9 +181,13 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:history",
   "agents:startCard",
   "agents:setModel",
+  "supervisor:state",
+  "supervisor:play",
+  "supervisor:pause",
+  "supervisor:stop",
   "app:openPath",
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event"] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state"] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {

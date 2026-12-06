@@ -64,6 +64,11 @@ export class CardWorkers {
     });
   }
 
+  /** Where workers' ask_supervisor questions go; the supervisor sets this. */
+  set askSupervisor(fn: WorkerDeps["askSupervisor"]) {
+    this.deps.askSupervisor = fn;
+  }
+
   /** The session working on the card on this Mac, if one is running. */
   activeSession(cardId: string): SessionRecord | null {
     return this.deps.sessions.list({ cardId }).find((s) => this.deps.runtime.isLive(s.id)) ?? null;

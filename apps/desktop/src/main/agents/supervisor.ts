@@ -1,0 +1,365 @@
+import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import type { Card, Doc } from "@kban/shared/types";
+import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
+import { RuntimeError, type AgentRuntime, type RuntimeEvent } from "./runtime";
+import type { SessionStore } from "./store";
+import type { BoardAccess, CardWorkers } from "./workers";
+
+export type SupervisorStatus = "stopped" | "running" | "paused";
+
+export interface SupervisorState {
+  projectId: string;
+  status: SupervisorStatus;
+  sessionId: string | null;
+  /** Why it paused or stopped by itself, e.g. the board went offline. */
+  reason: string | null;
+}
+
+/** The supervisor's tools, as MCP tools. Each returns the text the supervisor sees. */
+export interface SupervisorToolHandlers {
+  board_read(args: Record<string, never>): Promise<string>;
+  card_claim(args: { card: number }): Promise<string>;
+  spawn_worker(args: { card: number; instructions?: string }): Promise<string>;
+  workers_status(args: Record<string, never>): Promise<string>;
+  message_worker(args: { card: number; text: string }): Promise<string>;
+  stop_worker(args: { card: number }): Promise<string>;
+  answer_worker(args: { card: number; answer: string }): Promise<string>;
+}
+
+export const SUPERVISOR_TOOL_NAMES = [
+  "board_read",
+  "card_claim",
+  "spawn_worker",
+  "workers_status",
+  "message_worker",
+  "stop_worker",
+  "answer_worker",
+].map((t) => `mcp__kban_supervisor__${t}`);
+
+/** The supervisor reads the repository but never changes it: workers do that. */
+export const SUPERVISOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
+
+export interface SupervisorDeps {
+  runtime: AgentRuntime;
+  sessions: SessionStore;
+  workers: CardWorkers;
+  board: BoardAccess;
+  project: (projectId: string) => DesktopProject | null;
+  settings: (projectId: string) => ProjectSettings;
+  agentName: string;
+  mcpServer: (handlers: SupervisorToolHandlers) => McpServerConfig;
+  /** How long a worker waits for the supervisor's answer before asking the user. */
+  answerTimeoutMs?: number;
+  /** How long worker updates gather before they go to the supervisor as one message. */
+  feedDelayMs?: number;
+}
+
+interface ProjectSupervisor {
+  status: SupervisorStatus;
+  sessionId: string | null;
+  reason: string | null;
+  /** Paused because the board went offline; plays again when it's back. */
+  autoPaused: boolean;
+  questions: Map<string, { resolve: (answer: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>;
+  feed: string[];
+  feedTimer: ReturnType<typeof setTimeout> | null;
+}
+
+/**
+ * One supervisor per project: an agent session that reads the board, starts workers on cards (up
+ * to the project's limit), answers their questions and hears when they finish. Play starts it,
+ * pause stops it from starting more work, stop ends it and its workers. Limits are enforced here
+ * and in CardWorkers, not left to the model.
+ */
+export class Supervisor {
+  private projects = new Map<string, ProjectSupervisor>();
+  private listeners = new Set<(state: SupervisorState) => void>();
+
+  constructor(private readonly deps: SupervisorDeps) {
+    deps.runtime.on((event) => this.onRuntimeEvent(event));
+    deps.workers.askSupervisor = (projectId, cardId, question) => this.ask(projectId, cardId, question);
+  }
+
+  onChange(listener: (state: SupervisorState) => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  state(projectId: string): SupervisorState {
+    const p = this.projects.get(projectId);
+    return { projectId, status: p?.status ?? "stopped", sessionId: p?.sessionId ?? null, reason: p?.reason ?? null };
+  }
+
+  /** Starts the supervisor, or lets a paused one carry on. */
+  play(projectId: string): SupervisorState {
+    const { deps } = this;
+    const project = deps.project(projectId);
+    if (!project) throw new RuntimeError("That project isn't in the app.");
+    if (!deps.board.online(projectId)) throw new RuntimeError("The board is offline. The supervisor starts once it's back.");
+    const p = this.entry(projectId);
+
+    if (p.sessionId && deps.runtime.isLive(p.sessionId)) {
+      if (p.status !== "running") {
+        this.set(projectId, { status: "running", reason: null, autoPaused: false });
+        const updates = p.feed.splice(0);
+        deps.runtime.send(
+          p.sessionId,
+          ["You're running again. Check workers_status and the board, then carry on.", ...(updates.length ? ["", "While you were paused:", ...updates] : [])].join(
+            "\n",
+          ),
+        );
+      }
+      return this.state(projectId);
+    }
+
+    const settings = deps.settings(projectId);
+    // Carry on the project's last supervisor session, so it remembers what it decided.
+    const previous = deps.sessions.list({ projectId }).find((s) => s.role === "supervisor" && s.cwd === project.repoPath);
+    const session = deps.runtime.start({
+      projectId,
+      role: "supervisor",
+      cwd: project.repoPath,
+      title: "Supervisor",
+      settings,
+      ...(previous ? { resume: previous.id } : {}),
+      prompt: previous
+        ? "You've been started again. Check board_read and workers_status, then carry on."
+        : "Work through the board. Start with board_read and workers_status.",
+      appendSystemPrompt: supervisorRules(settings),
+      extra: {
+        tools: SUPERVISOR_BUILTIN_TOOLS,
+        allowedTools: [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES],
+        mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId)) },
+      },
+    });
+    p.feed = [];
+    this.set(projectId, { status: "running", sessionId: session.id, reason: null, autoPaused: false });
+    return this.state(projectId);
+  }
+
+  /**
+   * After a restart nothing plays by itself: supervisor sessions that were running are marked idle,
+   * and the user presses play again. Call before `runtime.resumeInterrupted`.
+   */
+  settleAfterRestart() {
+    for (const s of this.deps.sessions.list({ states: ["running", "needs-you"] })) {
+      if (s.role === "supervisor") this.deps.sessions.setState(s.id, "idle");
+    }
+  }
+
+  /** Stops starting new work. Running workers carry on; their news waits for play. */
+  async pause(projectId: string, reason: string | null = null, auto = false): Promise<SupervisorState> {
+    const p = this.projects.get(projectId);
+    if (!p || p.status !== "running") return this.state(projectId);
+    this.set(projectId, { status: "paused", reason, autoPaused: auto });
+    if (p.sessionId) await this.deps.runtime.interrupt(p.sessionId);
+    return this.state(projectId);
+  }
+
+  /** Ends the supervisor and every worker on this project. */
+  async stop(projectId: string, reason: string | null = null): Promise<SupervisorState> {
+    const p = this.projects.get(projectId);
+    const { runtime, workers } = this.deps;
+    if (p?.sessionId) runtime.stop(p.sessionId);
+    for (const w of workers.liveWorkers(projectId)) {
+      await runtime.interrupt(w.id);
+      runtime.stop(w.id);
+    }
+    if (p) {
+      for (const q of p.questions.values()) {
+        clearTimeout(q.timer);
+        q.reject(new Error("The supervisor stopped."));
+      }
+      p.questions.clear();
+      if (p.feedTimer) clearTimeout(p.feedTimer);
+      p.feed = [];
+    }
+    this.set(projectId, { status: "stopped", sessionId: null, reason, autoPaused: false });
+    return this.state(projectId);
+  }
+
+  /** The board's connection changed: pause while offline, and play again when it's back. */
+  boardStatus(projectId: string, status: string) {
+    const p = this.projects.get(projectId);
+    if (!p) return;
+    if (status === "offline" && p.status === "running") void this.pause(projectId, "The board went offline.", true);
+    else if (status === "open" && p.status === "paused" && p.autoPaused) {
+      try {
+        this.play(projectId);
+      } catch {}
+    }
+  }
+
+  /** A worker asked a question: the supervisor answers with answer_worker. Rejects if it can't. */
+  ask(projectId: string, cardId: string, question: string): Promise<string> {
+    const p = this.projects.get(projectId);
+    if (!p || p.status !== "running" || !p.sessionId || !this.deps.runtime.isLive(p.sessionId)) {
+      return Promise.reject(new Error("No supervisor is running."));
+    }
+    const card = this.deps.board.doc(projectId)?.cards[cardId];
+    const sessionId = p.sessionId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        p.questions.delete(cardId);
+        reject(new Error("The supervisor didn't answer in time."));
+      }, this.deps.answerTimeoutMs ?? 10 * 60_000);
+      p.questions.get(cardId)?.reject(new Error("Asked again."));
+      p.questions.set(cardId, { resolve, reject, timer });
+      this.deps.runtime.send(sessionId, `The worker on #${card?.number ?? "?"} asks:\n\n${question}\n\nReply with answer_worker.`);
+    });
+  }
+
+  private onRuntimeEvent(event: RuntimeEvent) {
+    if (event.type !== "state") return;
+    const s = event.session;
+    const p = this.projects.get(s.projectId);
+    if (!p) return;
+
+    if (s.id === p.sessionId) {
+      if (s.state === "failed" && p.status !== "stopped") void this.stop(s.projectId, s.error ?? "The supervisor stopped on an error.");
+      return;
+    }
+    if (s.role !== "worker" || !s.cardId || p.status === "stopped") return;
+    if (s.state === "running") return;
+    const card = this.deps.board.doc(s.projectId)?.cards[s.cardId];
+    const what = s.state === "idle" ? "finished its turn" : s.state === "needs-you" ? "is waiting for the user" : `failed: ${s.error ?? "unknown error"}`;
+    p.feed.push(`- #${card?.number ?? "?"} ${card?.title ?? ""}: ${what} ($${s.costUsd.toFixed(2)} so far)`);
+    if (p.status !== "running" || p.feedTimer) return;
+    p.feedTimer = setTimeout(() => {
+      p.feedTimer = null;
+      if (p.status !== "running" || !p.sessionId || !this.deps.runtime.isLive(p.sessionId) || !p.feed.length) return;
+      this.deps.runtime.send(p.sessionId, ["Worker updates:", ...p.feed.splice(0), "", "Check the board and decide what's next."].join("\n"));
+    }, this.deps.feedDelayMs ?? 1500);
+  }
+
+  /** The supervisor's tools for one project. */
+  tools(projectId: string): SupervisorToolHandlers {
+    const { deps } = this;
+    const doc = () => deps.board.doc(projectId);
+    const byNumber = (n: number): Card | undefined => Object.values(doc()?.cards ?? {}).find((c) => c.number === n);
+    const offline = "The board is offline. Wait for it to come back.";
+    const running = () => this.projects.get(projectId)?.status === "running";
+
+    return {
+      board_read: async () => {
+        const d = doc();
+        return d && deps.board.online(projectId) ? describeBoard(d) : offline;
+      },
+      card_claim: async ({ card }) => {
+        const c = byNumber(card);
+        if (!c) return `There's no card #${card}.`;
+        if (c.assignee && c.assignee !== deps.agentName) return `#${card} is claimed by ${c.assignee}. Leave it.`;
+        deps.board.dispatch(projectId, { type: "claimCard", id: c.id, assignee: deps.agentName, force: false });
+        return `Claimed #${card}.`;
+      },
+      spawn_worker: async ({ card, instructions }) => {
+        if (!running()) return "The supervisor is paused, so no new workers start. End your turn.";
+        const c = byNumber(card);
+        if (!c) return `There's no card #${card}.`;
+        try {
+          const session = await deps.workers.start(projectId, c.id, { extraInstructions: instructions ? `- From the supervisor: ${instructions}` : undefined });
+          return `Started a worker on #${card} (session ${session.id}). You'll hear when it finishes.`;
+        } catch (err) {
+          return `Couldn't start a worker on #${card}: ${err instanceof Error ? err.message : err}`;
+        }
+      },
+      workers_status: async () => {
+        const live = new Set(deps.runtime.liveSessions().map((s) => s.id));
+        const recent = deps.sessions
+          .list({ projectId })
+          .filter((s) => s.role === "worker" && s.cardId)
+          .slice(0, 30);
+        if (!recent.length) return `No workers yet. The limit is ${deps.settings(projectId).maxWorkers} at once.`;
+        const lines = recent.map((s) => {
+          const c = doc()?.cards[s.cardId!];
+          return `- #${c?.number ?? "?"} ${c?.title ?? "(card gone)"}: ${s.state}${live.has(s.id) ? "" : " (not running)"}, $${s.costUsd.toFixed(2)}${s.error ? `, error: ${s.error}` : ""}`;
+        });
+        const active = recent.filter((s) => live.has(s.id)).length;
+        return [`${active} of ${deps.settings(projectId).maxWorkers} workers running.`, ...lines].join("\n");
+      },
+      message_worker: async ({ card, text }) => {
+        const c = byNumber(card);
+        const session = c ? deps.sessions.list({ cardId: c.id }).find((s) => s.role === "worker") : undefined;
+        if (!session) return `No worker has worked on #${card}.`;
+        const message = `From the supervisor: ${text}`;
+        try {
+          if (deps.runtime.isLive(session.id)) deps.runtime.send(session.id, message);
+          else if (running()) deps.workers.resume(session, message);
+          else return "The supervisor is paused, so the worker can't be restarted now.";
+          return `Sent to the worker on #${card}.`;
+        } catch (err) {
+          return `Couldn't message the worker on #${card}: ${err instanceof Error ? err.message : err}`;
+        }
+      },
+      stop_worker: async ({ card }) => {
+        const c = byNumber(card);
+        const session = c ? deps.workers.activeSession(c.id) : null;
+        if (!session) return `No worker is running on #${card}.`;
+        await deps.runtime.interrupt(session.id);
+        deps.runtime.stop(session.id);
+        return `Stopped the worker on #${card}.`;
+      },
+      answer_worker: async ({ card, answer }) => {
+        const c = byNumber(card);
+        const q = c ? this.projects.get(projectId)?.questions.get(c.id) : undefined;
+        if (!c || !q) return `The worker on #${card} isn't waiting for an answer.`;
+        clearTimeout(q.timer);
+        this.projects.get(projectId)!.questions.delete(c.id);
+        q.resolve(answer);
+        return `Answered the worker on #${card}.`;
+      },
+    };
+  }
+
+  private entry(projectId: string): ProjectSupervisor {
+    let p = this.projects.get(projectId);
+    if (!p) {
+      p = { status: "stopped", sessionId: null, reason: null, autoPaused: false, questions: new Map(), feed: [], feedTimer: null };
+      this.projects.set(projectId, p);
+    }
+    return p;
+  }
+
+  private set(projectId: string, patch: Partial<Omit<ProjectSupervisor, "questions" | "feed" | "feedTimer">>) {
+    Object.assign(this.entry(projectId), patch);
+    const state = this.state(projectId);
+    for (const listener of this.listeners) listener(state);
+  }
+}
+
+/** The board as text for the supervisor: each column and its cards, with who's on them. */
+export function describeBoard(doc: Doc): string {
+  const lines = [`Board "${doc.title}"`];
+  for (const column of doc.columns) {
+    lines.push("", `## ${column.name} (${column.cardIds.length})`);
+    for (const id of column.cardIds.slice(0, 60)) {
+      const c = doc.cards[id];
+      if (!c) continue;
+      const bits = [
+        c.priority && c.priority !== "none" ? `priority ${c.priority}` : "",
+        c.size && c.size !== "none" ? `size ${c.size}` : "",
+        c.assignee ? `claimed by ${c.assignee}` : "",
+        c.run ? `agent ${c.run.state}` : "",
+      ].filter(Boolean);
+      lines.push(`- #${c.number} ${c.title}${bits.length ? ` [${bits.join(", ")}]` : ""}`);
+    }
+    if (column.cardIds.length > 60) lines.push(`- … and ${column.cardIds.length - 60} more`);
+  }
+  return lines.join("\n");
+}
+
+/** How the supervisor behaves, added to Claude Code's system prompt. */
+export function supervisorRules(settings: ProjectSettings): string {
+  return [
+    "You are the supervisor for a kanban board, started by the kban desktop app. You don't write code: workers do.",
+    "- Read the board with board_read. Pick cards that are ready (in the to-do column, unclaimed), most important first, and start a worker on each with spawn_worker.",
+    `- At most ${settings.maxWorkers} workers run at once; spawn_worker refuses beyond that. Cards that touch the same files are better run one after another.`,
+    "- You can read the repository (Read, Grep, Glob) to judge a card, but you can't change it.",
+    "- When workers finish or fail you'll get a message. Check workers_status, then start the next card or help the stuck one with message_worker.",
+    "- Answer workers' questions with answer_worker when the board, the docs or the code settle them. Anything that needs the user's judgement: say so in your answer, and they'll ask the user.",
+    "- Don't start cards that are blocked, unclear or claimed by someone else. When nothing is left to start and no workers run, say what's done and what's left, then end your turn.",
+  ].join("\n");
+}
+
