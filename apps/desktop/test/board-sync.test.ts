@@ -113,6 +113,13 @@ test("connects once per project with the stored key, and pushes coalesced state"
   expect(states.at(-1)!.doc!.title).toBe("B");
   expect(socket().sent.filter((m) => m.t === "op")).toHaveLength(2);
 
+  const docs: string[] = [];
+  sync.onDoc((projectId, doc) => docs.push(`${projectId}:${doc.title}`));
+  sync.dispatch(ID, { type: "updateProject", title: "C" });
+  sync.dispatch(ID, { type: "updateProject", title: "D" });
+  await tick();
+  expect(docs).toEqual([`${ID}:D`]);
+
   socket().serverClose(1006, "");
   expect(statuses).toEqual(["open", "offline"]);
   expect(sync.status(ID)).toBe("offline");

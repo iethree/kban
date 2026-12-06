@@ -1,5 +1,6 @@
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import type { Card, Doc } from "@kban/shared/types";
+import { todoColumnOf } from "@kban/shared/workflow";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import { RuntimeError, type AgentRuntime, type RuntimeEvent } from "./runtime";
 import type { SessionStore } from "./store";
@@ -50,7 +51,7 @@ export interface SupervisorDeps {
   mcpServer: (handlers: SupervisorToolHandlers) => McpServerConfig;
   /** How long a worker waits for the supervisor's answer before asking the user. */
   answerTimeoutMs?: number;
-  /** How long worker updates gather before they go to the supervisor as one message. */
+  /** How long worker and board updates gather before they go to the supervisor as one message. */
   feedDelayMs?: number;
 }
 
@@ -74,6 +75,8 @@ interface ProjectSupervisor {
 export class Supervisor {
   private projects = new Map<string, ProjectSupervisor>();
   private listeners = new Set<(state: SupervisorState) => void>();
+  /** Each project's cards in the to-do column when the board last changed, to see which arrive. */
+  private todo = new Map<string, Set<string>>();
 
   constructor(private readonly deps: SupervisorDeps) {
     deps.runtime.on((event) => this.onRuntimeEvent(event));
@@ -135,6 +138,9 @@ export class Supervisor {
       },
     });
     p.feed = [];
+    // It reads the board as it starts, so only cards added from now on are news.
+    const doc = deps.board.doc(projectId);
+    if (doc?.initialized) this.todo.set(projectId, todoCardIds(doc));
     this.set(projectId, { status: "running", sessionId: session.id, reason: null, autoPaused: false });
     return this.state(projectId);
   }
@@ -192,6 +198,25 @@ export class Supervisor {
     }
   }
 
+  /**
+   * The board changed. Cards that arrived in the to-do column go to a running supervisor, which
+   * decides whether and when to start them. A paused supervisor hears about them when it plays
+   * again, and a stopped one doesn't. Cards someone else has claimed are left out.
+   */
+  boardChanged(projectId: string, doc: Doc) {
+    if (!doc.initialized) return;
+    const now = todoCardIds(doc);
+    const before = this.todo.get(projectId);
+    this.todo.set(projectId, now);
+    const p = this.projects.get(projectId);
+    if (!before || !p || p.status === "stopped") return;
+    for (const id of now) {
+      const c = doc.cards[id];
+      if (before.has(id) || !c || (c.assignee && c.assignee !== this.deps.agentName)) continue;
+      this.notify(projectId, `- #${c.number} ${c.title}: added to the to-do column`);
+    }
+  }
+
   /** A worker asked a question: the supervisor answers with answer_worker. Rejects if it can't. */
   ask(projectId: string, cardId: string, question: string): Promise<string> {
     const p = this.projects.get(projectId);
@@ -225,12 +250,19 @@ export class Supervisor {
     if (s.state === "running") return;
     const card = this.deps.board.doc(s.projectId)?.cards[s.cardId];
     const what = s.state === "idle" ? "finished its turn" : s.state === "needs-you" ? "is waiting for the user" : `failed: ${s.error ?? "unknown error"}`;
-    p.feed.push(`- #${card?.number ?? "?"} ${card?.title ?? ""}: ${what} ($${s.costUsd.toFixed(2)} so far)`);
+    this.notify(s.projectId, `- #${card?.number ?? "?"} ${card?.title ?? ""}: ${what} ($${s.costUsd.toFixed(2)} so far)`);
+  }
+
+  /** Queues a line of news. Lines gather briefly and go to the supervisor as one message; while it's paused they wait for play. */
+  private notify(projectId: string, line: string) {
+    const p = this.projects.get(projectId);
+    if (!p || p.status === "stopped") return;
+    p.feed.push(line);
     if (p.status !== "running" || p.feedTimer) return;
     p.feedTimer = setTimeout(() => {
       p.feedTimer = null;
       if (p.status !== "running" || !p.sessionId || !this.deps.runtime.isLive(p.sessionId) || !p.feed.length) return;
-      this.deps.runtime.send(p.sessionId, ["Worker updates:", ...p.feed.splice(0), "", "Check the board and decide what's next."].join("\n"));
+      this.deps.runtime.send(p.sessionId, ["Updates:", ...p.feed.splice(0), "", "Check the board and decide what's next."].join("\n"));
     }, this.deps.feedDelayMs ?? 1500);
   }
 
@@ -329,6 +361,11 @@ export class Supervisor {
   }
 }
 
+/** The ids of the cards in the board's to-do column. */
+function todoCardIds(doc: Doc): Set<string> {
+  return new Set(todoColumnOf(doc.columns)?.cardIds ?? []);
+}
+
 /** The board as text for the supervisor: each column and its cards, with who's on them. */
 export function describeBoard(doc: Doc): string {
   const lines = [`Board "${doc.title}"`];
@@ -357,6 +394,7 @@ export function supervisorRules(settings: ProjectSettings): string {
     "- Read the board with board_read. Pick cards that are ready (in the to-do column, unclaimed), most important first, and start a worker on each with spawn_worker.",
     `- At most ${settings.maxWorkers} workers run at once; spawn_worker refuses beyond that. Cards that touch the same files are better run one after another.`,
     "- You can read the repository (Read, Grep, Glob) to judge a card, but you can't change it.",
+    "- When a card is added to the to-do column you'll get a message. Decide what to do with it: start it now if a worker slot is free and it's ready, wait for a running worker it would clash with, or leave it if it's blocked or unclear.",
     "- When workers finish or fail you'll get a message. Check workers_status, then start the next card or help the stuck one with message_worker.",
     "- Answer workers' questions with answer_worker when the board, the docs or the code settle them. Anything that needs the user's judgement: say so in your answer, and they'll ask the user.",
     "- Don't start cards that are blocked, unclear or claimed by someone else. When nothing is left to start and no workers run, say what's done and what's left, then end your turn.",

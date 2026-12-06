@@ -353,6 +353,8 @@ app.whenReady().then(async () => {
   supervisor.onChange((state) => broadcast("supervisor:state", state));
   // Offline boards pause their supervisor; it plays again when the board is back.
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
+  // Cards added to the to-do column go to a running supervisor, which decides what to start.
+  boards.onDoc((projectId, doc) => supervisor.boardChanged(projectId, doc));
   const overviewOf = (project: DesktopProject) => {
     const since = startOfDay(Date.now());
     return projectOverview({

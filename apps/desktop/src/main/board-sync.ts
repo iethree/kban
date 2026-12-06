@@ -1,7 +1,7 @@
 import { ProjectConnection, type ConnectionState, type ConnectionStatus } from "@kban/client/connection";
 import type { ActivityEntry } from "@kban/shared/activity";
 import { KEY_HEADER } from "@kban/shared/keys";
-import type { Op } from "@kban/shared/types";
+import type { Doc, Op } from "@kban/shared/types";
 import type { ProjectRegistry } from "./registry";
 
 /** Where BoardSync sends updates: in the app, every window's renderer. */
@@ -27,6 +27,7 @@ interface Board {
 export class BoardSync {
   private boards = new Map<string, Board>();
   private statusListeners = new Set<(projectId: string, status: ConnectionStatus) => void>();
+  private docListeners = new Set<(projectId: string, doc: Doc) => void>();
 
   constructor(
     private readonly registry: ProjectRegistry,
@@ -75,6 +76,14 @@ export class BoardSync {
     };
   }
 
+  /** The board's document changed; several changes in one tick call once. */
+  onDoc(listener: (projectId: string, doc: Doc) => void) {
+    this.docListeners.add(listener);
+    return () => {
+      this.docListeners.delete(listener);
+    };
+  }
+
   /** Saves a key the user entered and connects again with it. */
   setKey(projectId: string, key: string) {
     void this.registry.setKey(projectId, key);
@@ -114,7 +123,10 @@ export class BoardSync {
       board.queued = true;
       queueMicrotask(() => {
         board.queued = false;
-        if (this.boards.get(projectId) === board) this.sink.state(projectId, connection.getState());
+        if (this.boards.get(projectId) !== board) return;
+        const state = connection.getState();
+        this.sink.state(projectId, state);
+        if (state.doc?.initialized) for (const listener of this.docListeners) listener(projectId, state.doc);
       });
     });
     const offActivity = connection.subscribeActivity((entries) => this.sink.activity(projectId, entries));
