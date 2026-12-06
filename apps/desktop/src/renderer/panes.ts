@@ -92,6 +92,7 @@ export function saveWidths(storage: Storage, key: string, widths: PaneWidths) {
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
 
+/** Panes as the renderer kept them in localStorage, before the main process kept them (see workspace.ts). */
 export function loadPanes(storage: Storage): Panes {
   try {
     const saved = JSON.parse(storage.getItem(KEY) ?? "null") as Partial<Panes> | null;
@@ -102,10 +103,4 @@ export function loadPanes(storage: Storage): Panes {
   } catch {
     return { board: true, chat: true, terminal: false };
   }
-}
-
-export function savePanes(storage: Storage, panes: Panes) {
-  try {
-    storage.setItem(KEY, JSON.stringify(panes));
-  } catch {}
 }

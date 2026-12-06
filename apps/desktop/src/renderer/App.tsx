@@ -8,7 +8,9 @@ import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
+import { pickProject } from "./sidebar";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
+import { loadWorkspace, useRestoreWorkspace } from "./workspace";
 
 export function App() {
   const [collapsed, toggleSidebar] = useSidebarCollapsed();
@@ -18,13 +20,14 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<ProjectViewKind>({ kind: "board" });
   const [overview, setOverview] = useState(() => location.pathname === "/all");
+  useRestoreWorkspace(projects, selected, overview, setOverview);
   // Set when the all-projects board opens a project on a session that needs the user.
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
 
   const reload = useCallback(async () => {
-    const list = await kban.invoke("projects:list");
+    const [list, restored] = await Promise.all([kban.invoke("projects:list"), loadWorkspace()]);
     setProjects(list);
-    setSelected((id) => (id && list.some((p) => p.id === id) ? id : (list[0]?.id ?? null)));
+    setSelected((id) => pickProject(list, id, restored.projectId));
   }, []);
 
   const chooseFolder = useCallback(async () => {

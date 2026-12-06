@@ -19,6 +19,10 @@ export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
 /** Calls the renderer can make, as `channel: (args) => result`. Results arrive as promises. */
 export interface MainApi extends TerminalApi {
   "app:info": () => { version: string; platform: string };
+  /** What the main window had open when the app last ran, to open it again. */
+  "app:workspace": () => Workspace;
+  /** Remembers the fields in `patch` for the next launch, and returns the result. */
+  "app:setWorkspace": (patch: Partial<Workspace>) => Workspace;
   "projects:list": () => DesktopProject[];
   /** Shows the folder picker; null if the user cancels. */
   /** The folders the user picked (several at once is fine); empty when they cancel. */
@@ -119,6 +123,23 @@ export interface ProjectSettings {
   effort: EffortLevel | null;
 }
 
+/** The panes a project shows side by side. */
+export interface WorkspacePanes {
+  board: boolean;
+  chat: boolean;
+  terminal: boolean;
+}
+
+/** What the main window has open, kept in the main process so the next launch opens it again. */
+export interface Workspace {
+  /** The project shown last; null for none. It may since have been removed. */
+  projectId: string | null;
+  /** The all-projects board was showing. */
+  overview: boolean;
+  /** The panes shown; null until the app first saves them. */
+  panes: WorkspacePanes | null;
+}
+
 export interface AppSettingsView {
   /** The Claude Code CLI agents run, and so sign in with; null when it isn't installed. */
   claude: { path: string; version: string } | null;
@@ -190,6 +211,8 @@ export type EventName = keyof MainEvents;
 /** Every channel, so the preload bridge can refuse anything else. */
 export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "app:info",
+  "app:workspace",
+  "app:setWorkspace",
   "projects:list", "projects:chooseFolder", "projects:add", "projects:remove",
   "board:open",
   "board:close",

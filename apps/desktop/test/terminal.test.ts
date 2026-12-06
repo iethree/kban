@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { TerminalEvents } from "../src/ipc/terminal";
 import { clampSize, shellEnv, Terminals, type Pty, type SpawnPty } from "../src/main/terminal";
-import { dragWidths, loadPanes, loadWidths, savePanes, saveWidths, setPane, splitColumns } from "../src/renderer/panes";
+import { dragWidths, loadPanes, loadWidths, saveWidths, setPane, splitColumns } from "../src/renderer/panes";
 
 class FakePty implements Pty {
   written: string[] = [];
@@ -197,13 +197,13 @@ test("saved widths are read back, ignoring anything that isn't a width", () => {
   expect(loadWidths(storage, "w")).toEqual({});
 });
 
-test("panes are saved, and the old chat setting is read when there's nothing saved", () => {
+test("panes saved in localStorage are read, and the old chat setting is read when there's nothing saved", () => {
   const store = new Map<string, string>();
   const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
   expect(loadPanes(storage)).toEqual({ board: true, chat: true, terminal: false });
   store.set("kban.chatOpen", "0");
   expect(loadPanes(storage)).toEqual({ board: true, chat: false, terminal: false });
-  savePanes(storage, { board: false, chat: false, terminal: true });
+  store.set("kban.panes", JSON.stringify({ board: false, chat: false, terminal: true }));
   expect(loadPanes(storage)).toEqual({ board: false, chat: false, terminal: true });
   store.set("kban.panes", JSON.stringify({ board: false, chat: false, terminal: false }));
   expect(loadPanes(storage)).toEqual({ board: true, chat: false, terminal: false });

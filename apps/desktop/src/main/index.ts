@@ -221,6 +221,8 @@ app.whenReady().then(async () => {
   if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
   const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor() });
+  handle("app:workspace", () => settings.workspace());
+  handle("app:setWorkspace", (patch) => settings.setWorkspace(patch));
   handle("settings:open", () => openSettings());
   handle("settings:checkClaude", async () => {
     claude = await locateClaude(process.env.PATH ?? "", homedir());

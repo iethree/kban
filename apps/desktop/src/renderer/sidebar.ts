@@ -109,6 +109,17 @@ export function sortProjects(projects: readonly DesktopProject[], sort: ProjectS
     .map(({ p }) => p);
 }
 
+/**
+ * The project to show once the list loads or changes: the one shown now if it's still there; with
+ * nothing shown yet, the one open when the app last ran; otherwise the first.
+ */
+export function pickProject(projects: readonly DesktopProject[], current: string | null, remembered: string | null): string | null {
+  const has = (id: string | null) => !!id && projects.some((p) => p.id === id);
+  if (has(current)) return current;
+  if (current === null && has(remembered)) return remembered;
+  return projects[0]?.id ?? null;
+}
+
 /** Projects whose title or folder contains every word of `query`, ignoring case. */
 export function filterProjects(projects: readonly DesktopProject[], query: string): DesktopProject[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);

@@ -1,5 +1,5 @@
 import { isColor } from "@kban/shared/colors";
-import type { PermissionMode, ProjectSettings } from "../ipc/contract";
+import type { PermissionMode, ProjectSettings, Workspace, WorkspacePanes } from "../ipc/contract";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
 import type { SqlDatabase } from "./db";
 
@@ -35,6 +35,26 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
     testCommand: typeof r.testCommand === "string" ? r.testCommand.trim().slice(0, 500) : base.testCommand,
     model: "model" in r ? normalizeModel(r.model) : base.model,
     effort: "effort" in r ? normalizeEffort(r.effort) : base.effort,
+  };
+}
+
+export const EMPTY_WORKSPACE: Workspace = { projectId: null, overview: false, panes: null };
+
+function normalizePanes(raw: unknown): WorkspacePanes | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const panes = { board: r.board === true, chat: r.chat === true, terminal: r.terminal === true };
+  // A project is never blank: with nothing else shown, show the board.
+  return panes.board || panes.chat || panes.terminal ? panes : { ...panes, board: true };
+}
+
+/** A workspace from storage or the window, with anything missing or malformed taken from `base`. */
+export function normalizeWorkspace(raw: unknown, base: Workspace = EMPTY_WORKSPACE): Workspace {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    projectId: "projectId" in r ? (typeof r.projectId === "string" && r.projectId ? r.projectId : null) : base.projectId,
+    overview: typeof r.overview === "boolean" ? r.overview : base.overview,
+    panes: "panes" in r ? normalizePanes(r.panes) : base.panes,
   };
 }
 
@@ -85,5 +105,22 @@ export class SettingsStore {
     if (isColor(color)) this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('icon_color', ?)").run(color.toLowerCase());
     else this.db.prepare("DELETE FROM app_settings WHERE name = 'icon_color'").run();
     return this.iconColor();
+  }
+
+  /** What the main window had open when the app last ran. */
+  workspace(): Workspace {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'workspace'").get() as { value: string } | undefined;
+    try {
+      return normalizeWorkspace(JSON.parse(row?.value ?? "{}"));
+    } catch {
+      return EMPTY_WORKSPACE;
+    }
+  }
+
+  /** Applies the fields in `patch` and returns the result. */
+  setWorkspace(patch: Partial<Workspace>): Workspace {
+    const next = normalizeWorkspace(patch, this.workspace());
+    this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('workspace', ?)").run(JSON.stringify(next));
+    return next;
   }
 }

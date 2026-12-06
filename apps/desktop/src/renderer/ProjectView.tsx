@@ -3,7 +3,8 @@ import { Bot, ExternalLink, KeyRound, SquareKanban, SquareTerminal, WifiOff } fr
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { loadPanes, savePanes, setPane, type Pane, type Panes } from "./panes";
+import { loadPanes, setPane, type Pane, type Panes } from "./panes";
+import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneSplit, type SplitPane } from "./PaneSplit";
 import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
@@ -63,11 +64,12 @@ export function ProjectView({
   const { doc, status, peers, pendingCount, keyProblem, readOnly, dispatch, subscribeActivity, setKey } = useBoard(project.id);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
-  const [panes, setPanes] = useState<Panes>(() => loadPanes(localStorage));
+  // The app's workspace has loaded by now; panes saved only in localStorage are from before it kept them.
+  const [panes, setPanes] = useState<Panes>(() => savedWorkspace().panes ?? loadPanes(localStorage));
   const showPane = useCallback((pane: Pane, open: boolean) => {
     setPanes((current) => {
       const next = setPane(current, pane, open);
-      savePanes(localStorage, next);
+      saveWorkspace({ panes: next });
       return next;
     });
   }, []);

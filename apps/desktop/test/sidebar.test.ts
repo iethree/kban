@@ -8,6 +8,7 @@ import {
   loadSort,
   monogram,
   moveProject,
+  pickProject,
   projectActivity,
   saveOrder,
   saveSort,
@@ -145,4 +146,16 @@ test("sidebar preferences round-trip through storage and ignore junk", () => {
   expect(loadSort(storage)).toBe("manual");
   expect(loadOrder(storage)).toEqual([]);
   expect(loadSeen(storage)).toEqual({});
+});
+
+test("the project shown stays; at startup the remembered one opens; otherwise the first", () => {
+  const list = [project("a", "A"), project("b", "B")];
+  expect(pickProject(list, "b", "a")).toBe("b");
+  expect(pickProject(list, null, "b")).toBe("b");
+  // The remembered project was removed since.
+  expect(pickProject(list, null, "gone")).toBe("a");
+  expect(pickProject(list, null, null)).toBe("a");
+  // The project shown was removed: the first, not the one remembered from the last launch.
+  expect(pickProject(list, "gone", "b")).toBe("a");
+  expect(pickProject([], null, "b")).toBeNull();
 });
