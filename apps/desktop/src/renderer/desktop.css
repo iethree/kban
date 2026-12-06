@@ -32,7 +32,10 @@ textarea,
 .desk {
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  /* One row as tall as the window, never taller: panes scroll inside themselves, never the window. */
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
+  overflow: hidden;
 }
 
 .desk.is-sidebar-hidden {
@@ -77,6 +80,8 @@ textarea,
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   background: var(--bg);
 }
 
@@ -290,6 +295,21 @@ textarea,
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
+}
+
+/* Below the title and tabs: the board's columns scroll on their own; the other views scroll here. */
+.desk-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.desk-view > .board {
+  flex: 1;
+  min-height: 0;
 }
 
 .desk-project-bar {
@@ -498,6 +518,7 @@ textarea,
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -517,6 +538,7 @@ textarea,
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
   border-left: 1px solid var(--border);
   background: var(--bg);
   font-size: 13px;
@@ -595,6 +617,7 @@ textarea,
   display: flex;
   flex: 1;
   flex-direction: column;
+  min-height: 0;
   gap: 8px;
   padding: 12px 14px;
   overflow-y: auto;
@@ -903,6 +926,7 @@ textarea,
   display: grid;
   flex: 1;
   grid-template-columns: repeat(4, minmax(150px, 1fr));
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   min-height: 0;
   padding: 20px;
@@ -913,7 +937,9 @@ textarea,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
   padding: 10px;
+  overflow-y: auto;
   border-radius: 10px;
   background: var(--surface-2, rgba(127, 127, 127, 0.08));
 }

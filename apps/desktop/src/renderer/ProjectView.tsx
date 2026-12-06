@@ -172,6 +172,7 @@ export function ProjectView({
               </nav>
             </div>
 
+            <div className="desk-view">
             {view.kind === "board" ? (
               <BoardView doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "list" ? (
@@ -183,6 +184,7 @@ export function ProjectView({
             ) : (
               <DocumentsView basePath={`${base}/docs`} doc={doc} documentId={view.documentId} dispatch={dispatch} />
             )}
+            </div>
           </>
         )}
 
