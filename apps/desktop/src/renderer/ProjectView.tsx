@@ -13,6 +13,7 @@ import { projectPath, type ProjectRoute } from "@kban/shared/urls";
 import { ActivityView } from "@kban/board-ui/ActivityView";
 import { BoardSkeleton, BoardView } from "@kban/board-ui/BoardView";
 import { CardModal } from "@kban/board-ui/CardModal";
+import { CardSearch } from "@kban/board-ui/CardSearch";
 import { DocumentsView } from "@kban/board-ui/Documents";
 import { EnterKeyDialog, KeyPrompt } from "@kban/board-ui/KeyForms";
 import { ListView } from "@kban/board-ui/ListView";
@@ -229,6 +230,8 @@ export function ProjectView({
                   onCommit={(description) => dispatch({ type: "updateProject", description })}
                 />
               </div>
+              <div className="project-tools">
+              {view.kind !== "docs" && <CardSearch contained doc={doc} onOpenCard={openCard} />}
               <nav className="tabs" aria-label="Project sections">
                 {TABS.map((tab) => (
                   <button
@@ -243,6 +246,7 @@ export function ProjectView({
                   </button>
                 ))}
               </nav>
+              </div>
             </div>
 
             <div className="desk-view">

@@ -3067,6 +3067,178 @@ div.md-source.is-static:hover {
   font-variant-numeric: tabular-nums;
 }
 
+/* ------------------------------------------------------------- card search */
+
+/* The search button and the tabs, together on the right of the project header. */
+.project-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.project-tools .tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.card-search-trigger {
+  flex: none;
+  color: var(--text-3);
+}
+
+.card-search-trigger kbd {
+  color: var(--text-3);
+}
+
+@media (max-width: 640px) {
+  .card-search-label,
+  .card-search-trigger kbd {
+    display: none;
+  }
+}
+
+/* Sits near the top like a command palette, rather than centred. */
+.search-modal {
+  width: min(600px, calc(100vw - 32px));
+  margin-top: min(12vh, 96px);
+  overflow: hidden;
+}
+
+.modal-host > .search-modal {
+  margin-top: min(10%, 80px);
+}
+
+.search-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(520px, calc(100dvh - 140px));
+}
+
+.modal-host .search-panel {
+  max-height: min(520px, calc(100cqh - 80px));
+}
+
+.search-field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+}
+
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+}
+
+.search-field input::placeholder {
+  color: var(--text-3);
+}
+
+.search-results {
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.search-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.search-result.is-active {
+  background: var(--hover);
+}
+
+.search-result-status {
+  display: inline-flex;
+  flex: none;
+}
+
+.search-result-number {
+  flex: none;
+  min-width: 34px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.search-result-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.search-result-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.search-result-title {
+  overflow: hidden;
+  font-size: 13.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result-title.is-empty {
+  color: var(--text-3);
+}
+
+.search-result-labels {
+  flex-wrap: nowrap;
+  flex-shrink: 1;
+  margin-top: 0;
+  overflow: hidden;
+}
+
+.search-result-snippet {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result-assignee {
+  flex: none;
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-empty {
+  margin: 0;
+  padding: 28px 16px;
+  color: var(--text-3);
+  font-size: 13.5px;
+  text-align: center;
+}
+
 /* --------------------------------------------------------------- list view */
 
 .list-view {

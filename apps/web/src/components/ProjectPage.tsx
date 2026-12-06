@@ -14,6 +14,7 @@ import { SyncStatus } from "@kban/board-ui/SyncStatus";
 import { BoardSkeleton, BoardView } from "@kban/board-ui/BoardView";
 import { ActivityView } from "@kban/board-ui/ActivityView";
 import { CardModal } from "@kban/board-ui/CardModal";
+import { CardSearch } from "@kban/board-ui/CardSearch";
 import { KeysDialog } from "./Keys";
 import { EnterKeyDialog, KeyPrompt } from "@kban/board-ui/KeyForms";
 import { setKey } from "../lib/keys";
@@ -231,6 +232,8 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
                 />
               </div>
 
+              <div className="project-tools">
+              {view.kind !== "docs" && <CardSearch doc={doc} onOpenCard={openCard} />}
               <nav className="tabs" aria-label="Project sections">
                 <TabLink href={base} active={view.kind === "board"}>
                   Board
@@ -249,6 +252,7 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
                   Stats
                 </TabLink>
               </nav>
+              </div>
             </div>
 
             {view.kind === "board" ? (
