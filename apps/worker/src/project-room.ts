@@ -12,6 +12,7 @@ import { dayOf, type DayCounts, type ProjectReport } from "@kban/shared/site-sta
 import { guessColumnIcons } from "./icon-guess";
 import { storeMedia } from "./media";
 import { documentMarkdown, projectLlmsTxt } from "./llms";
+import { OpIds } from "./op-ids";
 import { statsRoom } from "./stats-room";
 
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -39,6 +40,8 @@ export class ProjectRoom extends DurableObject<Env> {
   private guessing = new Set<string>();
   /** Usage counts not yet sent to the stats registry, by day; mirrored in meta so eviction doesn't lose them. */
   private pendingStats: Record<number, DayCounts> | null = null;
+  /** Op ids already taken from sockets, so an op resent after a reconnect isn't applied twice. */
+  private opIds: OpIds;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -52,6 +55,7 @@ export class ProjectRoom extends DurableObject<Env> {
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL, created_at INTEGER NOT NULL)`,
     );
+    this.opIds = new OpIds(this.sql);
     // Keepalive pings from clients are answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -587,9 +591,10 @@ export class ProjectRoom extends DurableObject<Env> {
     // Viewers without a key can't edit; the ack makes their app drop the edit.
     if (state.readOnly) return ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
     const op = sanitizeOp(msg.op);
-    // Invalid or no-op ops are acked back so the sender drops them from its pending queue.
+    // Invalid, no-op and already-seen ops are acked back so the sender drops them from its pending queue.
+    // A repeat is a resend after a reconnect lost the echo; applying it again could duplicate a note.
     // Edits over the socket come from the browser app, so they're the user's.
-    if (!op || !this.commit(op, opId, "user")) ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
+    if (!op || !this.opIds.claim(opId) || !this.commit(op, opId, "user")) ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string) {

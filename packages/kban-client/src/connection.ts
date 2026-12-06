@@ -169,7 +169,8 @@ export class ProjectConnection {
           peers: msg.peers,
           ...(msg.readOnly ? {} : { keyProblem: null }),
         });
-        // Ops are idempotent, so resending anything unacknowledged is safe.
+        // The server ignores op ids it has already applied (some ops, like appending a note, aren't
+        // idempotent), so resending anything unacknowledged is safe. Keep each op's id stable for that.
         for (const p of this.pending) this.send(p);
         break;
       case "reset":
