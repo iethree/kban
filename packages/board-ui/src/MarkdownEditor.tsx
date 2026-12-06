@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
-import { editorMarkdown, editsSafely, markdownExtensions, resetHistory, sameContent } from "../lib/markdown-editor";
-import { useReadOnly } from "../lib/readonly";
+import { editorMarkdown, editsSafely, markdownExtensions, resetHistory, sameContent } from "./lib/markdown-editor";
+import { useReadOnly } from "./lib/readonly";
 import { MarkdownSourceField, type MarkdownFieldProps } from "./Markdown";
 
 const SOURCE_NOTE = "Shown as Markdown: this text has formatting the editor can't keep.";

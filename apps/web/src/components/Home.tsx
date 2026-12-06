@@ -6,7 +6,7 @@ import { projectPath } from "@kban/shared/urls";
 import { navigate } from "../lib/router";
 import { SHOWN, forgetProject, rememberProject, useRecentProjects, visibleRecent } from "../lib/recent";
 import { pickJsonFile, uploadProject } from "../lib/files";
-import { Logo, ThemeToggle, timeAgo } from "./ui";
+import { Logo, ThemeToggle, timeAgo } from "@kban/board-ui/ui";
 
 export function Home() {
   const recent = useRecentProjects();

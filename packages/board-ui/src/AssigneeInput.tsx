@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { LIMITS, type Card } from "@kban/shared/types";
-import { assigneeSuggestions } from "../lib/assignees";
+import { assigneeSuggestions } from "./lib/assignees";
 
 /**
  * The assignee field: free text with a dropdown of everyone already assigned

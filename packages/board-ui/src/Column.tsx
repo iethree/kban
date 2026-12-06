@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, Ellipsis, Plus, Trash2 } from "lucide-react";
 import { COLUMN_ICONS, COLUMN_ICON_LABEL, columnIcon } from "@kban/shared/column-icons";
 import { LIMITS, type Card, type Column, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
-import { useReadOnly } from "../lib/readonly";
+import { useReadOnly } from "./lib/readonly";
 import { SortableCard } from "./Card";
 import { EditableText, Menu, MenuItem, MenuSeparator, StatusIcon, useAutosize } from "./ui";
 

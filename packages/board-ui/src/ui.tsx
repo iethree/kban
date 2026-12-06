@@ -2,8 +2,8 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import type { ColumnIcon } from "@kban/shared/column-icons";
 import type { Priority } from "@kban/shared/types";
-import { useReadOnly } from "../lib/readonly";
-import { useTheme, type ThemePref } from "../lib/theme";
+import { useReadOnly } from "./lib/readonly";
+import { useTheme, type ThemePref } from "./lib/theme";
 
 // -- Menu -------------------------------------------------------------------
 

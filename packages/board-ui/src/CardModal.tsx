@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Trash2, X } from "lucide-react";
 import { LIMITS, PRIORITIES, SIZES, type Card, type CardFields, type Column, type Op } from "@kban/shared/types";
-import { useReadOnly } from "../lib/readonly";
-import { useRemoteDraft } from "../lib/useRemoteDraft";
+import { useReadOnly } from "./lib/readonly";
+import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { AssigneeInput } from "./AssigneeInput";
 import { MarkdownField } from "./Markdown";
 import { Modal, PRIORITY_LABEL, PriorityIcon, timeAgo, useAutosize } from "./ui";

@@ -6,8 +6,8 @@ import { AlignLeft, ChevronRight, Plus } from "lucide-react";
 import { columnIcon } from "@kban/shared/column-icons";
 import type { Card, Column, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
-import { useReadOnly } from "../lib/readonly";
-import { DROP_ANIMATION, useCardDnd } from "../lib/useCardDnd";
+import { useReadOnly } from "./lib/readonly";
+import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { Composer } from "./Column";
 import { PRIORITY_LABEL, PriorityIcon, StatusIcon, timeAgo } from "./ui";
 

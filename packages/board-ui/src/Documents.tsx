@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, FileText, Plus, Trash2 } from "lucide-react";
 import { LIMITS, type Doc, type Op, type ProjectDocument } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
-import { useReadOnly } from "../lib/readonly";
-import { navigate } from "../lib/router";
-import { useRemoteDraft } from "../lib/useRemoteDraft";
+import { useReadOnly } from "./lib/readonly";
+import { usePlatform } from "./platform";
+import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { MarkdownField } from "./Markdown";
 import { Menu, MenuItem, timeAgo, useAutosize } from "./ui";
 
@@ -20,6 +20,7 @@ export function DocumentsView({
   documentId?: string;
   dispatch: (op: Op) => void;
 }) {
+  const { navigate } = usePlatform();
   const documents = doc.documentIds.map((id) => doc.documents[id]).filter((d): d is ProjectDocument => !!d);
   const selected = documentId ? doc.documents[documentId] : undefined;
   const [createdId, setCreatedId] = useState<string | null>(null);
@@ -27,7 +28,7 @@ export function DocumentsView({
   // If the open document is deleted (possibly by someone else), fall back to the list.
   useEffect(() => {
     if (documentId && !doc.documents[documentId]) navigate(base, { replace: true });
-  }, [documentId, doc.documents, base]);
+  }, [documentId, doc.documents, base, navigate]);
 
   const create = () => {
     const id = newId();
@@ -122,6 +123,7 @@ function DocumentEditor({
   const titleRef = useRef<HTMLTextAreaElement>(null);
   useAutosize(titleRef, title.value);
   const readOnly = useReadOnly();
+  const { navigate } = usePlatform();
 
   return (
     <article className="doc-editor">

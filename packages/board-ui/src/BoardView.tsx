@@ -3,8 +3,8 @@ import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { Plus } from "lucide-react";
 import { LIMITS, type Doc, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
-import { useReadOnly } from "../lib/readonly";
-import { DROP_ANIMATION, useCardDnd } from "../lib/useCardDnd";
+import { useReadOnly } from "./lib/readonly";
+import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { CardOverlay } from "./Card";
 import { BoardColumn } from "./Column";
 

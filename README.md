@@ -259,8 +259,12 @@ folder, and `bun test` at the root runs them all.
   browser share. Clients apply their edits optimistically, the server orders them, and clients
   rebase any still-pending edits on top of what the server confirms. Ops are idempotent, so
   unacknowledged edits are simply resent after a reconnect.
-- **`apps/web`**: React + dnd-kit, bundled by Bun into `dist/`. Recently visited projects are kept
-  in `localStorage`.
+- **`packages/kban-client`**: the live-sync connection and the HTTP API client, shared by the web
+  app, the CLI and the desktop app.
+- **`packages/board-ui`**: the board, list, card dialog, documents, activity and stats views. The app
+  hosting them supplies navigation and authenticated `fetch` through `PlatformProvider`.
+- **`apps/web`**: the home page and project page around `board-ui`, bundled by Bun into `dist/`.
+  Recently visited projects and keys are kept in `localStorage`.
 - **`apps/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
   `dist/kban.js`; the Worker fills in its own origin as the default server when serving it.
 

@@ -6,19 +6,19 @@ import { toShortId } from "@kban/shared/ids";
 import { projectPath, type ProjectRoute } from "@kban/shared/urls";
 import { downloadProject, pickJsonFile, uploadProject } from "../lib/files";
 import { getKey } from "../lib/keys";
-import { ReadOnlyContext } from "../lib/readonly";
+import { ReadOnlyContext } from "@kban/board-ui/lib/readonly";
 import { rememberProject } from "../lib/recent";
 import { navigate, useSearchParam } from "../lib/router";
 import { useProject, type ConnectionStatus } from "../lib/sync";
-import { BoardSkeleton, BoardView } from "./BoardView";
-import { ActivityView } from "./ActivityView";
-import { CardModal } from "./CardModal";
+import { BoardSkeleton, BoardView } from "@kban/board-ui/BoardView";
+import { ActivityView } from "@kban/board-ui/ActivityView";
+import { CardModal } from "@kban/board-ui/CardModal";
 import { EnterKeyDialog, KeyPrompt, KeysDialog } from "./Keys";
-import { DocumentsView } from "./Documents";
-import { ListView } from "./ListView";
-import { SetupDialog } from "./SetupDialog";
-import { StatsView } from "./StatsView";
-import { EditableText, Logo, Menu, MenuItem, MenuSeparator, MenuSwatches, ThemeToggle } from "./ui";
+import { DocumentsView } from "@kban/board-ui/Documents";
+import { ListView } from "@kban/board-ui/ListView";
+import { SetupDialog } from "@kban/board-ui/SetupDialog";
+import { StatsView } from "@kban/board-ui/StatsView";
+import { EditableText, Logo, Menu, MenuItem, MenuSeparator, MenuSwatches, ThemeToggle } from "@kban/board-ui/ui";
 
 export type ProjectView = ProjectRoute["view"];
 

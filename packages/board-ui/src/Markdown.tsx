@@ -1,7 +1,7 @@
 import { Component, lazy, Suspense, useMemo, useRef, useState, type ReactNode } from "react";
-import { useReadOnly } from "../lib/readonly";
-import { renderMarkdown } from "../lib/render-markdown";
-import { useRemoteDraft } from "../lib/useRemoteDraft";
+import { useReadOnly } from "./lib/readonly";
+import { renderMarkdown } from "./lib/render-markdown";
+import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { useAutosize } from "./ui";
 
 export { renderMarkdown };

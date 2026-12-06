@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Copy, KeyRound, Plus } from "lucide-react";
 import { KEY_RE, type KeyInfo, type PublicAccess } from "@kban/shared/keys";
 import { createKey, getAccess, getKey, listKeys, revokeKey, setAccess, setKey } from "../lib/keys";
-import { Modal, timeAgo } from "./ui";
+import { Modal, timeAgo } from "@kban/board-ui/ui";
 
 type KeyProblem = "required" | "invalid" | null;
 

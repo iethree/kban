@@ -3,8 +3,7 @@ import { Bot, Columns3, FileText, FolderPlus, MessageSquareText, Pencil, Trash2,
 import type { ActivityEntry, Actor, CardRef, ColumnRef } from "@kban/shared/activity";
 import { FALLBACK_ICON, columnIcon, matchColumnIcon } from "@kban/shared/column-icons";
 import type { Doc } from "@kban/shared/types";
-import { apiFetch } from "../lib/keys";
-import { navigate } from "../lib/router";
+import { usePlatform } from "./platform";
 import { Markdown } from "./Markdown";
 import { PRIORITY_LABEL, StatusIcon, timeAgo } from "./ui";
 
@@ -25,6 +24,7 @@ export function useActivity(projectId: string, subscribe: SubscribeActivity, pag
   const [more, setMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const { apiFetch } = usePlatform();
 
   const load = async (before?: number) => {
     setLoading(true);
@@ -210,6 +210,7 @@ function CardLink({ card, ctx }: { card: CardRef; ctx: Ctx }) {
 function DocLink({ document, ctx }: { document: { id: string; title: string }; ctx: Ctx }) {
   const current = ctx.doc.documents[document.id];
   const title = current?.title || document.title || "Untitled";
+  const { navigate } = usePlatform();
   if (!current) return <span className="activity-card is-gone">{title}</span>;
   const href = `${ctx.basePath}/docs/${document.id}`;
   return (

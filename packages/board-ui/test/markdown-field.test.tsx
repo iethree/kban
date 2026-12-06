@@ -6,7 +6,7 @@ import type { Editor } from "@tiptap/core";
 let React: typeof import("react");
 let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
-let MarkdownEditor: typeof import("../src/components/MarkdownEditor").MarkdownEditor;
+let MarkdownEditor: typeof import("../src/MarkdownEditor").MarkdownEditor;
 
 beforeAll(async () => {
   GlobalRegistrator.register();
@@ -14,7 +14,7 @@ beforeAll(async () => {
   React = await import("react");
   act = React.act;
   ({ createRoot } = await import("react-dom/client"));
-  ({ MarkdownEditor } = await import("../src/components/MarkdownEditor"));
+  ({ MarkdownEditor } = await import("../src/MarkdownEditor"));
 });
 afterAll(() => GlobalRegistrator.unregister());
 

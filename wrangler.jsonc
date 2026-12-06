@@ -14,7 +14,7 @@
   // The frontend is bundled by Bun into ./dist before every dev/deploy.
   "build": {
     "command": "bun run build:client",
-    "watch_dir": ["apps/web/src", "apps/cli/src", "packages/shared/src"]
+    "watch_dir": ["apps/web/src", "apps/cli/src", "packages"]
   },
   "assets": {
     "directory": "./dist",
