@@ -1,0 +1,496 @@
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
+import { writeFile } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { ORIGIN } from "@kban/shared/domains";
+import { pathToFileURL } from "node:url";
+import type { DesktopProject, EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
+import type { Op } from "@kban/shared/types";
+import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
+import { BoardSync, projectGet } from "./board-sync";
+import { migrate } from "./db";
+import { buildMenu } from "./menu";
+import { addProject, ProjectRegistry, type Sealer } from "./registry";
+import { SettingsStore } from "./settings";
+import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
+import { AgentRuntime, RuntimeError } from "./agents/runtime";
+import { SessionStore, startOfDay } from "./agents/store";
+import { CardWorkers } from "./agents/workers";
+import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents/mcp";
+import { Supervisor } from "./agents/supervisor";
+import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
+import { projectOverview } from "./overview";
+import { spendLabel, staleRunOps } from "./attention";
+import { appIconPng } from "./icon";
+import { Presence } from "./presence";
+import { startUpdateChecks } from "./updates";
+import { registerTerminals } from "./terminal-ipc";
+import { homedir, hostname, userInfo } from "node:os";
+
+app.setName("kban");
+// A separate profile for development and checks, so they don't touch the real one.
+if (process.env.KBAN_USER_DATA) app.setPath("userData", process.env.KBAN_USER_DATA);
+
+// The build writes dist/main.cjs, dist/preload.cjs and dist/renderer/ inside the app. (Not __dirname:
+// the bundler fixes that to the source folder.)
+const DIST = join(app.getAppPath(), "dist");
+const RENDERER = join(DIST, "renderer");
+
+/** `--smoke=<file.png>`: load the window, save a screenshot and quit. Used to check a build. */
+const smokeShot = process.argv.find((a) => a.startsWith("--smoke="))?.slice("--smoke=".length);
+/** `--route=/settings`: open the main window on another page, e.g. to check it with --smoke. */
+const startRoute = process.argv.find((a) => a.startsWith("--route=/"))?.slice("--route=".length) ?? "/";
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
+]);
+
+/** Registers the handler for one renderer call. */
+function handle<C extends InvokeChannel>(channel: C, fn: (...args: Parameters<MainApi[C]>) => ReturnType<MainApi[C]> | Promise<ReturnType<MainApi[C]>>) {
+  ipcMain.handle(channel, (event, ...args) => {
+    // Only our own pages may call in.
+    if (!event.senderFrame?.url.startsWith(APP_ORIGIN)) throw new Error("Not allowed");
+    return fn(...(args as Parameters<MainApi[C]>));
+  });
+}
+
+/** Sends an event to every window. */
+function broadcast<E extends EventName>(event: E, payload: MainEvents[E]) {
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(event, payload);
+}
+
+let mainWindow: BrowserWindow | null = null;
+let settingsWindow: BrowserWindow | null = null;
+
+/** Links to the web open in the browser; the app never opens other windows or leaves its origin. */
+function keepInApp(win: BrowserWindow) {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    if (url.startsWith(APP_ORIGIN)) return;
+    event.preventDefault();
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+  });
+}
+
+const SECURE_PREFERENCES = {
+  preload: join(DIST, "preload.cjs"),
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+  spellcheck: true,
+} as const;
+
+/** The settings window: one at a time, brought forward if it's already open. */
+function openSettings() {
+  if (settingsWindow) return settingsWindow.focus();
+  const win = new BrowserWindow({
+    width: 760,
+    height: 560,
+    minWidth: 620,
+    minHeight: 420,
+    title: "Settings",
+    show: false,
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 16, y: 17 },
+    vibrancy: "sidebar",
+    visualEffectState: "followWindow",
+    backgroundColor: "#00000000",
+    fullscreenable: false,
+    webPreferences: SECURE_PREFERENCES,
+  });
+  settingsWindow = win;
+  win.on("closed", () => {
+    if (settingsWindow === win) settingsWindow = null;
+  });
+  keepInApp(win);
+  win.once("ready-to-show", () => win.show());
+  void win.loadURL(`${APP_ORIGIN}/settings`);
+}
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 900,
+    minHeight: 560,
+    show: false,
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 16, y: 17 },
+    vibrancy: "sidebar",
+    visualEffectState: "followWindow",
+    backgroundColor: "#00000000",
+    webPreferences: SECURE_PREFERENCES,
+  });
+  mainWindow = win;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
+  keepInApp(win);
+
+  win.once("ready-to-show", () => {
+    if (!smokeShot) win.show();
+  });
+  if (smokeShot) {
+    win.webContents.once("did-finish-load", () => {
+      setTimeout(async () => {
+        const image = await win.webContents.capturePage();
+        await writeFile(smokeShot, image.toPNG());
+        app.quit();
+      }, 1500);
+    });
+  }
+  void win.loadURL(`${APP_ORIGIN}${startRoute}`);
+}
+
+app.whenReady().then(async () => {
+  protocol.handle(APP_SCHEME, (request) => {
+    const asset = resolveAsset(RENDERER, request.url);
+    if (!asset) return new Response("Not found", { status: 404 });
+    return net.fetch(pathToFileURL(asset.path).toString()).then(
+      (res) => new Response(res.body, { status: res.status, headers: { "Content-Type": asset.type } }),
+    );
+  });
+
+  handle("app:info", () => ({ version: app.getVersion(), platform: process.platform }));
+
+  const db = new DatabaseSync(join(app.getPath("userData"), "kban.db"));
+  migrate(db);
+  // safeStorage encrypts with a secret it keeps in the macOS Keychain, so the database alone can't open a key.
+  const sealer: Sealer = {
+    seal: (plain) => safeStorage.encryptStringAsync(plain),
+    open: async (sealed) => (await safeStorage.decryptStringAsync(Buffer.from(sealed))).result,
+  };
+  const registry = new ProjectRegistry(db, sealer, process.env.KBAN_ORIGIN || ORIGIN);
+  await registry.unsealKeys();
+  handle("projects:list", () => registry.list());
+  handle("projects:chooseFolder", async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+    const options: Electron.OpenDialogOptions = { title: "Add Project", buttonLabel: "Add", properties: ["openDirectory", "createDirectory", "multiSelections"] };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? [] : result.filePaths.map((path) => registry.inspect(path));
+  });
+  handle("projects:add", (request) => addProject(registry, request));
+  const terminals = registerTerminals({
+    handle,
+    emit: broadcast,
+    repoPath: (id) => registry.get(id)?.repoPath ?? null,
+    initDir: join(app.getPath("userData"), "shell-init"),
+  });
+
+  // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
+  let boardConnected: (projectId: string) => void = () => {};
+  const cleaned = new Set<string>();
+  const boards = new BoardSync(registry, {
+    state: (projectId, state) => {
+      broadcast("board:state", { projectId, state });
+      if (state.status !== "open") cleaned.delete(projectId);
+      else if (state.doc && !cleaned.has(projectId)) {
+        cleaned.add(projectId);
+        boardConnected(projectId);
+      }
+    },
+    activity: (projectId, entries) => broadcast("board:activity", { projectId, entries }),
+    projectsChanged: () => broadcast("projects:changed", null),
+  });
+  handle("projects:remove", (id) => {
+    boards.close(id);
+    terminals.close(id);
+    registry.remove(id);
+  });
+  handle("board:open", (id) => boards.open(id));
+  handle("board:close", (id) => boards.close(id));
+  handle("board:dispatch", (id, op) => boards.dispatch(id, op));
+  handle("board:retry", (id) => boards.retry(id));
+  handle("board:setKey", (id, key) => boards.setKey(id, key));
+  handle("board:get", (id, path) => projectGet(registry, id, path));
+  handle("board:wake", () => boards.wakeAll());
+
+  const settings = new SettingsStore(db);
+  // A packaged app has its icon in the bundle; running from source shows Electron's unless it's set here.
+  // A colour picked in Settings is drawn here too, since the bundle's icon is the default ink. macOS shows
+  // the bundle's icon again while the app isn't running.
+  const showDockIcon = (color: string | null) => app.dock?.setIcon(nativeImage.createFromBuffer(appIconPng(512, color ?? undefined)));
+  if (!app.isPackaged || settings.iconColor()) showDockIcon(settings.iconColor());
+  // An app opened from the Finder gets a short PATH: take a login shell's, so claude and the tools
+  // agents run (git, bun, …) are found as in a terminal.
+  const shellPath = await loginShellPath();
+  if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
+  let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
+  const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor() });
+  handle("settings:open", () => openSettings());
+  handle("settings:checkClaude", async () => {
+    claude = await locateClaude(process.env.PATH ?? "", homedir());
+    broadcast("settings:changed", null);
+    return appView();
+  });
+  handle("settings:get", () => ({
+    app: appView(),
+    projects: registry.list().map((project) => ({ project, settings: settings.project(project.id) })),
+  }));
+  handle("settings:setDefaults", (patch) => {
+    const next = settings.setDefaults(patch);
+    broadcast("settings:changed", null);
+    return next;
+  });
+  handle("settings:setIconColor", (color) => {
+    const next = settings.setIconColor(color);
+    showDockIcon(next);
+    broadcast("settings:changed", null);
+    return next;
+  });
+  handle("settings:setProject", (id, patch) => {
+    const next = settings.setProject(id, patch);
+    broadcast("settings:changed", null);
+    return next;
+  });
+
+  powerMonitor.on("resume", () => boards.wakeAll());
+
+  // ESM-only, and kept out of the bundle (see scripts/build.ts), so it's imported at runtime.
+  const sdk = await import("@anthropic-ai/claude-agent-sdk");
+  const sessions = new SessionStore(db);
+  const runtime = new AgentRuntime({
+    query: (params) => sdk.query(params),
+    store: sessions,
+    claudeExecutable: () => claude?.path ?? null,
+    clientApp: `kban-desktop/${app.getVersion()}`,
+    defaults: () => settings.defaults(),
+  });
+  runtime.on((event) => broadcast("agent:event", event));
+  const failure = (err: unknown) => {
+    if (err instanceof RuntimeError) return { ok: false as const, error: err.message };
+    console.error(err);
+    return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
+  };
+  handle("agents:list", (filter) => sessions.list(filter));
+  handle("agents:start", (request) => {
+    const choice = {
+      ...(request.model !== undefined ? { model: request.model } : {}),
+      ...(request.effort !== undefined ? { effort: request.effort } : {}),
+    };
+    if (request.projectId === DIRECTOR_PROJECT_ID) {
+      try {
+        return { ok: true, session: director.start({ prompt: request.prompt ?? "", title: request.title, resume: request.resume, fork: request.fork, resumeAt: request.resumeAt, ...choice }) };
+      } catch (err) {
+        return failure(err);
+      }
+    }
+    const project = registry.get(request.projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    try {
+      const session = runtime.start({
+        projectId: project.id,
+        cardId: request.cardId ?? null,
+        cwd: project.repoPath,
+        settings: settings.project(project.id),
+        ...(request.prompt ? { prompt: request.prompt } : {}),
+        ...(request.title ? { title: request.title } : {}),
+        ...(request.resume ? { resume: request.resume, fork: !!request.fork } : {}),
+        ...(request.resume && request.fork && request.resumeAt ? { resumeAt: request.resumeAt } : {}),
+        ...choice,
+      });
+      return { ok: true, session };
+    } catch (err) {
+      return failure(err);
+    }
+  });
+  handle("agents:send", (id, text) => {
+    try {
+      if (runtime.isLive(id)) runtime.send(id, text);
+      else {
+        // A finished or stopped session: pick it up again with this message.
+        const session = sessions.get(id);
+        if (session?.role === "director") {
+          director.start({ prompt: text, resume: id });
+          return { ok: true };
+        }
+        if (!session || !registry.get(session.projectId)) return { ok: false, error: "That session's project isn't in the app." };
+        if (session.role === "supervisor") {
+          // The supervisor only runs with its tools: start it again, then pass the message on.
+          const state = supervisor.play(session.projectId);
+          if (state.sessionId) runtime.send(state.sessionId, text);
+        } else if (session.cardId && session.role === "worker") workers.resume(session, text);
+        else runtime.start({ projectId: session.projectId, cwd: session.cwd, settings: settings.project(session.projectId), resume: id, prompt: text });
+      }
+      return { ok: true };
+    } catch (err) {
+      return failure(err);
+    }
+  });
+  handle("agents:interrupt", (id) => runtime.interrupt(id));
+  handle("agents:stop", (id) => runtime.stop(id));
+  handle("agents:approvals", () => runtime.pendingApprovals());
+  handle("agents:respond", (approvalId, allow, message) => runtime.respond(approvalId, allow, message));
+  handle("agents:toolCalls", (id) => sessions.toolCalls(id));
+  const workers = new CardWorkers({
+    runtime,
+    sessions,
+    board: {
+      doc: (id) => boards.open(id).doc,
+      online: (id) => boards.status(id) === "open",
+      dispatch: (id, op) => boards.dispatch(id, op),
+    },
+    project: (id) => registry.get(id),
+    settings: (id) => settings.project(id),
+    agentName: "claude",
+    person: userInfo().username,
+    machine: hostname().replace(/\.local$/, ""),
+    mcpServer: (handlers) => boardMcpServer(sdk, handlers),
+  });
+  const supervisor = new Supervisor({
+    runtime,
+    sessions,
+    workers,
+    board: {
+      doc: (id) => boards.open(id).doc,
+      online: (id) => boards.status(id) === "open",
+      dispatch: (id, op) => boards.dispatch(id, op),
+    },
+    project: (id) => registry.get(id),
+    settings: (id) => settings.project(id),
+    agentName: "claude",
+    mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
+  });
+  supervisor.onChange((state) => broadcast("supervisor:state", state));
+  // Offline boards pause their supervisor; it plays again when the board is back.
+  boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
+  // Cards added to the to-do column go to a running supervisor, which decides what to start.
+  boards.onDoc((projectId, doc) => supervisor.boardChanged(projectId, doc));
+  const overviewOf = (project: DesktopProject) => {
+    const since = startOfDay(Date.now());
+    return projectOverview({
+      project,
+      doc: boards.open(project.id).doc,
+      boardStatus: boards.status(project.id),
+      supervisor: supervisor.state(project.id).status,
+      sessions: sessions.list({ projectId: project.id }).slice(0, 200),
+      live: new Set(runtime.liveSessions().map((s) => s.id)),
+      approvals: new Set(runtime.pendingApprovals().map((a) => a.sessionId)),
+      spentToday: sessions.spentSince(project.id, since),
+      startOfDay: since,
+    });
+  };
+  handle("overview:get", () => registry.list().map(overviewOf));
+  const boardAccess = {
+    doc: (id: string) => boards.open(id).doc,
+    online: (id: string) => boards.status(id) === "open",
+    dispatch: (id: string, op: Op) => boards.dispatch(id, op),
+  };
+  const director = new Director({
+    runtime,
+    supervisor,
+    board: boardAccess,
+    projects: () => registry.list(),
+    overview: (id) => {
+      const project = registry.get(id);
+      return project ? overviewOf(project) : null;
+    },
+    settings: () => settings.project(DIRECTOR_PROJECT_ID),
+    cwd: app.getPath("userData"),
+    mcpServer: (handlers) => directorMcpServer(sdk, handlers),
+  });
+  handle("supervisor:state", (projectId) => supervisor.state(projectId));
+  handle("supervisor:play", (projectId) => {
+    try {
+      return { ok: true, state: supervisor.play(projectId) };
+    } catch (err) {
+      return failure(err);
+    }
+  });
+  handle("supervisor:pause", (projectId) => supervisor.pause(projectId));
+  handle("supervisor:stop", (projectId) => supervisor.stop(projectId));
+  handle("agents:startCard", async (projectId, cardId, force) => {
+    try {
+      return { ok: true, session: await workers.start(projectId, cardId, { force: !!force }) };
+    } catch (err) {
+      return failure(err);
+    }
+  });
+  handle("agents:history", async (id) => {
+    const session = sessions.get(id);
+    if (!session) return [];
+    return sdk.getSessionMessages(id, { dir: session.cwd });
+  });
+  handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
+  handle("agents:planUsage", () => runtime.planUsage());
+  handle("app:openPath", async (projectId, path) => {
+    const project = registry.get(projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    const full = resolve(project.repoPath, path);
+    if (full !== project.repoPath && !full.startsWith(project.repoPath + sep)) {
+      return { ok: false, error: "Only files in the project's repository can be opened." };
+    }
+    const error = await shell.openPath(full);
+    return error ? { ok: false, error } : { ok: true };
+  });
+  // Sessions that were working when the app quit carry on; supervisors wait for play.
+  supervisor.settleAfterRestart();
+  runtime.resumeInterrupted(
+    (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
+    (session, prompt) =>
+      session.role === "director"
+        ? director.start({ prompt, resume: session.id })
+        : session.cardId && session.role === "worker"
+          ? workers.resume(session, prompt)
+          : null,
+  );
+
+  const machine = hostname().replace(/\.local$/, "");
+  boardConnected = (projectId) => {
+    const doc = boards.open(projectId).doc;
+    if (!doc) return;
+    for (const op of staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id))) boards.dispatch(projectId, op);
+  };
+  for (const project of registry.list()) if (boards.status(project.id) === "open") boardConnected(project.id);
+
+  handle("agents:spend", (projectId) => {
+    const today = sessions.spentSince(projectId, startOfDay(Date.now()));
+    const { dailyBudgetUsd } = settings.project(projectId);
+    return { today, dailyBudget: dailyBudgetUsd, label: spendLabel(today, dailyBudgetUsd) };
+  });
+
+  const presence = new Presence({
+    runtime,
+    sessions,
+    window: () => mainWindow,
+    showWindow: () => {
+      if (!mainWindow) createWindow();
+      mainWindow!.show();
+      mainWindow!.focus();
+      return mainWindow!;
+    },
+    focusSession: (item) => {
+      // A new window needs a moment to load before it can take the event.
+      const send = () => broadcast("app:focusSession", item);
+      if (mainWindow?.webContents.isLoading()) mainWindow.webContents.once("did-finish-load", send);
+      else send();
+    },
+    projectTitle: (id) => (id === DIRECTOR_PROJECT_ID ? "Director" : (registry.get(id)?.title ?? null)),
+  });
+  if (!smokeShot) {
+    presence.start();
+    void startUpdateChecks();
+  }
+
+  app.on("before-quit", (event) => {
+    if (!smokeShot && !presence.confirmQuit()) return event.preventDefault();
+    runtime.shutdown();
+    boards.closeAll();
+    terminals.closeAll();
+  });
+
+  buildMenu(() => mainWindow, openSettings);
+  createWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin" || smokeShot) app.quit();
+});

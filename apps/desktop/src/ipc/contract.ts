@@ -1,0 +1,235 @@
+import type { ConnectionState } from "@kban/client/connection";
+import type { ActivityEntry } from "@kban/shared/activity";
+import type { Op } from "@kban/shared/types";
+import type { Approval, RuntimeEvent } from "../main/agents/runtime";
+import type { SessionRecord } from "../main/agents/store";
+import type { SupervisorState } from "../main/agents/supervisor";
+import type { OverviewColumn, ProjectOverview } from "../main/overview";
+import type { EffortLevel, ModelChoice } from "./models";
+import type { PlanUsage } from "./usage";
+import { TERMINAL_CHANNELS, TERMINAL_EVENTS, type TerminalApi, type TerminalEvents } from "./terminal";
+
+export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
+
+/**
+ * The typed boundary between the renderer and the main process. The renderer can only call the
+ * channels listed here, through the preload bridge; it never gets Node or Electron APIs itself.
+ */
+
+/** Calls the renderer can make, as `channel: (args) => result`. Results arrive as promises. */
+export interface MainApi extends TerminalApi {
+  "app:info": () => { version: string; platform: string };
+  "projects:list": () => DesktopProject[];
+  /** Shows the folder picker; null if the user cancels. */
+  /** The folders the user picked (several at once is fine); empty when they cancel. */
+  "projects:chooseFolder": () => FolderInfo[];
+  "projects:add": (request: AddProjectRequest) => AddProjectResult;
+  "projects:remove": (id: string) => void;
+  /** Connects to the project's board, if it isn't connected, and returns its state. Updates follow as `board:state`. */
+  "board:open": (projectId: string) => ConnectionState;
+  "board:close": (projectId: string) => void;
+  "board:dispatch": (projectId: string, op: Op) => void;
+  "board:retry": (projectId: string) => void;
+  /** Saves a key for a protected board (in the Keychain) and reconnects with it. */
+  "board:setKey": (projectId: string, key: string) => void;
+  /** GETs `/api/p/<id><path>` with the project's key. */
+  "board:get": (projectId: string, path: string) => { status: number; body: string };
+  /** Reconnects closed boards now, e.g. when the window regains focus. */
+  "board:wake": () => void;
+  "settings:open": () => void;
+  "settings:get": () => { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[] };
+  "settings:setProject": (projectId: string, patch: Partial<ProjectSettings>) => ProjectSettings;
+  /** Checks and stores the key, or forgets it with null. */
+  /** Looks for the Claude Code CLI again, e.g. after the user installs it. */
+  "settings:checkClaude": () => AppSettingsView;
+  /** The model and effort agents use unless their project or session picks one. */
+  "settings:setDefaults": (patch: Partial<ModelChoice>) => ModelChoice;
+  /** Colours the dock icon (#rrggbb), or puts back the app's ink with null. Returns what's stored. */
+  "settings:setIconColor": (color: string | null) => string | null;
+  "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
+  /** Starts an agent in the project's repository, or resumes or forks one of its sessions. */
+  "agents:start": (request: StartAgentRequest) => { ok: true; session: SessionRecord } | { ok: false; error: string };
+  "agents:send": (sessionId: string, text: string) => { ok: true } | { ok: false; error: string };
+  "agents:interrupt": (sessionId: string) => void;
+  "agents:stop": (sessionId: string) => void;
+  "agents:approvals": () => Approval[];
+  /** Allows or denies a tool call an agent asked about. */
+  "agents:respond": (approvalId: string, allow: boolean, message?: string) => boolean;
+  "agents:toolCalls": (sessionId: string) => { tool: string; summary: string; ok: boolean; at: number }[];
+  /** The session's saved transcript, oldest first: SDK user and assistant messages. */
+  "agents:history": (sessionId: string) => unknown[];
+  /** Claims the card and starts a worker on it. `force` takes over a card someone else claimed. */
+  "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string };
+  /** Picks the session's own model or effort (null: the project's default) and applies it to a running session. */
+  "agents:setModel": (sessionId: string, patch: Partial<ModelChoice>) => SessionRecord | null;
+  /** Every project with what its agents are doing, for the all-projects board. Connects every board. */
+  "overview:get": () => ProjectOverview[];
+  /** The claude.ai plan's 5-hour and weekly limits, as last read (null: not yet). Fresh ones follow as a "plan" agent event. */
+  "agents:planUsage": () => PlanUsage | null;
+  /** What the project's agents spent today, and the daily limit, for the title bar. */
+  "agents:spend": (projectId: string) => { today: number; dailyBudget: number | null; label: string };
+  /** The project's supervisor: stopped, running or paused. Changes follow as `supervisor:state`. */
+  "supervisor:state": (projectId: string) => SupervisorState;
+  /** Starts the supervisor, or lets a paused one carry on. */
+  "supervisor:play": (projectId: string) => { ok: true; state: SupervisorState } | { ok: false; error: string };
+  /** Stops new work starting; running workers carry on. */
+  "supervisor:pause": (projectId: string) => SupervisorState;
+  /** Ends the supervisor and every worker on the project. */
+  "supervisor:stop": (projectId: string) => SupervisorState;
+  /** Opens a file or folder in the repository with its default app. Paths outside the repository are refused. */
+  "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
+}
+
+export type { Approval, OverviewColumn, ProjectOverview, RuntimeEvent, SessionRecord, SupervisorState };
+
+export interface StartAgentRequest {
+  projectId: string;
+  cardId?: string;
+  prompt?: string;
+  title?: string;
+  resume?: string;
+  fork?: boolean;
+  /** With `fork`: the message to fork from. */
+  resumeAt?: string;
+  /** The session's own model and effort; a fork keeps its original's unless these are given. */
+  model?: string | null;
+  effort?: EffortLevel | null;
+}
+
+/**
+ * How much an agent may do without asking. "auto" is Claude Code's auto mode; "ask" asks before
+ * every tool call; "acceptEdits" asks only before shell commands; "fullAuto" never asks.
+ */
+export type PermissionMode = "auto" | "ask" | "acceptEdits" | "fullAuto";
+
+export interface ProjectSettings {
+  permissionMode: PermissionMode;
+  /** Cards the supervisor works on at once. */
+  maxWorkers: number;
+  /** Spending limit for one agent session, in US dollars; null for none. */
+  sessionBudgetUsd: number | null;
+  /** Spending limit for the project per day, in US dollars; null for none. */
+  dailyBudgetUsd: number | null;
+  /** Push the branch after a card's commit lands. */
+  pushAfterLanding: boolean;
+  /** Run in a worker's worktree before its commit lands, e.g. "bun test"; empty to skip. */
+  testCommand: string;
+  /** The project's agents' model and reasoning effort; null for the app's default. */
+  model: string | null;
+  effort: EffortLevel | null;
+}
+
+export interface AppSettingsView {
+  /** The Claude Code CLI agents run, and so sign in with; null when it isn't installed. */
+  claude: { path: string; version: string } | null;
+  /** The model and effort agents use unless their project or session picks one; null leaves it to Claude Code. */
+  defaults: ModelChoice;
+  /** The dock icon's colour as #rrggbb; null for the app's own ink. */
+  iconColor: string | null;
+}
+
+/** Director sessions aren't in a project; they're stored, listed and started under this id. */
+export const DIRECTOR_PROJECT_ID = "director";
+
+/** A repository the app works on, and its board. Keys never cross to the renderer in this shape. */
+export interface DesktopProject {
+  id: string;
+  origin: string;
+  title: string;
+  repoPath: string;
+  hasKey: boolean;
+  /** The board's page on the web. */
+  url: string;
+}
+
+/** A folder the user picked, before it is added. */
+export interface FolderInfo {
+  path: string;
+  name: string;
+  isGitRepo: boolean;
+  /** The folder's .kban file, if it has one. */
+  link: { project: string; hasKey: boolean } | null;
+  alreadyAdded: boolean;
+}
+
+/**
+ * Adds `path`. With `newTitle` the app creates a board; with `projectUrl` it links the board the
+ * user pasted; with neither it uses the folder's .kban file.
+ */
+export interface AddProjectRequest {
+  path: string;
+  projectUrl?: string;
+  key?: string;
+  newTitle?: string;
+}
+
+export type AddProjectResult =
+  | { ok: true; project: DesktopProject; keyInHistory: boolean }
+  | { ok: false; error: string; needsKey?: boolean };
+
+/** Events the main process pushes to the renderer, as `event: payload`. */
+export interface MainEvents extends TerminalEvents {
+  "menu:command": MenuCommand;
+  "board:state": { projectId: string; state: ConnectionState };
+  "board:activity": { projectId: string; entries: ActivityEntry[] };
+  /** The project list changed, e.g. a board was renamed. */
+  "projects:changed": null;
+  "settings:changed": null;
+  /** Everything agents do: messages as they stream, state changes and approvals. */
+  "agent:event": RuntimeEvent;
+  "supervisor:state": SupervisorState;
+  /** Show this session, e.g. after a click on a notification or the menu bar. */
+  "app:focusSession": { projectId: string; sessionId: string };
+}
+
+export type MenuCommand = "add-project" | "toggle-sidebar";
+
+export type InvokeChannel = keyof MainApi;
+export type EventName = keyof MainEvents;
+
+/** Every channel, so the preload bridge can refuse anything else. */
+export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
+  "app:info",
+  "projects:list", "projects:chooseFolder", "projects:add", "projects:remove",
+  "board:open",
+  "board:close",
+  "board:dispatch",
+  "board:retry",
+  "board:setKey",
+  "board:get",
+  "board:wake",
+  "settings:open",
+  "settings:get",
+  "settings:setProject",
+  "settings:checkClaude",
+  "settings:setDefaults",
+  "settings:setIconColor",
+  "agents:list",
+  "agents:start",
+  "agents:send",
+  "agents:interrupt",
+  "agents:stop",
+  "agents:approvals",
+  "agents:respond",
+  "agents:toolCalls",
+  "agents:history",
+  "agents:startCard",
+  "agents:setModel",
+  "overview:get",
+  "agents:spend",
+  "agents:planUsage",
+  "supervisor:state",
+  "supervisor:play",
+  "supervisor:pause",
+  "supervisor:stop",
+  "app:openPath",
+  ...TERMINAL_CHANNELS,
+] satisfies InvokeChannel[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state", "app:focusSession", ...TERMINAL_EVENTS] satisfies EventName[];
+
+/** What the preload script exposes as `window.kban`. */
+export interface DesktopBridge {
+  invoke<C extends InvokeChannel>(channel: C, ...args: Parameters<MainApi[C]>): Promise<Awaited<ReturnType<MainApi[C]>>>;
+  /** Listens for an event from the main process; returns an unsubscribe function. */
+  on<E extends EventName>(event: E, listener: (payload: MainEvents[E]) => void): () => void;
+}

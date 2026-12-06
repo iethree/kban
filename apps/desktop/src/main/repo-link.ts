@@ -1,0 +1,62 @@
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** The file that links a repository to its board, shared with the kban CLI. `.kanban` is its old name. */
+export const LINK_FILE = ".kban";
+const OLD_LINK_FILE = ".kanban";
+
+export interface LinkFile {
+  /** The project's page URL. */
+  project: string;
+  /** The name agents use on the board. */
+  agent?: string;
+  key?: string;
+}
+
+export function isGitRepo(dir: string): boolean {
+  return spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8" }).status === 0;
+}
+
+/** The repository's link file, if it has a readable one. Only looks in `dir` itself, not its parents. */
+export function readLinkFile(dir: string): (LinkFile & { path: string }) | null {
+  for (const name of [LINK_FILE, OLD_LINK_FILE]) {
+    const path = join(dir, name);
+    if (!existsSync(path)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LinkFile>;
+      if (typeof parsed.project !== "string") return null;
+      return {
+        path,
+        project: parsed.project,
+        ...(typeof parsed.agent === "string" ? { agent: parsed.agent } : {}),
+        ...(typeof parsed.key === "string" ? { key: parsed.key } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Writes `.kban`, so the CLI and `/kban next` in this repository use the same board. */
+export function writeLinkFile(dir: string, link: LinkFile) {
+  writeFileSync(join(dir, LINK_FILE), `${JSON.stringify(link, null, 2)}\n`);
+}
+
+/**
+ * Makes sure git ignores the link file, which can hold the board's key. Adds it to the repository's
+ * .gitignore when it isn't ignored already. Returns true if git already tracks the file, which means
+ * its key is in the repository's history.
+ */
+export function ignoreLinkFile(dir: string, name = LINK_FILE): { tracked: boolean } {
+  const ignored = spawnSync("git", ["check-ignore", "-q", "--no-index", name], { cwd: dir }).status === 0;
+  if (!ignored) {
+    const gitignore = join(dir, ".gitignore");
+    const current = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+    const prefix = current && !current.endsWith("\n") ? "\n" : "";
+    appendFileSync(gitignore, `${prefix}# kban board link (can contain the board's key)\n${name}\n`);
+  }
+  const tracked = spawnSync("git", ["ls-files", "--error-unmatch", name], { cwd: dir }).status === 0;
+  return { tracked };
+}

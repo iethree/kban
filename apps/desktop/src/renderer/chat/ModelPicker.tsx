@@ -1,0 +1,75 @@
+import { useCallback, useEffect, useState } from "react";
+import { Brain, Sparkles } from "lucide-react";
+import {
+  EFFORT_LEVELS,
+  effortLabel,
+  MODELS,
+  modelLabel,
+  NO_CHOICE,
+  normalizeEffort,
+  resolveChoice,
+  type ModelChoice,
+} from "../../ipc/models";
+import { kban } from "../bridge";
+
+/**
+ * A model and a reasoning effort, each either picked here or left to the level above (`inherited`,
+ * what the agent gets without a pick here). Under the chat and in Settings.
+ */
+export function ModelPicker({
+  value,
+  inherited,
+  inheritName = "Default",
+  onChange,
+  className = "",
+}: {
+  value: ModelChoice;
+  inherited: ModelChoice;
+  /** What the level above is called, e.g. "Project default". */
+  inheritName?: string;
+  onChange: (patch: Partial<ModelChoice>) => void;
+  className?: string;
+}) {
+  const models = value.model && !MODELS.some((m) => m.id === value.model) ? [...MODELS, { id: value.model, label: value.model }] : MODELS;
+  return (
+    <span className={`model-picker ${className}`}>
+      <label className="model-picker-field" title="Model">
+        <Sparkles size={12} aria-hidden />
+        <select value={value.model ?? ""} aria-label="Model" onChange={(e) => onChange({ model: e.target.value || null })}>
+          <option value="">{inheritName}{inherited.model ? ` · ${modelLabel(inherited.model)}` : ""}</option>
+          {models.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="model-picker-field" title="Reasoning effort">
+        <Brain size={12} aria-hidden />
+        <select value={value.effort ?? ""} aria-label="Reasoning effort" onChange={(e) => onChange({ effort: normalizeEffort(e.target.value) })}>
+          <option value="">{inheritName}{inherited.effort ? ` · ${effortLabel(inherited.effort)}` : " effort"}</option>
+          {EFFORT_LEVELS.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </span>
+  );
+}
+
+/** What a session in the project runs with when it picks nothing: the project's choice, else the app's. */
+export function useModelDefaults(projectId: string): ModelChoice {
+  const [defaults, setDefaults] = useState<ModelChoice>(NO_CHOICE);
+  const load = useCallback(async () => {
+    const { app, projects } = await kban.invoke("settings:get");
+    const project = projects.find((p) => p.project.id === projectId)?.settings;
+    setDefaults(resolveChoice(project ?? NO_CHOICE, app.defaults));
+  }, [projectId]);
+  useEffect(() => {
+    void load();
+    return kban.on("settings:changed", () => void load());
+  }, [load]);
+  return defaults;
+}

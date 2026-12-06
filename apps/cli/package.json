@@ -1,0 +1,9 @@
+{
+  "name": "@kban/cli",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@kban/shared": "workspace:*",
+    "@kban/client": "workspace:*"
+  }
+}

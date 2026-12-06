@@ -1,0 +1,89 @@
+import { isColor } from "@kban/shared/colors";
+import type { PermissionMode, ProjectSettings } from "../ipc/contract";
+import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
+import type { SqlDatabase } from "./db";
+
+export const PERMISSION_MODES: readonly PermissionMode[] = ["auto", "ask", "acceptEdits", "fullAuto"];
+export const MAX_WORKERS_LIMIT = 20;
+
+export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
+  permissionMode: "auto",
+  maxWorkers: 5,
+  sessionBudgetUsd: null,
+  dailyBudgetUsd: null,
+  pushAfterLanding: false,
+  testCommand: "",
+  model: null,
+  effort: null,
+};
+
+const money = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(Math.min(value, 100_000) * 100) / 100 : null;
+
+/** Settings from storage or the window, with anything missing or out of range replaced by its default. */
+export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = DEFAULT_PROJECT_SETTINGS): ProjectSettings {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    permissionMode: PERMISSION_MODES.includes(r.permissionMode as PermissionMode) ? (r.permissionMode as PermissionMode) : base.permissionMode,
+    maxWorkers:
+      typeof r.maxWorkers === "number" && Number.isFinite(r.maxWorkers)
+        ? Math.max(1, Math.min(MAX_WORKERS_LIMIT, Math.round(r.maxWorkers)))
+        : base.maxWorkers,
+    sessionBudgetUsd: "sessionBudgetUsd" in r ? money(r.sessionBudgetUsd) : base.sessionBudgetUsd,
+    dailyBudgetUsd: "dailyBudgetUsd" in r ? money(r.dailyBudgetUsd) : base.dailyBudgetUsd,
+    pushAfterLanding: typeof r.pushAfterLanding === "boolean" ? r.pushAfterLanding : base.pushAfterLanding,
+    testCommand: typeof r.testCommand === "string" ? r.testCommand.trim().slice(0, 500) : base.testCommand,
+    model: "model" in r ? normalizeModel(r.model) : base.model,
+    effort: "effort" in r ? normalizeEffort(r.effort) : base.effort,
+  };
+}
+
+/** Per-project settings, stored with each project, and the app's defaults for agents. */
+export class SettingsStore {
+  constructor(private readonly db: SqlDatabase) {}
+
+  project(id: string): ProjectSettings {
+    const row = this.db.prepare("SELECT settings FROM projects WHERE id = ?").get(id) as { settings: string } | undefined;
+    let stored: unknown = {};
+    try {
+      stored = JSON.parse(row?.settings ?? "{}");
+    } catch {}
+    return normalizeProjectSettings(stored);
+  }
+
+  /** Applies the fields in `patch` and returns the result. */
+  setProject(id: string, patch: Partial<ProjectSettings>): ProjectSettings {
+    const next = normalizeProjectSettings(patch, this.project(id));
+    this.db.prepare("UPDATE projects SET settings = ? WHERE id = ?").run(JSON.stringify(next), id);
+    return next;
+  }
+
+  /** The model and effort agents use unless their project or session picks one. */
+  defaults(): ModelChoice {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'agent_defaults'").get() as { value: string } | undefined;
+    try {
+      return normalizeChoice(JSON.parse(row?.value ?? "{}"));
+    } catch {
+      return NO_CHOICE;
+    }
+  }
+
+  setDefaults(patch: Partial<ModelChoice>): ModelChoice {
+    const next = normalizeChoice(patch, this.defaults());
+    this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('agent_defaults', ?)").run(JSON.stringify(next));
+    return next;
+  }
+
+  /** The dock icon's colour as #rrggbb; null for the app's own ink. */
+  iconColor(): string | null {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'icon_color'").get() as { value: string } | undefined;
+    return isColor(row?.value) ? row.value.toLowerCase() : null;
+  }
+
+  /** Stores the dock icon's colour; null, or anything that isn't #rrggbb, goes back to the app's ink. */
+  setIconColor(color: string | null): string | null {
+    if (isColor(color)) this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('icon_color', ?)").run(color.toLowerCase());
+    else this.db.prepare("DELETE FROM app_settings WHERE name = 'icon_color'").run();
+    return this.iconColor();
+  }
+}

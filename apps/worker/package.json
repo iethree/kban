@@ -1,0 +1,8 @@
+{
+  "name": "@kban/worker",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@kban/shared": "workspace:*"
+  }
+}

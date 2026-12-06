@@ -1,0 +1,148 @@
+import { expect, test } from "bun:test";
+import type { DesktopProject, SessionRecord } from "../src/ipc/contract";
+import {
+  filterProjects,
+  lastActivity,
+  loadOrder,
+  loadSeen,
+  loadSort,
+  monogram,
+  moveProject,
+  projectActivity,
+  saveOrder,
+  saveSort,
+  shiftProject,
+  sortProjects,
+} from "../src/renderer/sidebar";
+
+const project = (id: string, title: string, repoPath = `/repos/${id}`): DesktopProject => ({ id, title, repoPath, origin: "", hasKey: false, url: "" });
+
+const session = (s: Partial<SessionRecord>): SessionRecord => ({
+  id: "s1",
+  projectId: "p1",
+  cardId: null,
+  role: "worker",
+  cwd: "/repo",
+  title: "Card",
+  state: "running",
+  costUsd: 0,
+  error: null,
+  forkedFrom: null,
+  model: null,
+  effort: null,
+  createdAt: 0,
+  updatedAt: 0,
+  ...s,
+});
+
+const memory = () => {
+  const items = new Map<string, string>();
+  return { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), items };
+};
+
+test("a project with a worker running or waiting on the user gets a green dot", () => {
+  const dots = projectActivity(
+    [session({ id: "a", projectId: "p1", state: "running" }), session({ id: "b", projectId: "p2", state: "needs-you" }), session({ id: "c", projectId: "p3", state: "failed" })],
+    {},
+    0,
+    null,
+  );
+  expect(dots.get("p1")).toBe("live");
+  expect(dots.get("p2")).toBe("live");
+  expect(dots.has("p3")).toBe(false);
+});
+
+test("work that finished after the user last opened the project gets a blue dot, until they open it", () => {
+  const sessions = [session({ id: "a", projectId: "p1", state: "idle", updatedAt: 200 }), session({ id: "b", projectId: "p2", state: "idle", updatedAt: 200 })];
+  const dots = projectActivity(sessions, { p1: 100, p2: 300 }, 0, null);
+  expect(dots.get("p1")).toBe("unseen");
+  expect(dots.has("p2")).toBe(false);
+  // The open project is being looked at.
+  expect(projectActivity(sessions, { p1: 100 }, 0, "p1").has("p1")).toBe(false);
+});
+
+test("a live worker outranks finished work, and chats don't count as workers", () => {
+  const dots = projectActivity(
+    [
+      session({ id: "a", projectId: "p1", state: "idle", updatedAt: 200 }),
+      session({ id: "b", projectId: "p1", state: "running" }),
+      session({ id: "c", projectId: "p1", state: "idle", updatedAt: 300 }),
+      session({ id: "d", projectId: "p2", role: "chat", state: "running" }),
+      session({ id: "e", projectId: "p3", role: "supervisor", state: "idle", updatedAt: 500 }),
+    ],
+    {},
+    0,
+    null,
+  );
+  expect(dots.get("p1")).toBe("live");
+  expect(dots.has("p2")).toBe(false);
+  expect(dots.has("p3")).toBe(false);
+});
+
+test("a project never seen counts as seen at `since`, so old work stays dark", () => {
+  const sessions = [session({ state: "idle", updatedAt: 50 })];
+  expect(projectActivity(sessions, {}, 100, null).has("p1")).toBe(false);
+  expect(projectActivity(sessions, {}, 10, null).get("p1")).toBe("unseen");
+});
+
+test("projects sort by name, by recent activity, or in the user's order with new ones last", () => {
+  const projects = [project("a", "web"), project("b", "API"), project("c", "docs 10"), project("d", "docs 9")];
+  expect(sortProjects(projects, "name", [], new Map()).map((p) => p.id)).toEqual(["b", "d", "c", "a"]);
+  expect(sortProjects(projects, "activity", [], new Map([["c", 5], ["a", 9]])).map((p) => p.id)).toEqual(["a", "c", "b", "d"]);
+  expect(sortProjects(projects, "manual", ["c", "gone", "a"], new Map()).map((p) => p.id)).toEqual(["c", "a", "b", "d"]);
+  expect(sortProjects(projects, "manual", [], new Map()).map((p) => p.id)).toEqual(["a", "b", "c", "d"]);
+});
+
+test("recent activity is each project's newest session change", () => {
+  const activity = lastActivity([session({ id: "a", updatedAt: 5 }), session({ id: "b", updatedAt: 9 }), session({ id: "c", projectId: "p2", updatedAt: 1 })]);
+  expect(activity).toEqual(new Map([["p1", 9], ["p2", 1]]));
+});
+
+test("the filter matches every word against the title and folder, ignoring case", () => {
+  const projects = [project("a", "Kanban", "/Users/me/work/kanban"), project("b", "Website", "/Users/me/personal/site"), project("c", "Notes", "/Users/me/work/notes")];
+  expect(filterProjects(projects, "").map((p) => p.id)).toEqual(["a", "b", "c"]);
+  expect(filterProjects(projects, "WORK").map((p) => p.id)).toEqual(["a", "c"]);
+  expect(filterProjects(projects, "work  no").map((p) => p.id)).toEqual(["c"]);
+  expect(filterProjects(projects, "zzz")).toEqual([]);
+});
+
+test("dragging a project puts it before the one it's dropped on, or last", () => {
+  expect(moveProject(["a", "b", "c", "d"], "d", "b")).toEqual(["a", "d", "b", "c"]);
+  expect(moveProject(["a", "b", "c", "d"], "a", "c")).toEqual(["b", "a", "c", "d"]);
+  expect(moveProject(["a", "b", "c", "d"], "a", null)).toEqual(["b", "c", "d", "a"]);
+  expect(moveProject(["a", "b", "c"], "b", "b")).toEqual(["a", "b", "c"]);
+});
+
+test("Option-arrow moves a project past its neighbour on screen, even with others filtered out", () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  expect(shiftProject(ids, ids, "c", -1)).toEqual(["a", "c", "b", "d", "e"]);
+  expect(shiftProject(ids, ids, "c", 1)).toEqual(["a", "b", "d", "c", "e"]);
+  expect(shiftProject(ids, ids, "a", -1)).toEqual(ids);
+  expect(shiftProject(ids, ids, "e", 1)).toEqual(ids);
+  // Only a, c and e are showing.
+  expect(shiftProject(ids, ["a", "c", "e"], "e", -1)).toEqual(["a", "b", "e", "c", "d"]);
+  expect(shiftProject(ids, ["a", "c", "e"], "a", 1)).toEqual(["b", "c", "a", "d", "e"]);
+});
+
+test("monograms take the first letter of the first two words", () => {
+  expect(monogram("kban")).toBe("K");
+  expect(monogram("Web docs site")).toBe("WD");
+  expect(monogram("metabase-frontend")).toBe("MF");
+  expect(monogram("  (beta) app")).toBe("BA");
+  expect(monogram("")).toBe("?");
+});
+
+test("sidebar preferences round-trip through storage and ignore junk", () => {
+  const storage = memory();
+  expect(loadSort(storage)).toBe("manual");
+  saveSort(storage, "name");
+  saveOrder(storage, ["b", "a"]);
+  expect(loadSort(storage)).toBe("name");
+  expect(loadOrder(storage)).toEqual(["b", "a"]);
+  storage.setItem("kban.projectSort", '"sideways"');
+  storage.setItem("kban.projectOrder", "{not json");
+  storage.setItem("kban.projectSeen", '{"p1": "yesterday"}');
+  expect(loadSort(storage)).toBe("manual");
+  expect(loadOrder(storage)).toEqual([]);
+  expect(loadSeen(storage)).toEqual({});
+});

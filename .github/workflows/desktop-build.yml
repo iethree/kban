@@ -1,0 +1,97 @@
+# Builds and releases the desktop app on every push to main that touches it.
+#
+# The version is the next patch after the newest desktop-v* tag (apps/desktop/scripts/next-version.ts);
+# raise "version" in apps/desktop/package.json to start a new minor or major series. Each run publishes
+# a GitHub release tagged desktop-v<version>, marked latest, with the dmg, the zip and latest-mac.yml.
+# Installed apps check the repository's latest release every six hours (apps/desktop/src/main/updates.ts).
+#
+# Builds are unsigned for now: electron-builder skips signing, and unsigned apps offer the download
+# instead of installing updates themselves. To sign and notarize, give the Package step CSC_LINK,
+# CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER from secrets
+# (see apps/desktop/scripts/package.ts) and drop CSC_IDENTITY_AUTO_DISCOVERY.
+name: Desktop build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/desktop/**"
+      - "packages/**"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - ".github/workflows/desktop-build.yml"
+  workflow_dispatch:
+
+# One release at a time, in order, so two runs never pick the same version.
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14 # Apple silicon: the app is built for arm64
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags (for the version) and history (for the notes)
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
+      - run: bun run typecheck
+
+      - run: bun test apps/desktop
+
+      - name: Version
+        id: version
+        working-directory: apps/desktop
+        run: |
+          version=$(bun scripts/next-version.ts)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "previous=$(git tag --list 'desktop-v*' --sort=-v:refname | head -n 1)" >> "$GITHUB_OUTPUT"
+          echo "Releasing kban $version"
+
+      - name: Package
+        working-directory: apps/desktop
+        env:
+          KBAN_VERSION: ${{ steps.version.outputs.version }}
+          KBAN_UPDATE_GITHUB: ${{ github.repository }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: bun run package
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          {
+            echo "This build isn't signed yet, so macOS refuses to open it at first. After moving kban to Applications, run:"
+            echo
+            echo '```sh'
+            echo 'xattr -dr com.apple.quarantine /Applications/kban.app'
+            echo '```'
+            echo
+            echo "Installed copies offer this version within six hours."
+            echo
+            echo "## Changes"
+            echo
+            git log --format='- %s (%h)' ${PREVIOUS:+"$PREVIOUS..HEAD"} -n 50 -- apps/desktop packages
+          } > notes.md
+          out=apps/desktop/release/dist-mac
+          gh release create "desktop-v$VERSION" \
+            --target "$GITHUB_SHA" \
+            --title "kban $VERSION" \
+            --notes-file notes.md \
+            --latest \
+            "$out/kban-$VERSION-arm64.dmg" \
+            "$out/kban-$VERSION-arm64.dmg.blockmap" \
+            "$out/kban-$VERSION-arm64-mac.zip" \
+            "$out/kban-$VERSION-arm64-mac.zip.blockmap" \
+            "$out/latest-mac.yml"

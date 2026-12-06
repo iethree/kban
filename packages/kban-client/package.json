@@ -1,0 +1,11 @@
+{
+  "name": "@kban/client",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@kban/shared": "workspace:*"
+  }
+}

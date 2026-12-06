@@ -1,0 +1,1516 @@
+/*
+ * The desktop app's frame: a translucent sidebar over the window's vibrancy, and the board beside it.
+ * Like other Mac apps it follows the system appearance, so it never sets data-theme.
+ */
+
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --sidebar-width: 232px;
+  /* Collapsed: wide enough that a title bar beside it clears the traffic lights. */
+  --sidebar-rail-width: 60px;
+  --titlebar-height: 52px;
+}
+
+body {
+  /* Transparent so the sidebar shows the window's vibrancy; the main pane paints its own background. */
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.md-field,
+.card-modal {
+  user-select: text;
+}
+
+#root {
+  height: 100%;
+}
+
+.desk {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  /* One row as tall as the window, never taller: panes scroll inside themselves, never the window. */
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+}
+
+.desk.is-sidebar-collapsed {
+  grid-template-columns: var(--sidebar-rail-width) minmax(0, 1fr);
+}
+
+.desk-titlebar {
+  height: var(--titlebar-height);
+  flex: none;
+  -webkit-app-region: drag;
+}
+
+.desk-titlebar button,
+.desk-titlebar input,
+.desk-titlebar a {
+  -webkit-app-region: no-drag;
+}
+
+.desk-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.desk-section {
+  padding: 4px 16px 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.desk-sidebar-empty {
+  margin: 0;
+  padding: 2px 16px;
+  color: var(--text-3);
+}
+
+.desk-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.desk-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.desk-empty h1 {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.desk-empty p {
+  max-width: 340px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.desk-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.desk-section-action {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  /* No padding, or the button's own pushes the icon off the middle of its hover square. */
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+}
+
+.desk-section-action:hover,
+.desk-section-action[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.desk-sidebar-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 12px;
+}
+
+.desk-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.desk-sort {
+  position: relative;
+}
+
+.desk-sort-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 14%);
+}
+
+.desk-sort-menu button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.desk-sort-menu button:hover,
+.desk-sort-menu button:focus-visible {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  outline: none;
+}
+
+.desk-sort-check {
+  display: grid;
+  place-items: center;
+  width: 14px;
+}
+
+.desk-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin: 0 12px 6px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-3);
+}
+
+.desk-search:focus-within {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.desk-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.desk-search input::placeholder {
+  color: var(--text-3);
+}
+
+.desk-search-clear {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  color: var(--bg);
+}
+
+.desk-projects {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 8px;
+  overflow-y: auto;
+}
+
+.desk-project {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+}
+
+.desk-project span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-project-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Green: workers running. Blue: work finished since the user last opened the project. */
+.desk-project .desk-project-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.desk-project .desk-project-dot.is-unseen {
+  background: var(--accent);
+}
+
+/* Where a dragged project lands. */
+.desk-project.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.desk-project.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.desk-project:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.desk-project.is-active {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+
+.desk-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.desk-notice span {
+  flex: 1;
+}
+
+.desk-empty .btn {
+  margin-top: 10px;
+}
+
+.add-project-modal {
+  width: min(480px, calc(100vw - 32px));
+}
+
+.add-project-path,
+.add-project-note {
+  overflow-wrap: anywhere;
+}
+
+.add-project-note {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.add-projects-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, 50vh);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.add-projects-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 180px);
+  gap: 4px 12px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.add-projects-row:last-child {
+  border-bottom: 0;
+}
+
+.add-projects-row.is-skipped {
+  color: var(--text-2);
+}
+
+.add-projects-folder {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.add-projects-folder .add-project-path {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.add-projects-board {
+  font-size: 13px;
+  text-align: right;
+}
+
+.add-projects-board input {
+  width: 100%;
+}
+
+.add-projects-ok {
+  color: var(--green);
+}
+
+.add-projects-error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.add-project-key {
+  align-self: flex-start;
+}
+
+.desk-segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.desk-segmented-item {
+  flex: 1;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+}
+
+.desk-segmented-item[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+/* -- Project ----------------------------------------------------------------- */
+
+.desk-project-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Below the title and tabs: the board's columns scroll on their own; the other views scroll here. */
+.desk-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.desk-view > .board {
+  flex: 1;
+  min-height: 0;
+}
+
+.desk-project-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.desk-project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-project-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.desk-offline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.desk-project-view .tabs button.tab {
+  border: 0;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.desk-project-view .tabs button.tab:not(.is-active) {
+  background: transparent;
+}
+
+.desk-sidebar-footer {
+  margin-top: auto;
+  padding: 8px;
+}
+
+.desk-sidebar-footer .desk-project {
+  width: 100%;
+}
+
+/* -- Collapsed sidebar: a rail of monograms ---------------------------------- */
+
+.desk-sidebar.is-collapsed .desk-section {
+  justify-content: center;
+  padding: 4px 0 6px;
+}
+
+.desk-sidebar.is-collapsed .desk-projects,
+.desk-sidebar.is-collapsed .desk-sidebar-footer {
+  align-items: center;
+  padding: 0 8px;
+}
+
+.desk-sidebar.is-collapsed .desk-sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: 8px;
+}
+
+.desk-sidebar.is-collapsed .desk-project {
+  justify-content: center;
+  width: 36px;
+  height: 32px;
+  padding: 0;
+}
+
+.desk-project .desk-project-monogram {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  overflow: visible;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.desk-project.is-active .desk-project-monogram {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  color: var(--text);
+}
+
+.desk-project-monogram .desk-project-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  margin: 0;
+}
+
+/* -- Settings ---------------------------------------------------------------- */
+
+.settings {
+  grid-template-columns: 200px minmax(0, 1fr);
+}
+
+.settings-main {
+  overflow-y: auto;
+  user-select: text;
+}
+
+.settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 560px;
+  padding: 0 32px 40px;
+  font-size: 13px;
+}
+
+.settings-pane h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.settings-pane h2 {
+  margin: 14px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.settings-intro {
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.settings-detail {
+  display: block;
+  margin: 2px 0 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.settings-row > span:first-child {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-number {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-3);
+}
+
+.settings-number input {
+  width: 84px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-align: right;
+}
+
+.settings-check input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.settings-icon-preview {
+  flex: none;
+}
+
+.settings-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0 2px;
+}
+
+.settings-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.settings-mode.is-active {
+  border-color: var(--accent);
+}
+
+.settings-mode input {
+  margin-top: 2px;
+}
+
+.settings-mode > span {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning, #d97706) 12%, transparent);
+  color: var(--text-2);
+}
+
+.settings-warning svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.settings-recheck {
+  align-self: flex-start;
+}
+
+/* -- Agent chat -------------------------------------------------------------- */
+
+/* A project: its title bar across the top, then its board, agent chat and terminal side by side. */
+.desk-workspace {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Panes side by side (PaneSplit), with a handle between each pair that draws the line between them. */
+.desk-split {
+  display: grid;
+  flex: 1;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+}
+
+.desk-split-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.desk-split-pane > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.desk-split-pane > .chat {
+  border-left: 0;
+}
+
+.desk-split-handle {
+  position: relative;
+  z-index: 2;
+  background: var(--border);
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+/* A wider grip than the line it draws. */
+.desk-split-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.desk-split-handle:hover,
+.desk-split-handle:active,
+.desk-split-handle:focus-visible {
+  background: var(--accent);
+}
+
+/* While dragging, nothing else reacts to the pointer and the cursor stays put. */
+body.is-resizing-panes {
+  cursor: col-resize;
+}
+
+body.is-resizing-panes .desk-split-pane {
+  pointer-events: none;
+}
+
+/* Under the project's title bar, the panes' own headers are plain toolbars. */
+.desk-workspace .chat-header {
+  height: 40px;
+  -webkit-app-region: no-drag;
+}
+
+.desk-pane-toggles {
+  display: flex;
+  gap: 2px;
+}
+
+.terminal-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.terminal-cwd {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-exited {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+}
+
+.terminal-host {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0 0 10px;
+  user-select: text;
+}
+
+.terminal-host .xterm {
+  height: 100%;
+}
+
+.terminal-host .xterm-viewport {
+  background: transparent !important;
+}
+
+.btn.is-active {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.chat-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--titlebar-height);
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+}
+
+.chat-header button {
+  -webkit-app-region: no-drag;
+}
+
+.chat-header-fill {
+  flex: 1;
+}
+
+.chat-back {
+  transform: rotate(180deg);
+}
+
+.chat-empty,
+.chat-error {
+  margin: 12px 14px !important;
+  color: var(--text-3);
+}
+
+.chat-sessions {
+  flex: 1;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.chat-sessions button {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-sessions button:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+/* The supervisor's session: pinned first, tinted with the accent and set apart from the rest. */
+.chat-sessions li.is-supervisor button {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.chat-sessions li.is-supervisor button:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+.chat-sessions li.is-supervisor + li:not(.is-supervisor) {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.chat-session-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.chat-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-session-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.chat-log {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  padding: 12px 14px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.chat-user {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 8px 12px;
+  border-radius: 12px 12px 4px 12px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-user.is-queued {
+  opacity: 0.7;
+}
+
+.chat-queued {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.chat-text {
+  position: relative;
+}
+
+.chat-text .markdown {
+  font-size: 13px;
+}
+
+.chat-fork {
+  position: absolute;
+  top: 0;
+  right: -6px;
+  display: none;
+  padding: 3px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.chat-text:hover .chat-fork {
+  display: grid;
+}
+
+.chat-thinking summary,
+.chat-tool summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.chat-thinking p {
+  margin: 4px 0 0;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.chat-tool {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.chat-tool.is-failed {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+}
+
+.chat-tool.is-pending .chat-tool-name::after {
+  content: "…";
+}
+
+.chat-tool-name {
+  flex: none;
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.chat-tool-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-tool-open {
+  display: grid;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.chat-output,
+.chat-diff {
+  max-height: 260px;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-diff .del {
+  color: var(--danger);
+}
+
+.chat-diff .add {
+  color: #16a34a;
+}
+
+.chat-turn {
+  width: 100%;
+  margin: 2px 0;
+  border: 0;
+  border-top: 1px dashed var(--border);
+}
+
+.chat-failed {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.chat-approval {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #d97706 60%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, #d97706 8%, var(--surface));
+}
+
+.chat-approval-reason {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.chat-approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.chat-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 0;
+}
+
+/* Model and effort, as quiet pills under the chat (and in Settings). */
+.model-picker {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.model-picker-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 7px;
+  border-radius: 6px;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.model-picker-field:hover,
+.model-picker-field:focus-within {
+  background: var(--border);
+  color: var(--text-2);
+}
+
+.model-picker-field select {
+  max-width: 180px;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+
+.settings-model {
+  flex: none;
+  justify-content: flex-end;
+}
+
+.settings-model .model-picker-field {
+  border: 1px solid var(--border);
+  padding: 4px 6px 4px 8px;
+}
+
+.chat-cost {
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Context, 5-hour and weekly usage as rings, outside in; the numbers pop up on hover or focus. */
+.usage-meter {
+  position: relative;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 50%;
+  outline: none;
+}
+
+.usage-meter:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.usage-rings {
+  display: block;
+  flex: none;
+}
+
+.usage-track,
+.usage-arc {
+  fill: none;
+  stroke-width: 2;
+}
+
+.usage-track {
+  stroke: var(--border);
+}
+
+.usage-track.is-faint {
+  opacity: 0.5;
+}
+
+.usage-arc {
+  stroke: var(--text-2);
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.4s ease;
+}
+
+.usage-arc.is-warning,
+.usage-pct.is-warning {
+  color: var(--amber);
+  stroke: var(--amber);
+}
+
+.usage-arc.is-critical,
+.usage-pct.is-critical {
+  color: var(--danger);
+  stroke: var(--danger);
+}
+
+.usage-pop {
+  position: absolute;
+  right: -4px;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  width: 230px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.usage-meter:hover .usage-pop,
+.usage-meter:focus-visible .usage-pop {
+  display: flex;
+}
+
+.usage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.usage-label small {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.usage-pct {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-note {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-arc {
+    transition: none;
+  }
+}
+
+.chat-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  margin: 8px 10px 10px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.chat-composer textarea {
+  flex: 1;
+  min-height: 40px;
+  max-height: 200px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  resize: none;
+}
+
+.card-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-agent .btn {
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.card-agent-error {
+  margin: 0 !important;
+  font-size: 12px !important;
+}
+
+.settings-text-row input {
+  flex: none;
+  width: 180px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Supervisor play / pause / stop, in the project bar. */
+.desk-supervisor {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  -webkit-app-region: no-drag;
+}
+
+.desk-supervisor-dot {
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--text-muted, #999);
+  opacity: 0.6;
+}
+
+.desk-supervisor.is-running .desk-supervisor-dot {
+  background: #22c55e;
+  opacity: 1;
+  animation: desk-pulse 1.6s ease-in-out infinite;
+}
+
+.desk-supervisor.is-paused .desk-supervisor-dot {
+  background: #f59e0b;
+  opacity: 1;
+}
+
+.desk-supervisor.has-error .desk-supervisor-dot {
+  background: #ef4444;
+}
+
+.desk-supervisor-error {
+  max-width: 220px;
+  overflow: hidden;
+  padding: 0 6px;
+  color: #ef4444;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@keyframes desk-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* The all-projects board. */
+.desk-overview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.desk-overview-columns {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+  padding: 20px;
+  overflow: auto;
+}
+
+.desk-overview-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+}
+
+.desk-overview-column h2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 2px 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.desk-overview-column.is-running h2 svg {
+  color: #3b82f6;
+}
+
+.desk-overview-column.is-needs-you h2 svg {
+  color: #f59e0b;
+}
+
+.desk-overview-column.is-done-today h2 svg {
+  color: #22c55e;
+}
+
+.desk-overview-count {
+  color: var(--text-muted, #999);
+  font-weight: 500;
+}
+
+.desk-overview-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface, transparent);
+}
+
+.desk-overview-open,
+.desk-overview-need {
+  display: flex;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.desk-overview-open {
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+}
+
+.desk-overview-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.desk-overview-offline {
+  color: var(--text-muted, #999);
+}
+
+.desk-overview-facts {
+  color: var(--text-muted, #999);
+  font-size: 12px;
+}
+
+.desk-overview-need {
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  color: #f59e0b;
+  font-size: 12px;
+}
+
+.desk-overview-open:hover,
+.desk-overview-need:hover {
+  background: rgba(127, 127, 127, 0.08);
+}
+
+/* With no sessions, the note takes the space so the composer stays at the bottom. */
+p.chat-empty {
+  flex: 1;
+}
+
+/* Today's spend in the project bar. */
+.desk-spend {
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.desk-spend.is-near {
+  color: #f59e0b;
+}

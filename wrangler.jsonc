@@ -1,12 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "kanban",
-  "main": "src/worker/index.ts",
+  "main": "apps/worker/src/index.ts",
   "compatibility_date": "2026-09-01",
   "observability": { "enabled": true },
   // Requires the kban.dev and infopanel.org zones to be on the same Cloudflare account.
   // Wrangler creates the DNS records and certificates on deploy.
-  // kanban.infopanel.org is the old host: the Worker forwards it to kban.dev (see src/worker/moved.ts).
+  // kanban.infopanel.org is the old host: the Worker forwards it to kban.dev (see apps/worker/src/moved.ts).
   "routes": [
     { "pattern": "kban.dev", "custom_domain": true },
     { "pattern": "kanban.infopanel.org", "custom_domain": true }
@@ -14,16 +14,23 @@
   // The frontend is bundled by Bun into ./dist before every dev/deploy.
   "build": {
     "command": "bun run build:client",
-    "watch_dir": ["src/client", "src/shared", "src/cli"]
+    "watch_dir": ["apps/web/src", "apps/cli/src", "packages"]
   },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/", "/api/*", "/llms.txt", "/robots.txt", "/p/*", "/install", "/kban.js", "/kban.version", "/kanban.js", "/kanban.version", "/moved"]
+    "run_worker_first": ["/", "/api/*", "/llms.txt", "/robots.txt", "/p/*", "/install", "/kban.js", "/kban.version", "/kanban.js", "/kanban.version", "/moved", "/stats"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "PROJECTS", "class_name": "ProjectRoom" }]
+    "bindings": [
+      { "name": "PROJECTS", "class_name": "ProjectRoom" },
+      // One instance: the registry behind the unlisted /stats page (apps/worker/src/stats-room.ts).
+      { "name": "STATS", "class_name": "StatsRoom" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectRoom"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ProjectRoom"] },
+    { "tag": "v2", "new_sqlite_classes": ["StatsRoom"] }
+  ]
 }
