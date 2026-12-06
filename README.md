@@ -244,6 +244,20 @@ The workflow needs two repository secrets (Settings â†’ Secrets and variables â†
   access to the account and the `kban.dev` and `infopanel.org` zones.
 - `CLOUDFLARE_ACCOUNT_ID`: the account ID shown on the account's Workers & Pages overview.
 
+### Desktop releases
+
+Every push to `main` that changes the desktop app or `packages/` builds a new release of the app
+(`.github/workflows/desktop-build.yml`): it typechecks, runs the desktop tests, packages the app and
+publishes a GitHub release tagged `desktop-v<version>` with the dmg, the zip and `latest-mac.yml`. The
+version is the next patch after the newest `desktop-v*` tag; raise `version` in
+`apps/desktop/package.json` to start a new minor or major series. Run **Desktop build** from the Actions
+tab to release without a push.
+
+Installed apps built by the workflow check for the newest release every six hours. Builds aren't signed
+yet, and macOS installs updates only into signed apps, so for now the app offers to open the new
+version's download page rather than installing it itself. Signing turns on automatic updates: see the
+comments in `apps/desktop/scripts/package.ts` and the workflow.
+
 The app used to live on https://kanban.infopanel.org, which still points at the Worker and forwards
 everything to kban.dev (`apps/worker/src/moved.ts`):
 
