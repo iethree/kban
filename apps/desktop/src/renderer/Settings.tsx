@@ -216,7 +216,50 @@ function ProjectSettingsForm({ project, settings: initial }: { project: DesktopP
         </span>
         <input type="checkbox" checked={settings.pushAfterLanding} onChange={(e) => void update({ pushAfterLanding: e.target.checked })} />
       </label>
+      <TextRow
+        label="Test command"
+        detail="Runs in an agent's worktree before its commit lands, e.g. bun test. Empty: rely on the agent's own test run."
+        value={settings.testCommand}
+        placeholder="bun test"
+        onCommit={(testCommand) => void update({ testCommand })}
+      />
     </section>
+  );
+}
+
+/** A text field that saves when it loses focus or on Return. */
+function TextRow({
+  label,
+  detail,
+  value,
+  placeholder,
+  onCommit,
+}: {
+  label: string;
+  detail: string;
+  value: string;
+  placeholder?: string;
+  onCommit: (value: string) => void;
+}) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  return (
+    <label className="settings-row settings-text-row">
+      <span>
+        <strong>{label}</strong>
+        <span className="settings-detail">{detail}</span>
+      </span>
+      <input
+        value={text}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => text.trim() !== value && onCommit(text.trim())}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+        }}
+      />
+    </label>
   );
 }
 

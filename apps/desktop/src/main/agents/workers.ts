@@ -4,6 +4,7 @@ import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord, SessionStore } from "./store";
+import { LandingQueue, Worktrees, type LandResult, type Worktree } from "./worktrees";
 
 /** What a worker can do on the board, as MCP tools. Each returns the text the agent sees. */
 export interface BoardToolHandlers {
@@ -35,13 +36,22 @@ export interface WorkerDeps {
   mcpServer: (handlers: BoardToolHandlers) => McpServerConfig;
   /** Set by the supervisor, when one runs; otherwise questions go to the user. */
   askSupervisor?: (projectId: string, cardId: string, question: string) => Promise<string>;
+  /** Lands a parallel worker's commit; one queue per repository. */
+  land?: (repo: string, worktree: Worktree, settings: ProjectSettings) => Promise<LandResult>;
 }
 
 export const BOARD_TOOL_NAMES = ["card_log", "card_done", "ask_supervisor", "request_human"].map((t) => `mcp__kban__${t}`);
 
 /** Starts agents on cards and keeps each card's run badge in step with its session. */
 export class CardWorkers {
+  private queues = new Map<string, LandingQueue>();
+
   constructor(private readonly deps: WorkerDeps) {
+    deps.land ??= (repo, worktree, settings) => {
+      let queue = this.queues.get(repo);
+      if (!queue) this.queues.set(repo, (queue = new LandingQueue(repo)));
+      return queue.land(worktree, { testCommand: settings.testCommand, push: settings.pushAfterLanding });
+    };
     deps.runtime.on((event) => {
       if (event.type !== "state" || !event.session.cardId) return;
       const s = event.session;
@@ -59,11 +69,17 @@ export class CardWorkers {
     return this.deps.sessions.list({ cardId }).find((s) => this.deps.runtime.isLive(s.id)) ?? null;
   }
 
+  /** Workers running on this Mac for the project. */
+  liveWorkers(projectId: string): SessionRecord[] {
+    return this.deps.runtime.liveSessions().filter((s) => s.projectId === projectId && s.role === "worker");
+  }
+
   /**
-   * Claims the card, moves it to the in-progress column and starts a worker on it in `cwd` (the
-   * repository's main checkout unless a worktree is given). The card is the first message.
+   * Claims the card, moves it to the in-progress column and starts a worker on it, with the card as
+   * its first message. A worker on its own works in the repository's main checkout; one that starts
+   * while others are running gets its own worktree, and its commit lands through the queue.
    */
-  start(projectId: string, cardId: string, options: { force?: boolean; cwd?: string; extraInstructions?: string } = {}): SessionRecord {
+  async start(projectId: string, cardId: string, options: { force?: boolean; extraInstructions?: string } = {}): Promise<SessionRecord> {
     const { deps } = this;
     const project = deps.project(projectId);
     if (!project) throw new RuntimeError("That project isn't in the app.");
@@ -76,42 +92,104 @@ export class CardWorkers {
     if (card.assignee && card.assignee !== deps.agentName && !options.force) {
       throw new RuntimeError(`#${card.number} is claimed by ${card.assignee}. Unassign it first, or start anyway.`);
     }
+    const settings = deps.settings(projectId);
+    const others = this.liveWorkers(projectId);
+    if (others.length >= settings.maxWorkers) {
+      throw new RuntimeError(`${others.length} agents are already working on this project, its limit. Raise it in Settings or wait.`);
+    }
+    const worktree = others.length ? await new Worktrees(project.repoPath).create(card.number, card.title) : null;
 
     const progress = progressColumnOf(doc.columns);
     deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
     const inColumn = doc.columns.find((c) => c.cardIds.includes(cardId));
     if (progress && inColumn?.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
 
-    const settings = deps.settings(projectId);
+    const wiring = this.wiring(project, cardId, worktree, settings, options.extraInstructions);
+    let session: SessionRecord;
+    try {
+      session = deps.runtime.start({
+        projectId,
+        cardId,
+        role: "worker",
+        cwd: worktree?.path ?? project.repoPath,
+        title: `#${card.number} ${card.title}`,
+        settings,
+        prompt: workerPrompt(card, doc.title),
+        ...wiring.options,
+      });
+    } catch (err) {
+      if (worktree) await new Worktrees(project.repoPath).remove(worktree);
+      throw err;
+    }
+    if (worktree) deps.sessions.setWorktree(session.id, worktree);
+    wiring.bind(session.id);
+    return session;
+  }
+
+  /**
+   * Picks up a worker session again (after a restart, or when the user messages a finished one),
+   * with its board tools and, if it had one, its worktree.
+   */
+  resume(session: SessionRecord, prompt: string): SessionRecord {
+    const project = this.deps.project(session.projectId);
+    if (!project || !session.cardId) throw new RuntimeError("That session's project isn't in the app.");
+    const settings = this.deps.settings(session.projectId);
+    const worktree = this.deps.sessions.worktree(session.id);
+    const wiring = this.wiring(project, session.cardId, worktree, settings);
+    wiring.bind(session.id);
+    return this.deps.runtime.start({
+      projectId: session.projectId,
+      cwd: session.cwd,
+      settings,
+      resume: session.id,
+      prompt,
+      ...wiring.options,
+    });
+  }
+
+  /** The system prompt and board tools for a worker on `cardId`, and a way to tell the tools its session. */
+  private wiring(project: DesktopProject, cardId: string, worktree: Worktree | null, settings: ProjectSettings, extraInstructions?: string) {
+    const { deps } = this;
     let sessionId = "";
     const handlers = boardTools({
       ...deps,
-      projectId,
+      projectId: project.id,
       cardId,
       sessionId: () => sessionId,
+      land: worktree
+        ? async () => {
+            const result = await deps.land!(project.repoPath, worktree, deps.settings(project.id));
+            if (result.ok) deps.sessions.setWorktree(sessionId, null);
+            return result;
+          }
+        : undefined,
     });
-    const session = deps.runtime.start({
-      projectId,
-      cardId,
-      role: "worker",
-      cwd: options.cwd ?? project.repoPath,
-      title: `#${card.number} ${card.title}`,
-      settings,
-      prompt: workerPrompt(card, doc.title),
-      appendSystemPrompt: workerRules(settings, options.extraInstructions),
-      extra: {
-        mcpServers: { kban: deps.mcpServer(handlers) },
-        // The board tools never need the user's approval.
-        allowedTools: BOARD_TOOL_NAMES,
+    return {
+      options: {
+        appendSystemPrompt: workerRules(settings, worktree, extraInstructions),
+        extra: {
+          mcpServers: { kban: deps.mcpServer(handlers) },
+          // The board tools never need the user's approval.
+          allowedTools: BOARD_TOOL_NAMES,
+        },
       },
-    });
-    sessionId = session.id;
-    return session;
+      bind: (id: string) => {
+        sessionId = id;
+      },
+    };
   }
 }
 
 /** The board tools for one worker on one card. */
-export function boardTools(ctx: WorkerDeps & { projectId: string; cardId: string; sessionId: () => string }): BoardToolHandlers {
+export function boardTools(
+  ctx: Omit<WorkerDeps, "land"> & {
+    projectId: string;
+    cardId: string;
+    sessionId: () => string;
+    /** For a worker in a worktree: lands its commit. */
+    land?: () => Promise<LandResult>;
+  },
+): BoardToolHandlers {
   const { board, projectId, cardId, agentName } = ctx;
   const card = () => board.doc(projectId)?.cards[cardId];
   const append = (text: string, label = "") => board.dispatch(projectId, { type: "appendToCard", id: cardId, text: logEntry(text, agentName, Date.now(), label) });
@@ -131,10 +209,21 @@ export function boardTools(ctx: WorkerDeps & { projectId: string; cardId: string
       append(text);
       return "Logged on the card.";
     },
-    async card_done({ summary }) {
+    async card_done({ summary: given }) {
+      let summary = given;
       if (!board.online(projectId)) return offline;
       const doc = board.doc(projectId);
       if (!doc || !card()) return "The card isn't on the board any more.";
+      if (ctx.land) {
+        const landed = await ctx.land();
+        if (!landed.ok) {
+          append(`**Landing failed:** ${landed.message}`);
+          ctx.runtime.holdForUser(ctx.sessionId());
+          return `Your commit didn't land: ${landed.message}\nThe user has been told. End your turn; they'll reply with what to do.`;
+        }
+        const pushNote = landed.pushError ? ` The push failed: ${landed.pushError}` : landed.pushed ? " Pushed." : "";
+        summary = `${summary.trim()}\n\nLanded ${landed.commit.slice(0, 7)}.${pushNote}`;
+      }
       append(summary, "done");
       const done = doneColumnOf(doc.columns);
       if (done) board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: done.id, index: 0 });
@@ -164,13 +253,17 @@ export function workerPrompt(card: Card, boardTitle: string): string {
 }
 
 /** How a worker behaves, added to Claude Code's system prompt. */
-export function workerRules(settings: ProjectSettings, extra?: string): string {
+export function workerRules(settings: ProjectSettings, worktree: Worktree | null, extra?: string): string {
   return [
     "You are a worker started by the kban desktop app to finish one card on a kanban board.",
     "- Do only what the card asks. Read the code first, then make the change, with tests where the project has them.",
     "- Run the project's tests and type checks before you finish.",
     "- Finish with exactly one git commit for this card: stage only your changes, and don't combine it with other work.",
-    settings.pushAfterLanding ? "- Push the branch after committing." : "- Don't push.",
+    worktree
+      ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge, rebase or push: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it.`
+      : settings.pushAfterLanding
+        ? "- Push the branch after committing."
+        : "- Don't push.",
     "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash) when you've finished.",
     "- If you're blocked or need a decision, use ask_supervisor, or request_human for things only the user can decide, then end your turn.",
     extra ?? "",

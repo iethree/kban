@@ -333,7 +333,12 @@ export class AgentRuntime {
    * After a restart, sessions that were working when the app quit are resumed and told to carry on.
    * Returns the ones it resumed. `settingsFor` gives each project's current settings.
    */
-  resumeInterrupted(settingsFor: (projectId: string) => ProjectSettings | null): SessionRecord[] {
+  resumeInterrupted(
+    settingsFor: (projectId: string) => ProjectSettings | null,
+    /** Resumes sessions that need more than a plain resume, e.g. workers with their board tools. */
+    resumeWith?: (session: SessionRecord, prompt: string) => SessionRecord | null,
+  ): SessionRecord[] {
+    const prompt = "The kban app restarted while you were working. Carry on from where you stopped.";
     const resumed: SessionRecord[] = [];
     for (const s of this.deps.store.list({ states: ["running", "needs-you"] })) {
       const settings = settingsFor(s.projectId);
@@ -342,15 +347,7 @@ export class AgentRuntime {
         continue;
       }
       try {
-        resumed.push(
-          this.start({
-            projectId: s.projectId,
-            cwd: s.cwd,
-            settings,
-            resume: s.id,
-            prompt: "The kban app restarted while you were working. Carry on from where you stopped.",
-          }),
-        );
+        resumed.push(resumeWith?.(s, prompt) ?? this.start({ projectId: s.projectId, cwd: s.cwd, settings, resume: s.id, prompt }));
       } catch (err) {
         this.deps.store.setState(s.id, "failed", err instanceof Error ? err.message : String(err));
       }

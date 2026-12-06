@@ -83,6 +83,8 @@ export interface ProjectSettings {
   dailyBudgetUsd: number | null;
   /** Push the branch after a card's commit lands. */
   pushAfterLanding: boolean;
+  /** Run in a worker's worktree before its commit lands, e.g. "bun test"; empty to skip. */
+  testCommand: string;
 }
 
 export interface AppSettingsView {

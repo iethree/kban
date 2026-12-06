@@ -24,6 +24,7 @@ test("new projects start in auto mode with 5 workers and no limits", () => {
     sessionBudgetUsd: null,
     dailyBudgetUsd: null,
     pushAfterLanding: false,
+    testCommand: "",
   });
 });
 
@@ -31,7 +32,7 @@ test("patches are merged, clamped and stored", () => {
   const { settings } = store();
   settings.setProject("p1", { permissionMode: "acceptEdits", sessionBudgetUsd: 2.555 });
   const next = settings.setProject("p1", { maxWorkers: 99, pushAfterLanding: true });
-  expect(next).toEqual({ permissionMode: "acceptEdits", maxWorkers: 20, sessionBudgetUsd: 2.56, dailyBudgetUsd: null, pushAfterLanding: true });
+  expect(next).toEqual({ permissionMode: "acceptEdits", maxWorkers: 20, sessionBudgetUsd: 2.56, dailyBudgetUsd: null, pushAfterLanding: true, testCommand: "" });
   expect(settings.project("p1")).toEqual(next);
   // A limit can be cleared again.
   expect(settings.setProject("p1", { sessionBudgetUsd: null }).sessionBudgetUsd).toBeNull();

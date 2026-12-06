@@ -11,6 +11,7 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   sessionBudgetUsd: null,
   dailyBudgetUsd: null,
   pushAfterLanding: false,
+  testCommand: "",
 };
 
 const money = (value: unknown): number | null =>
@@ -28,6 +29,7 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
     sessionBudgetUsd: "sessionBudgetUsd" in r ? money(r.sessionBudgetUsd) : base.sessionBudgetUsd,
     dailyBudgetUsd: "dailyBudgetUsd" in r ? money(r.dailyBudgetUsd) : base.dailyBudgetUsd,
     pushAfterLanding: typeof r.pushAfterLanding === "boolean" ? r.pushAfterLanding : base.pushAfterLanding,
+    testCommand: typeof r.testCommand === "string" ? r.testCommand.trim().slice(0, 500) : base.testCommand,
   };
 }
 

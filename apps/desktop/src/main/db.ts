@@ -58,6 +58,13 @@ const MIGRATIONS = [
      at INTEGER NOT NULL,
      PRIMARY KEY (session_id, tool_use_id)
    )`,
+  // The worktree a parallel worker runs in, until its commit lands.
+  `CREATE TABLE worktrees (
+     session_id TEXT PRIMARY KEY,
+     path TEXT NOT NULL,
+     branch TEXT NOT NULL,
+     target TEXT NOT NULL
+   )`,
 ];
 
 export function migrate(db: SqlDatabase) {

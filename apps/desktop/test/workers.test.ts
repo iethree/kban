@@ -55,7 +55,8 @@ function fakeQuery(toolCall?: { name: keyof BoardToolHandlers; args: Record<stri
   return { query, calls, capture: (h: BoardToolHandlers) => (handlers = h) };
 }
 
-function setup(toolCall?: Parameters<typeof fakeQuery>[0]) {
+function setup(toolCall?: Parameters<typeof fakeQuery>[0], repoPath = "/repo", settings = DEFAULT_PROJECT_SETTINGS) {
+  const allHandlers: BoardToolHandlers[] = [];
   const db = new Database(":memory:");
   migrate(db);
   const sessions = new SessionStore(db);
@@ -66,22 +67,23 @@ function setup(toolCall?: Parameters<typeof fakeQuery>[0]) {
     runtime,
     sessions,
     board: b.access,
-    project: (id) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath: "/repo", hasKey: false, url: "" } : null),
-    settings: () => DEFAULT_PROJECT_SETTINGS,
+    project: (id) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath, hasKey: false, url: "" } : null),
+    settings: () => settings,
     agentName: "claude",
     person: "ryan",
     machine: "mac",
     mcpServer: (handlers) => {
       fake.capture(handlers);
+      allHandlers.push(handlers);
       return { type: "sdk", name: "kban", instance: {} } as never;
     },
   });
-  return { workers, runtime, sessions, board: b, ...fake };
+  return { workers, runtime, sessions, board: b, allHandlers, ...fake };
 }
 
 test("starting claims the card, moves it to in progress and sends the card as the first message", async () => {
   const { workers, board, calls } = setup();
-  const session = workers.start("p1", "c1");
+  const session = await workers.start("p1", "c1");
   await settle();
   expect(board.doc.cards.c1!.assignee).toBe("claude");
   expect(board.doc.columns.find((c) => c.id === "doing")!.cardIds).toContain("c1");
@@ -94,34 +96,34 @@ test("starting claims the card, moves it to in progress and sends the card as th
   expect((opts.systemPrompt as { append: string }).append).toContain("Don't push.");
 
   // A second start returns the running session instead of starting another.
-  expect(workers.start("p1", "c1").id).toBe(session.id);
+  expect((await workers.start("p1", "c1")).id).toBe(session.id);
   expect(calls).toHaveLength(1);
 });
 
 test("the card's run badge follows the session", async () => {
   const { workers, board } = setup();
-  const session = workers.start("p1", "c1");
+  const session = await workers.start("p1", "c1");
   await settle();
   const runs = board.ops.filter((o) => o.type === "setCardRun");
   expect(runs.map((o) => (o as Extract<Op, { type: "setCardRun" }>).run?.state)).toEqual(["running", "idle"]);
   expect(board.doc.cards.c1!.run).toMatchObject({ state: "idle", sessionId: session.id, machine: "mac", person: "ryan" });
 });
 
-test("refuses when offline, or when someone else claimed the card (unless forced)", () => {
+test("refuses when offline, or when someone else claimed the card (unless forced)", async () => {
   const a = setup();
   a.board.setOnline(false);
-  expect(() => a.workers.start("p1", "c1")).toThrow("offline");
+  await expect(a.workers.start("p1", "c1")).rejects.toThrow("offline");
 
   const b = setup();
   b.board.access.dispatch("p1", { type: "claimCard", id: "c1", assignee: "alex" });
-  expect(() => b.workers.start("p1", "c1")).toThrow("claimed by alex");
-  expect(b.workers.start("p1", "c1", { force: true }).cardId).toBe("c1");
-  expect(() => b.workers.start("p1", "nope")).toThrow("isn't on the board");
+  await expect(b.workers.start("p1", "c1")).rejects.toThrow("claimed by alex");
+  expect((await b.workers.start("p1", "c1", { force: true })).cardId).toBe("c1");
+  await expect(b.workers.start("p1", "nope")).rejects.toThrow("isn't on the board");
 });
 
 test("card_done logs the summary and moves the card to done", async () => {
   const { workers, board } = setup({ name: "card_done", args: { summary: "Fixed in abc123" } });
-  workers.start("p1", "c1");
+  await workers.start("p1", "c1");
   await settle();
   expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c1");
   expect(board.doc.cards.c1!.description).toMatch(/claude — done:\*\* Fixed in abc123/);
@@ -129,7 +131,7 @@ test("card_done logs the summary and moves the card to done", async () => {
 
 test("request_human puts the question on the card and leaves the session needing the user", async () => {
   const { workers, sessions, board } = setup({ name: "request_human", args: { question: "Which login flow?" } });
-  const s = workers.start("p1", "c1");
+  const s = await workers.start("p1", "c1");
   await settle();
   expect(board.doc.cards.c1!.description).toContain("**Question:** Which login flow?");
   expect(sessions.get(s.id)!.state).toBe("needs-you");
@@ -158,4 +160,73 @@ test("ask_supervisor goes to the supervisor when there is one, else to the user"
   expect(await without.ask_supervisor({ question: "which?" })).toContain("End your turn");
   board.setOnline(false);
   expect(await without.card_log({ text: "x" })).toContain("offline");
+});
+
+test("a second worker gets its own worktree, and card_done lands its commit", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  Object.assign(process.env, {
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "T",
+    GIT_AUTHOR_EMAIL: "t@example.com",
+    GIT_COMMITTER_NAME: "T",
+    GIT_COMMITTER_EMAIL: "t@example.com",
+  });
+  const repo = mkdtempSync(join(tmpdir(), "kban-workers-"));
+  const sh = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8" }).stdout.trim();
+  try {
+    sh(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    sh(repo, "add", ".");
+    sh(repo, "commit", "-qm", "start");
+
+    const { workers, board, sessions, allHandlers, calls } = setup(undefined, repo);
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Second card", description: "" } } as Op);
+    const first = await workers.start("p1", "c1");
+    await settle();
+    expect(first.cwd).toBe(repo);
+    expect(sessions.worktree(first.id)).toBeNull();
+
+    const second = await workers.start("p1", "c2");
+    await settle();
+    const wt = sessions.worktree(second.id)!;
+    expect(wt).toMatchObject({ branch: "kban/2-second-card", target: "main" });
+    expect(second.cwd).toBe(wt.path);
+    expect((calls[1]!.options.systemPrompt as { append: string }).append).toContain("worktree on branch kban/2-second-card");
+
+    // Without a commit, it can't land: the user is asked.
+    expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("didn't land");
+    expect(board.doc.cards.c2!.description).toContain("Landing failed");
+
+    writeFileSync(join(wt.path, "b.txt"), "b\n");
+    sh(wt.path, "add", ".");
+    sh(wt.path, "commit", "-qm", "second card");
+    expect(await allHandlers[1]!.card_done({ summary: "Added b" })).toContain("Moved #2");
+    expect(sh(repo, "log", "--format=%s", "-1")).toBe("second card");
+    expect(existsSync(wt.path)).toBe(false);
+    expect(sessions.worktree(second.id)).toBeNull();
+    expect(board.doc.cards.c2!.description).toMatch(/Added b\n\nLanded [0-9a-f]{7}\./);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("won't start more workers than the project allows", async () => {
+  const { workers, board } = setup(undefined, "/repo", { ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 1 });
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Two", description: "" } } as Op);
+  await workers.start("p1", "c1");
+  await expect(workers.start("p1", "c2")).rejects.toThrow("limit");
+});
+
+test("a resumed worker keeps its board tools", async () => {
+  const { workers, runtime, calls } = setup();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  runtime.stop(s.id);
+  const resumed = workers.resume(s, "Carry on");
+  expect(resumed.id).toBe(s.id);
+  expect(calls[1]!.options).toMatchObject({ resume: s.id, allowedTools: BOARD_TOOL_NAMES });
+  expect(Object.keys(calls[1]!.options.mcpServers!)).toEqual(["kban"]);
 });

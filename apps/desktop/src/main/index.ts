@@ -248,7 +248,8 @@ app.whenReady().then(async () => {
         // A finished or stopped session: pick it up again with this message.
         const session = sessions.get(id);
         if (!session || !registry.get(session.projectId)) return { ok: false, error: "That session's project isn't in the app." };
-        runtime.start({ projectId: session.projectId, cwd: session.cwd, settings: settings.project(session.projectId), resume: id, prompt: text });
+        if (session.cardId && session.role === "worker") workers.resume(session, text);
+        else runtime.start({ projectId: session.projectId, cwd: session.cwd, settings: settings.project(session.projectId), resume: id, prompt: text });
       }
       return { ok: true };
     } catch (err) {
@@ -275,9 +276,9 @@ app.whenReady().then(async () => {
     machine: hostname().replace(/\.local$/, ""),
     mcpServer: (handlers) => boardMcpServer(sdk, handlers),
   });
-  handle("agents:startCard", (projectId, cardId, force) => {
+  handle("agents:startCard", async (projectId, cardId, force) => {
     try {
-      return { ok: true, session: workers.start(projectId, cardId, { force: !!force }) };
+      return { ok: true, session: await workers.start(projectId, cardId, { force: !!force }) };
     } catch (err) {
       return failure(err);
     }
@@ -299,7 +300,10 @@ app.whenReady().then(async () => {
     return error ? { ok: false, error } : { ok: true };
   });
   // Sessions that were working when the app quit carry on.
-  runtime.resumeInterrupted((projectId) => (registry.get(projectId) ? settings.project(projectId) : null));
+  runtime.resumeInterrupted(
+    (projectId) => (registry.get(projectId) ? settings.project(projectId) : null),
+    (session, prompt) => (session.cardId && session.role === "worker" ? workers.resume(session, prompt) : null),
+  );
 
   app.on("before-quit", () => {
     runtime.shutdown();

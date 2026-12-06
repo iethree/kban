@@ -778,3 +778,14 @@ textarea,
   margin: 0 !important;
   font-size: 12px !important;
 }
+
+.settings-text-row input {
+  flex: none;
+  width: 180px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+}

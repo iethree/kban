@@ -106,6 +106,17 @@ export class SessionStore {
     return row.total;
   }
 
+  setWorktree(sessionId: string, w: StoredWorktree | null) {
+    if (!w) return void this.db.prepare("DELETE FROM worktrees WHERE session_id = ?").run(sessionId);
+    this.db
+      .prepare("INSERT OR REPLACE INTO worktrees (session_id, path, branch, target) VALUES (?, ?, ?, ?)")
+      .run(sessionId, w.path, w.branch, w.target);
+  }
+
+  worktree(sessionId: string): StoredWorktree | null {
+    return (this.db.prepare("SELECT path, branch, target FROM worktrees WHERE session_id = ?").get(sessionId) as StoredWorktree | undefined) ?? null;
+  }
+
   logToolCall(call: { sessionId: string; toolUseId: string; tool: string; summary: string; ok: boolean; durationMs?: number }) {
     this.db
       .prepare(
@@ -124,6 +135,12 @@ export class SessionStore {
       }[]
     ).map((r) => ({ ...r, ok: !!r.ok }));
   }
+}
+
+export interface StoredWorktree {
+  path: string;
+  branch: string;
+  target: string;
 }
 
 /** Start of the local day containing `now`, for daily spending limits. */
