@@ -40,3 +40,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # kban CLI link (contains an editable board URL); .kanban is its name from before the rename
 .kban
 .kanban
+
+# Packaged desktop builds
+apps/desktop/release/

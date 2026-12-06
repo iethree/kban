@@ -2,22 +2,26 @@
   "name": "@kban/desktop",
   "private": true,
   "type": "module",
+  "version": "0.1.0",
   "main": "dist/main.cjs",
   "scripts": {
     "build": "bun scripts/build.ts",
-    "start": "bun scripts/build.ts && electron ."
+    "start": "bun scripts/build.ts && electron .",
+    "package": "bun scripts/package.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.337",
     "@kban/board-ui": "workspace:*",
     "@kban/client": "workspace:*",
     "@kban/shared": "workspace:*",
+    "electron-updater": "^6",
     "lucide-react": "^1.56.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "zod": "^4"
   },
   "devDependencies": {
-    "electron": "^45.6.1"
+    "electron": "^45.6.1",
+    "electron-builder": "^26"
   }
 }

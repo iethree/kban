@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, protocol, safeStorage, shell } from "electron";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -21,6 +22,7 @@ import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
 import { projectOverview } from "./overview";
 import { spendLabel, staleRunOps } from "./attention";
 import { Presence } from "./presence";
+import { startUpdateChecks } from "./updates";
 import { hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -142,6 +144,16 @@ function createWindow() {
   void win.loadURL(`${APP_ORIGIN}${startRoute}`);
 }
 
+/**
+ * In a packaged app, Claude Code's binary is unpacked next to the asar (scripts/package.ts), since
+ * a program inside an asar can't run. In development the SDK finds it in node_modules itself.
+ */
+function packagedClaudeCode(): string | undefined {
+  if (!app.isPackaged) return undefined;
+  const path = join(process.resourcesPath, "app.asar.unpacked", "node_modules", "@anthropic-ai", `claude-agent-sdk-darwin-${process.arch}`, "claude");
+  return existsSync(path) ? path : undefined;
+}
+
 app.whenReady().then(async () => {
   protocol.handle(APP_SCHEME, (request) => {
     const asset = resolveAsset(RENDERER, request.url);
@@ -230,6 +242,7 @@ app.whenReady().then(async () => {
     store: sessions,
     apiKey: () => settings.apiKey(),
     clientApp: `kban-desktop/${app.getVersion()}`,
+    pathToClaudeCodeExecutable: packagedClaudeCode(),
   });
   runtime.on((event) => broadcast("agent:event", event));
   const failure = (err: unknown) => {
@@ -434,7 +447,10 @@ app.whenReady().then(async () => {
     },
     projectTitle: (id) => (id === DIRECTOR_PROJECT_ID ? "Director" : (registry.get(id)?.title ?? null)),
   });
-  if (!smokeShot) presence.start();
+  if (!smokeShot) {
+    presence.start();
+    void startUpdateChecks();
+  }
 
   app.on("before-quit", (event) => {
     if (!smokeShot && !presence.confirmQuit()) return event.preventDefault();
