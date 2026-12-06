@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FolderGit2, FolderPlus, LayoutGrid, Plus, Settings } from "lucide-react";
+import { FolderPlus } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
@@ -7,10 +7,11 @@ import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo } from "../ip
 import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
 import { Overview } from "./Overview";
+import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
 
 export function App() {
-  const [sidebar, setSidebar] = useState(true);
+  const [collapsed, toggleSidebar] = useSidebarCollapsed();
   const [projects, setProjects] = useState<DesktopProject[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [folders, setFolders] = useState<FolderInfo[]>([]);
@@ -91,10 +92,10 @@ export function App() {
   useEffect(
     () =>
       kban.on("menu:command", (command) => {
-        if (command === "toggle-sidebar") setSidebar((open) => !open);
+        if (command === "toggle-sidebar") toggleSidebar();
         if (command === "add-project") void chooseFolder();
       }),
-    [chooseFolder],
+    [chooseFolder, toggleSidebar],
   );
   // A click on a notification or in the menu bar: show that session.
   useEffect(
@@ -110,53 +111,18 @@ export function App() {
   const project = projects?.find((p) => p.id === selected) ?? null;
 
   return (
-    <div className={`desk${sidebar ? "" : " is-sidebar-hidden"}`}>
-      <aside className="desk-sidebar" aria-label="Projects">
-        <div className="desk-titlebar" />
-        <div className="desk-section">
-          Projects
-          <button type="button" className="desk-section-action" onClick={() => void chooseFolder()} aria-label="Add project" title="Add Project…">
-            <Plus size={14} />
-          </button>
-        </div>
-        {projects?.length === 0 && <p className="desk-sidebar-empty">No projects yet.</p>}
-        <nav className="desk-projects">
-          {!!projects?.length && (
-            <button
-              type="button"
-              className={`desk-project${overview ? " is-active" : ""}`}
-              aria-current={overview ? "page" : undefined}
-              onClick={() => setOverview(true)}
-            >
-              <LayoutGrid size={15} strokeWidth={1.75} />
-              <span>All projects</span>
-            </button>
-          )}
-          {projects?.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className={`desk-project${!overview && p.id === selected ? " is-active" : ""}`}
-              aria-current={!overview && p.id === selected ? "page" : undefined}
-              onClick={() => select(p.id)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                void remove(p);
-              }}
-              title={p.repoPath}
-            >
-              <FolderGit2 size={15} strokeWidth={1.75} />
-              <span>{p.title}</span>
-            </button>
-          ))}
-        </nav>
-        <div className="desk-sidebar-footer">
-          <button type="button" className="desk-project" onClick={() => void kban.invoke("settings:open")}>
-            <Settings size={15} strokeWidth={1.75} />
-            <span>Settings</span>
-          </button>
-        </div>
-      </aside>
+    <div className={`desk${collapsed ? " is-sidebar-collapsed" : ""}`}>
+      <ProjectSidebar
+        projects={projects}
+        selected={selected}
+        overview={overview}
+        collapsed={collapsed}
+        onToggleCollapsed={toggleSidebar}
+        onSelect={select}
+        onOverview={() => setOverview(true)}
+        onAdd={() => void chooseFolder()}
+        onRemove={(p) => void remove(p)}
+      />
       <main className="desk-main">
         {/* A project draws its own title bar, with its name and status. */}
         {!project && !overview && <div className="desk-titlebar" />}

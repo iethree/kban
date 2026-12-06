@@ -6,6 +6,8 @@
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --sidebar-width: 232px;
+  /* Collapsed: wide enough that a title bar beside it clears the traffic lights. */
+  --sidebar-rail-width: 60px;
   --titlebar-height: 52px;
 }
 
@@ -38,8 +40,8 @@ textarea,
   overflow: hidden;
 }
 
-.desk.is-sidebar-hidden {
-  grid-template-columns: 0 minmax(0, 1fr);
+.desk.is-sidebar-collapsed {
+  grid-template-columns: var(--sidebar-rail-width) minmax(0, 1fr);
 }
 
 .desk-titlebar {
@@ -121,15 +123,120 @@ textarea,
   place-items: center;
   width: 20px;
   height: 20px;
+  /* No padding, or the button's own pushes the icon off the middle of its hover square. */
+  padding: 0;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--text-3);
 }
 
-.desk-section-action:hover {
+.desk-section-action:hover,
+.desk-section-action[aria-expanded="true"] {
   background: color-mix(in srgb, var(--text) 8%, transparent);
   color: var(--text);
+}
+
+.desk-sidebar-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 12px;
+}
+
+.desk-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.desk-sort {
+  position: relative;
+}
+
+.desk-sort-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 14%);
+}
+
+.desk-sort-menu button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.desk-sort-menu button:hover,
+.desk-sort-menu button:focus-visible {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  outline: none;
+}
+
+.desk-sort-check {
+  display: grid;
+  place-items: center;
+  width: 14px;
+}
+
+.desk-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin: 0 12px 6px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  color: var(--text-3);
+}
+
+.desk-search:focus-within {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.desk-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.desk-search input::placeholder {
+  color: var(--text-3);
+}
+
+.desk-search-clear {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  color: var(--bg);
 }
 
 .desk-projects {
@@ -158,6 +265,34 @@ textarea,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.desk-project-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Green: workers running. Blue: work finished since the user last opened the project. */
+.desk-project .desk-project-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.desk-project .desk-project-dot.is-unseen {
+  background: var(--accent);
+}
+
+/* Where a dragged project lands. */
+.desk-project.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.desk-project.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .desk-project:hover {
@@ -320,11 +455,6 @@ textarea,
   border-bottom: 1px solid var(--border);
 }
 
-.is-sidebar-hidden .desk-project-bar {
-  /* Clear the traffic lights. */
-  padding-left: 84px;
-}
-
 .desk-project-name {
   flex: 1;
   min-width: 0;
@@ -371,6 +501,60 @@ textarea,
 
 .desk-sidebar-footer .desk-project {
   width: 100%;
+}
+
+/* -- Collapsed sidebar: a rail of monograms ---------------------------------- */
+
+.desk-sidebar.is-collapsed .desk-section {
+  justify-content: center;
+  padding: 4px 0 6px;
+}
+
+.desk-sidebar.is-collapsed .desk-projects,
+.desk-sidebar.is-collapsed .desk-sidebar-footer {
+  align-items: center;
+  padding: 0 8px;
+}
+
+.desk-sidebar.is-collapsed .desk-sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-bottom: 8px;
+}
+
+.desk-sidebar.is-collapsed .desk-project {
+  justify-content: center;
+  width: 36px;
+  height: 32px;
+  padding: 0;
+}
+
+.desk-project .desk-project-monogram {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  overflow: visible;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.desk-project.is-active .desk-project-monogram {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  color: var(--text);
+}
+
+.desk-project-monogram .desk-project-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  margin: 0;
 }
 
 /* -- Settings ---------------------------------------------------------------- */
