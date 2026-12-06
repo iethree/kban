@@ -862,6 +862,115 @@ textarea,
   font-variant-numeric: tabular-nums;
 }
 
+/* Context, 5-hour and weekly usage as rings, outside in; the numbers pop up on hover or focus. */
+.usage-meter {
+  position: relative;
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 50%;
+  outline: none;
+}
+
+.usage-meter:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.usage-rings {
+  display: block;
+  flex: none;
+}
+
+.usage-track,
+.usage-arc {
+  fill: none;
+  stroke-width: 2;
+}
+
+.usage-track {
+  stroke: var(--border);
+}
+
+.usage-track.is-faint {
+  opacity: 0.5;
+}
+
+.usage-arc {
+  stroke: var(--text-2);
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.4s ease;
+}
+
+.usage-arc.is-warning,
+.usage-pct.is-warning {
+  color: var(--amber);
+  stroke: var(--amber);
+}
+
+.usage-arc.is-critical,
+.usage-pct.is-critical {
+  color: var(--danger);
+  stroke: var(--danger);
+}
+
+.usage-pop {
+  position: absolute;
+  right: -4px;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  width: 230px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.usage-meter:hover .usage-pop,
+.usage-meter:focus-visible .usage-pop {
+  display: flex;
+}
+
+.usage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-label {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.usage-label small {
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.usage-pct {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-note {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .usage-arc {
+    transition: none;
+  }
+}
+
 .chat-composer {
   display: flex;
   align-items: flex-end;

@@ -11,10 +11,12 @@ import { NO_CHOICE, type ModelChoice } from "../src/ipc/models";
  * Plays Claude Code: for each user message it optionally asks to use a tool (through canUseTool),
  * then reports a result costing $0.10 more than the last.
  */
-function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
-  const calls: { options: Options; prompts: string[]; closed: boolean; interrupted: number; modes: string[]; switches: unknown[] }[] = [];
+type Script = { askTool?: string; failAuth?: boolean; usage?: unknown; rateLimit?: unknown };
+
+function fakeQuery(script: Script = {}) {
+  const calls: { options: Options; prompts: string[]; closed: boolean; interrupted: number; modes: string[]; switches: unknown[]; usageReads: number }[] = [];
   const query: QueryFn = ({ prompt, options }) => {
-    const call = { options: options!, prompts: [] as string[], closed: false, interrupted: 0, modes: [] as string[], switches: [] as unknown[] };
+    const call = { options: options!, prompts: [] as string[], closed: false, interrupted: 0, modes: [] as string[], switches: [] as unknown[], usageReads: 0 };
     calls.push(call);
     let cost = 0;
     async function* run(): AsyncGenerator<SDKMessage, void> {
@@ -37,6 +39,7 @@ function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
           continue;
         }
         cost += 0.1;
+        if (script.rateLimit) yield { type: "rate_limit_event", rate_limit_info: script.rateLimit } as unknown as SDKMessage;
         yield { type: "result", subtype: "success", total_cost_usd: cost, session_id: options!.sessionId ?? options!.resume } as unknown as SDKMessage;
       }
     }
@@ -49,13 +52,19 @@ function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
       close: () => {
         call.closed = true;
       },
+      ...(script.usage !== undefined && {
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+          call.usageReads++;
+          return script.usage;
+        },
+      }),
     });
     return gen;
   };
   return { query, calls };
 }
 
-function setup(script: { askTool?: string; failAuth?: boolean } = {}, claude: string | null = "/usr/local/bin/claude", defaults: ModelChoice = NO_CHOICE) {
+function setup(script: Script = {}, claude: string | null = "/usr/local/bin/claude", defaults: ModelChoice = NO_CHOICE, now?: () => number) {
   const db = new Database(":memory:");
   migrate(db);
   const store = new SessionStore(db);
@@ -67,6 +76,7 @@ function setup(script: { askTool?: string; failAuth?: boolean } = {}, claude: st
     claudeExecutable: () => claude,
     clientApp: "kban-desktop/test",
     defaults: () => defaults,
+    ...(now && { now }),
     newId: () => `00000000-0000-4000-8000-00000000000${++n}`,
   });
   const events: RuntimeEvent[] = [];
@@ -254,6 +264,60 @@ test("an API error fails the session with a readable reason", async () => {
   const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "hi", settings });
   await settle();
   expect(store.get(s.id)).toMatchObject({ state: "failed", error: expect.stringContaining("isn't signed in") });
+});
+
+const usage = {
+  rate_limits_available: true,
+  rate_limits: { five_hour: { utilization: 42, resets_at: "2026-12-06T20:00:00Z" }, seven_day: { utilization: 12, resets_at: null } },
+};
+
+test("the plan's limits come from rate limit events, then Claude Code's usage data after a turn", async () => {
+  let clock = 1_000_000;
+  const { runtime, calls, events } = setup({ usage, rateLimit: { status: "allowed", rateLimitType: "seven_day", utilization: 0.1 } }, undefined, undefined, () => clock);
+  const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "hi", settings });
+  await settle();
+  const plans = events.flatMap((e) => (e.type === "plan" ? [e.plan] : []));
+  expect(plans[0]).toMatchObject({ weekly: { percent: 10 } });
+  expect(plans.at(-1)).toMatchObject({ available: true, fiveHour: { percent: 42, resetsAt: Date.parse("2026-12-06T20:00:00Z") }, weekly: { percent: 12 } });
+  expect(runtime.planUsage()).toEqual(plans.at(-1)!);
+  expect(calls[0]!.usageReads).toBe(1);
+
+  // Read at most once a minute.
+  runtime.send(s.id, "again");
+  await settle();
+  expect(calls[0]!.usageReads).toBe(1);
+  clock += 61_000;
+  runtime.send(s.id, "and again");
+  await settle();
+  expect(calls[0]!.usageReads).toBe(2);
+  expect(calls).toHaveLength(1);
+});
+
+test("with no session running, the plan's limits are read through a short-lived Claude Code", async () => {
+  let clock = 1_000_000;
+  const { runtime, calls } = setup({ usage }, undefined, undefined, () => clock);
+  expect(runtime.planUsage()).toBeNull();
+  await settle();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.options).toMatchObject({ persistSession: false, settingSources: [], pathToClaudeCodeExecutable: "/usr/local/bin/claude" });
+  expect(calls[0]!.prompts).toEqual([]);
+  expect(calls[0]!.closed).toBe(true);
+  expect(runtime.planUsage()).toMatchObject({ fiveHour: { percent: 42 } });
+  // Fresh enough: not read again.
+  await settle();
+  expect(calls).toHaveLength(1);
+  clock += 6 * 60_000;
+  runtime.planUsage();
+  await settle();
+  expect(calls).toHaveLength(2);
+});
+
+test("an older Claude Code without usage data leaves the plan unknown", async () => {
+  const { runtime, events } = setup();
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "hi", settings });
+  await settle();
+  expect(events.some((e) => e.type === "plan")).toBe(false);
+  expect(runtime.planUsage()).toBeNull();
 });
 
 test("summarizeTool", () => {

@@ -9,6 +9,8 @@ import type {
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionMode, ProjectSettings } from "../../ipc/contract";
+import { homedir } from "node:os";
+import { applyRateLimitInfo, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, resolveChoice, type EffortLevel, type ModelChoice } from "../../ipc/models";
 import { startOfDay, type SessionRecord, type SessionRole, type SessionState, type SessionStore } from "./store";
 
@@ -43,7 +45,13 @@ export type RuntimeEvent =
   | { type: "message"; sessionId: string; message: SDKMessage }
   | { type: "state"; session: SessionRecord }
   | { type: "approval"; approval: Approval }
-  | { type: "approval-done"; approvalId: string; sessionId: string };
+  | { type: "approval-done"; approvalId: string; sessionId: string }
+  /** The claude.ai plan's 5-hour and weekly limits changed. */
+  | { type: "plan"; plan: PlanUsage };
+
+/** The plan's limits are read again at most this often, and when asked for after this long. */
+export const PLAN_REFRESH_MS = 60_000;
+export const PLAN_STALE_MS = 5 * 60_000;
 
 export interface StartOptions {
   projectId: string;
@@ -130,6 +138,9 @@ export class AgentRuntime {
   /** Sessions that asked the user something: their turn ends as "needs-you", not "idle". */
   private held = new Set<string>();
   private listeners = new Set<(event: RuntimeEvent) => void>();
+  private plan: PlanUsage | null = null;
+  private planRead: Promise<void> | null = null;
+  private planReadAt = 0;
 
   constructor(
     private readonly deps: {
@@ -347,6 +358,73 @@ export class AgentRuntime {
     return after;
   }
 
+  /**
+   * The claude.ai plan's 5-hour and weekly limits, as last read; null until they have been. When
+   * they're older than PLAN_STALE_MS this reads them again, and the answer follows as a "plan" event.
+   */
+  planUsage(): PlanUsage | null {
+    const now = (this.deps.now ?? Date.now)();
+    if (!this.plan || now - this.plan.updatedAt > PLAN_STALE_MS) void this.refreshPlan();
+    return this.plan;
+  }
+
+  /**
+   * Asks Claude Code for the plan's limits: through a running session if there is one, else through
+   * a short-lived Claude Code that sends nothing to the model. At most once per PLAN_REFRESH_MS.
+   */
+  refreshPlan(through?: Query): Promise<void> {
+    const now = this.deps.now ?? Date.now;
+    if (this.planRead) return this.planRead;
+    if (now() - this.planReadAt < PLAN_REFRESH_MS) return Promise.resolve();
+    this.planReadAt = now();
+    const query = through ?? [...this.live.values()][0]?.query;
+    this.planRead = (async () => {
+      try {
+        const raw = query ? await readPlan(query) : await this.readPlanAside();
+        const plan = planFromUsageResponse(raw, now());
+        if (plan) this.setPlan(plan);
+      } catch (err) {
+        // An older Claude Code, or it couldn't reach claude.ai: keep what was known.
+        console.warn("Couldn't read the plan's usage limits", err);
+      } finally {
+        this.planRead = null;
+      }
+    })();
+    return this.planRead;
+  }
+
+  private async readPlanAside(): Promise<unknown> {
+    const claude = this.deps.claudeExecutable();
+    if (!claude) return null;
+    const inbox = new Inbox();
+    const query = this.deps.query({
+      prompt: inbox,
+      options: {
+        cwd: homedir(),
+        pathToClaudeCodeExecutable: claude,
+        persistSession: false,
+        settingSources: [],
+        env: { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: this.deps.clientApp },
+      },
+    });
+    // Drained so the SDK keeps reading Claude Code's output, which carries the answer.
+    void (async () => {
+      for await (const _ of query);
+    })().catch(() => {});
+    try {
+      return await readPlan(query);
+    } finally {
+      inbox.close();
+      query.close();
+    }
+  }
+
+  private setPlan(plan: PlanUsage | null) {
+    if (!plan || plan === this.plan) return;
+    this.plan = plan;
+    this.emit({ type: "plan", plan });
+  }
+
   /** Ends the session's process. It can be resumed later from its transcript. */
   stop(sessionId: string) {
     const live = this.live.get(sessionId);
@@ -400,7 +478,10 @@ export class AgentRuntime {
     try {
       for await (const message of live.query) {
         this.emit({ type: "message", sessionId: id, message });
-        if (message.type === "result") {
+        if (message.type === "rate_limit_event") {
+          this.setPlan(applyRateLimitInfo(this.plan, message.rate_limit_info, (this.deps.now ?? Date.now)()));
+        } else if (message.type === "result") {
+          void this.refreshPlan(live.query);
           this.deps.store.setCost(id, live.costBase + message.total_cost_usd);
           if (message.subtype === "error_max_budget_usd") this.setState(id, "failed", "Stopped at the session's spending limit.");
           else if (message.subtype !== "success") this.setState(id, "failed", message.errors?.join("\n") || message.subtype);
@@ -449,6 +530,20 @@ export class AgentRuntime {
 
   private emit(event: RuntimeEvent) {
     for (const listener of this.listeners) listener(event);
+  }
+}
+
+/** Claude Code's /usage data, given up on after 15 seconds. */
+async function readPlan(query: Query): Promise<unknown> {
+  if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== "function") return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Claude Code didn't answer.")), 15_000);
+  });
+  try {
+    return await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

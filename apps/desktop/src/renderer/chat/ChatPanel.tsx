@@ -7,6 +7,7 @@ import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { kban } from "../bridge";
 import { toolLabel, toolPath, type ChatItem } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
+import { UsageMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
 
 /** The project's agent sessions, and a chat with the one picked: streaming replies, tool calls and approvals. */
@@ -108,6 +109,8 @@ export function ChatPanel({
           <SessionList sessions={sessions} onOpen={setSelected} />
           <div className="chat-controls">
             <ModelPicker value={choice} inherited={defaults} onChange={(patch) => setChoice((c) => ({ ...c, ...patch }))} />
+            <span className="chat-header-fill" />
+            <UsageMeter context={null} />
           </div>
           <Composer placeholder={placeholder} busy={false} onSend={(text) => void start(text)} />
         </>
@@ -148,7 +151,7 @@ function SessionChat({
   defaults: ModelChoice;
   onFork: (at?: string) => void;
 }) {
-  const { chat, record, approvals, send } = useSession(session);
+  const { chat, record, approvals, context, send } = useSession(session);
   const current = record ?? session;
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -192,6 +195,7 @@ function SessionChat({
           onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
         />
         <span className="chat-header-fill" />
+        <UsageMeter context={context} />
         {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void open(".")} title="Open the repository">
           <ExternalLink size={13} />

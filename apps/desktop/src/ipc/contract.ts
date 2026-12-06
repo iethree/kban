@@ -6,8 +6,9 @@ import type { SessionRecord } from "../main/agents/store";
 import type { SupervisorState } from "../main/agents/supervisor";
 import type { OverviewColumn, ProjectOverview } from "../main/overview";
 import type { EffortLevel, ModelChoice } from "./models";
+import type { PlanUsage } from "./usage";
 
-export type { ConnectionState, EffortLevel, ModelChoice };
+export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
 
 /**
  * The typed boundary between the renderer and the main process. The renderer can only call the
@@ -62,6 +63,8 @@ export interface MainApi {
   "agents:setModel": (sessionId: string, patch: Partial<ModelChoice>) => SessionRecord | null;
   /** Every project with what its agents are doing, for the all-projects board. Connects every board. */
   "overview:get": () => ProjectOverview[];
+  /** The claude.ai plan's 5-hour and weekly limits, as last read (null: not yet). Fresh ones follow as a "plan" agent event. */
+  "agents:planUsage": () => PlanUsage | null;
   /** What the project's agents spent today, and the daily limit, for the title bar. */
   "agents:spend": (projectId: string) => { today: number; dailyBudget: number | null; label: string };
   /** The project's supervisor: stopped, running or paused. Changes follow as `supervisor:state`. */
@@ -213,6 +216,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:setModel",
   "overview:get",
   "agents:spend",
+  "agents:planUsage",
   "supervisor:state",
   "supervisor:play",
   "supervisor:pause",

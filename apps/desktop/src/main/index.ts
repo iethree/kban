@@ -405,6 +405,7 @@ app.whenReady().then(async () => {
     return sdk.getSessionMessages(id, { dir: session.cwd });
   });
   handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
+  handle("agents:planUsage", () => runtime.planUsage());
   handle("app:openPath", async (projectId, path) => {
     const project = registry.get(projectId);
     if (!project) return { ok: false, error: "That project isn't in the app." };
