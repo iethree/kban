@@ -7,7 +7,7 @@ it through the `kban` CLI or a plain HTTP API.
 
 Only the id in a project URL matters. The name before it is a slug of the project title that follows
 renames, and `/p/<id>` works too. Project ids are UUIDs internally (they name the Durable Object); URLs
-show a 22-character, case-sensitive base62 encoding of the same 128 bits (`src/shared/ids.ts`), and every
+show a 22-character, case-sensitive base62 encoding of the same 128 bits (`packages/shared/src/ids.ts`), and every
 page and API route accepts either form.
 
 ## Command-line interface
@@ -198,7 +198,7 @@ Card ops accept a card number (`12` or `"#12"`) as the `id`, and `column` names 
 without overwriting anyone's edits. `POST /ops` returns the project `url` and each card's `number`.
 
 The app is client-side, so the Worker also makes its pages useful without a browser
-(`src/worker/pages.ts`). The home page and project pages include `<link rel="alternate">` tags and a
+(`apps/worker/src/pages.ts`). The home page and project pages include `<link rel="alternate">` tags and a
 short, visually hidden note (React replaces it on load) that leads with the CLI install and commands
 for that page, including `kban show` / `kban doc` when a card or document is open, then the HTTP
 endpoints. Requesting any of them with `Accept: text/markdown` returns the relevant `llms.txt`, or the
@@ -231,7 +231,7 @@ Deploys to https://kban.dev as a Workers custom domain (see `routes` in `wrangle
 `kban.dev` and `infopanel.org` zones must be on the same Cloudflare account.
 
 The app used to live on https://kanban.infopanel.org, which still points at the Worker and forwards
-everything to kban.dev (`src/worker/moved.ts`):
+everything to kban.dev (`apps/worker/src/moved.ts`):
 
 - API calls, the installer and the CLI download get a `308` redirect, which keeps the method and body.
   The CLI also reads old URLs in config files as kban.dev, and old installs update to a copy that
@@ -242,22 +242,26 @@ everything to kban.dev (`src/worker/moved.ts`):
 
 ## How it works
 
-- **`src/worker/index.ts`**: routes `/api/p/<id>/…` to the project's Durable Object, serves `/llms.txt`,
+The repository is a Bun workspace. `packages/` holds code shared between apps, and `apps/` holds the
+things that run: the web app, the Worker and the CLI. Each package's tests live in its own `test/`
+folder, and `bun test` at the root runs them all.
+
+- **`apps/worker/src/index.ts`**: routes `/api/p/<id>/…` to the project's Durable Object, serves `/llms.txt`,
   the CLI (`/kban.js`) and its installer (`/install`), and adds agent hints to `/p/…` pages.
   Everything else is served from static assets with SPA fallback.
-- **`src/worker/project-room.ts`**: one Durable Object per project. Stores the project in SQLite
+- **`apps/worker/src/project-room.ts`**: one Durable Object per project. Stores the project in SQLite
   (metadata in one row, one row per card and per document), relays edits over hibernatable WebSockets,
   and serves the HTTP API. Key hashes live in their own table, outside the document that's synced to
   browsers, and every request is checked against them.
-- **`src/worker/llms.ts`**, **`pages.ts`**, **`cli.ts`**: the `llms.txt` files, page markup for agents,
+- **`apps/worker/src/llms.ts`**, **`pages.ts`**, **`cli.ts`**: the `llms.txt` files, page markup for agents,
   and serving the CLI.
-- **`src/shared/reducer.ts`**: a pure, deterministic `applyOp(doc, op)` that the server and the
+- **`packages/shared/src/reducer.ts`**: a pure, deterministic `applyOp(doc, op)` that the server and the
   browser share. Clients apply their edits optimistically, the server orders them, and clients
   rebase any still-pending edits on top of what the server confirms. Ops are idempotent, so
   unacknowledged edits are simply resent after a reconnect.
-- **`src/client`**: React + dnd-kit, bundled by Bun into `dist/`. Recently visited projects are kept
+- **`apps/web`**: React + dnd-kit, bundled by Bun into `dist/`. Recently visited projects are kept
   in `localStorage`.
-- **`src/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
+- **`apps/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
   `dist/kban.js`; the Worker fills in its own origin as the default server when serving it.
 
 ## Import / export format

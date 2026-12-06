@@ -4,7 +4,7 @@ import { $ } from "bun";
 await $`rm -rf dist`;
 
 const result = await Bun.build({
-  entrypoints: ["./src/client/index.html"],
+  entrypoints: ["./apps/web/src/index.html"],
   outdir: "./dist",
   minify: true,
   // The Markdown editor is loaded on demand, in its own chunk.
@@ -24,7 +24,7 @@ if (!result.success) {
 // without a file extension. The Worker serves it at /kban.js (filling in its origin) and the
 // /install script puts it on the user's PATH.
 const cli = await Bun.build({
-  entrypoints: ["./src/cli/main.ts"],
+  entrypoints: ["./apps/cli/src/main.ts"],
   target: "node",
   format: "cjs",
   banner: "#!/usr/bin/env node",
@@ -36,7 +36,7 @@ if (!cli.success) {
 await Bun.write("dist/kban.js", cli.outputs[0]!);
 console.log(`  dist/kban.js  ${(cli.outputs[0]!.size / 1024).toFixed(1)} KB`);
 
-const fonts = "node_modules/@fontsource-variable/inter/files";
+const fonts = "apps/web/node_modules/@fontsource-variable/inter/files";
 await Bun.write("dist/fonts/inter-latin.woff2", Bun.file(`${fonts}/inter-latin-wght-normal.woff2`));
 await Bun.write("dist/fonts/inter-latin-ext.woff2", Bun.file(`${fonts}/inter-latin-ext-wght-normal.woff2`));
 

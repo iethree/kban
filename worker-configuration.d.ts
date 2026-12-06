@@ -3,11 +3,11 @@
 // Runtime types generated with workerd@1.20261006.1 2026-09-01
 interface __BaseEnv_Env {
 	ASSETS: Fetcher;
-	PROJECTS: DurableObjectNamespace<import("./src/worker/index").ProjectRoom>;
+	PROJECTS: DurableObjectNamespace<import("./apps/worker/src/index").ProjectRoom>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
-		mainModule: typeof import("./src/worker/index");
+		mainModule: typeof import("./apps/worker/src/index");
 		durableNamespaces: "ProjectRoom";
 	}
 	interface Env extends __BaseEnv_Env {}

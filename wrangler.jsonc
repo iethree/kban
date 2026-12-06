@@ -1,12 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "kanban",
-  "main": "src/worker/index.ts",
+  "main": "apps/worker/src/index.ts",
   "compatibility_date": "2026-09-01",
   "observability": { "enabled": true },
   // Requires the kban.dev and infopanel.org zones to be on the same Cloudflare account.
   // Wrangler creates the DNS records and certificates on deploy.
-  // kanban.infopanel.org is the old host: the Worker forwards it to kban.dev (see src/worker/moved.ts).
+  // kanban.infopanel.org is the old host: the Worker forwards it to kban.dev (see apps/worker/src/moved.ts).
   "routes": [
     { "pattern": "kban.dev", "custom_domain": true },
     { "pattern": "kanban.infopanel.org", "custom_domain": true }
@@ -14,7 +14,7 @@
   // The frontend is bundled by Bun into ./dist before every dev/deploy.
   "build": {
     "command": "bun run build:client",
-    "watch_dir": ["src/client", "src/shared", "src/cli"]
+    "watch_dir": ["apps/web/src", "apps/cli/src", "packages/shared/src"]
   },
   "assets": {
     "directory": "./dist",
