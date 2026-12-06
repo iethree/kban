@@ -124,9 +124,9 @@ export function StatsView({
   );
 }
 
-// -- pieces ---------------------------------------------------------------------
+// -- pieces (also used by the web app's site-wide /stats page) ---------------------
 
-function ChartCard({
+export function ChartCard({
   title,
   subtitle,
   legend,
@@ -153,7 +153,7 @@ function ChartCard({
   );
 }
 
-const LegendKey = ({ className, children }: { className: string; children: ReactNode }) => (
+export const LegendKey = ({ className, children }: { className: string; children: ReactNode }) => (
   <span className="legend-key">
     <span className={`legend-swatch ${className}`} aria-hidden />
     {children}
@@ -184,7 +184,7 @@ function useCountUp(target: number | null, duration = 700): number | null {
   return shown;
 }
 
-function StatTile({
+export function StatTile({
   label,
   value,
   delta,
@@ -222,7 +222,7 @@ function StatTile({
   );
 }
 
-function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
+export function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
   const ref = useRef<T>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -237,7 +237,7 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] 
 }
 
 /** A clean axis maximum (1, 2, 5 × 10ⁿ steps) and its ticks. */
-function niceTicks(max: number, count = 4): number[] {
+export function niceTicks(max: number, count = 4): number[] {
   if (max <= 0) return [0, 1];
   const raw = max / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -246,10 +246,10 @@ function niceTicks(max: number, count = 4): number[] {
   return Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step);
 }
 
-const fmtDay = (t: number) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+export const fmtDay = (t: number) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 
 /** Indices to label along an x-axis of `n` points, about every 80px. */
-function labelIndices(n: number, width: number): number[] {
+export function labelIndices(n: number, width: number): number[] {
   const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(width / 80))));
   const out: number[] = [];
   for (let i = n - 1; i >= 0; i -= every) out.unshift(i);
@@ -259,7 +259,7 @@ function labelIndices(n: number, width: number): number[] {
 const M = { top: 14, right: 40, bottom: 26, left: 34 };
 const HEIGHT = 220;
 
-function Tooltip({ x, width, children }: { x: number; width: number; children: ReactNode }) {
+export function Tooltip({ x, width, children }: { x: number; width: number; children: ReactNode }) {
   const left = Math.min(Math.max(x, 70), width - 70);
   return (
     <div className="chart-tooltip" style={{ left }} role="status">

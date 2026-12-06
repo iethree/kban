@@ -253,6 +253,10 @@ folder, and `bun test` at the root runs them all.
   (metadata in one row, one row per card and per document), relays edits over hibernatable WebSockets,
   and serves the HTTP API. Key hashes live in their own table, outside the document that's synced to
   browsers, and every request is checked against them.
+- **`apps/worker/src/stats-room.ts`**: one Durable Object that every project reports its size and daily
+  edit and request counts to (by Durable Object id, never by link), at most every five minutes, from an
+  alarm. It backs the unlisted, public `/stats` page and `/api/stats`, which is cached for five minutes.
+  Projects appear there once they're opened or edited after the registry was deployed.
 - **`apps/worker/src/llms.ts`**, **`pages.ts`**, **`cli.ts`**: the `llms.txt` files, page markup for agents,
   and serving the CLI.
 - **`packages/shared/src/reducer.ts`**: a pure, deterministic `applyOp(doc, op)` that the server and the

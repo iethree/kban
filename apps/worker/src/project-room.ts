@@ -7,13 +7,17 @@ import type { ClientMessage, Doc, Op, ServerMessage } from "@kban/shared/types";
 import { KEY_CLOSE_CODE, KEY_HEADER, KEY_RE, OLD_KEY_HEADER, PUBLIC_ACCESS, generateKey, hashKey, keyHint, type KeyInfo, type PublicAccess } from "@kban/shared/keys";
 import { exportDoc, importDoc, newId, sanitizeOp } from "@kban/shared/validate";
 import { projectPath } from "@kban/shared/urls";
+import { dayOf, type DayCounts, type ProjectReport } from "@kban/shared/site-stats";
 import { guessColumnIcons } from "./icon-guess";
 import { documentMarkdown, projectLlmsTxt } from "./llms";
+import { statsRoom } from "./stats-room";
 
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 const MAX_HTTP_OPS = 100;
 /** Activity rows kept per project; older ones are pruned. */
 const MAX_ACTIVITY = 10_000;
+/** How long usage counts wait before they're sent to the /stats registry, so a busy project reports a few times an hour. */
+const STATS_FLUSH_MS = 5 * 60_000;
 
 type Row = { id: string; data: string };
 type Obj = Record<string, unknown>;
@@ -31,6 +35,8 @@ export class ProjectRoom extends DurableObject<Env> {
   private version = 0;
   /** `columnId:name` pairs with a guess in flight, so repeated triggers don't ask twice. */
   private guessing = new Set<string>();
+  /** Usage counts not yet sent to the stats registry, by day; mirrored in meta so eviction doesn't lose them. */
+  private pendingStats: Record<number, DayCounts> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -153,6 +159,8 @@ export class ProjectRoom extends DurableObject<Env> {
     this.save(prev, next);
     this.broadcast({ t: "op", opId, op, at, version: this.version });
     this.record(describeOp(prev, next, op), at, user);
+    // Icon guesses happen on their own when a project loads; they aren't anyone using it.
+    if (op.type !== "guessColumnIcon") this.countUsage({ [user]: 1 });
     if (op.type === "init" || op.type === "addColumn" || op.type === "renameColumn" || op.type === "setColumnIcon") {
       this.guessIcons();
     }
@@ -185,6 +193,52 @@ export class ProjectRoom extends DurableObject<Env> {
         for (const tag of tags) this.guessing.delete(tag);
       });
     this.ctx.waitUntil(work);
+  }
+
+  // -- usage stats ----------------------------------------------------------
+
+  private loadPendingStats(): Record<number, DayCounts> {
+    if (this.pendingStats) return this.pendingStats;
+    const row = this.sql.exec<{ value: string }>(`SELECT value FROM meta WHERE key = 'stats_pending'`).toArray()[0];
+    return (this.pendingStats = row ? JSON.parse(row.value) : {});
+  }
+
+  /** Adds to today's usage counts and makes sure an alarm will send them to the /stats registry. */
+  private countUsage(counts: Partial<DayCounts>, day = dayOf(Date.now())) {
+    const pending = this.loadPendingStats();
+    const first = Object.keys(pending).length === 0;
+    const c = (pending[day] ??= { user: 0, agent: 0, requests: 0 });
+    c.user += counts.user ?? 0;
+    c.agent += counts.agent ?? 0;
+    c.requests += counts.requests ?? 0;
+    this.sql.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('stats_pending', ?)`, JSON.stringify(pending));
+    // Counts are only ever pending while an alarm is set: the alarm clears them, or puts them back and sets another.
+    if (first) void this.ctx.storage.setAlarm(Date.now() + STATS_FLUSH_MS);
+  }
+
+  /** Sends pending usage counts, with the project's current size, to the /stats registry. */
+  override async alarm() {
+    const days = this.loadPendingStats();
+    if (!Object.keys(days).length) return;
+    this.pendingStats = {};
+    this.sql.exec(`DELETE FROM meta WHERE key = 'stats_pending'`);
+    const doc = this.load();
+    const report: ProjectReport = {
+      id: this.ctx.id.toString(),
+      initialized: doc.initialized,
+      createdAt: doc.createdAt,
+      bytes: this.sql.databaseSize,
+      cards: Object.keys(doc.cards).length,
+      documents: Object.keys(doc.documents).length,
+      protected: this.hasKeys(),
+      days,
+    };
+    try {
+      await statsRoom(this.env).report(report);
+    } catch (err) {
+      console.error("Stats report failed:", err);
+      for (const [day, counts] of Object.entries(days)) this.countUsage(counts, Number(day));
+    }
   }
 
   // -- keys -----------------------------------------------------------------
@@ -311,6 +365,7 @@ export class ProjectRoom extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const [, , , projectId, action = "", itemId] = url.pathname.split("/");
+    this.countUsage({ requests: 1 });
 
     if (action === "ws") {
       const { 0: client, 1: server } = new WebSocketPair();
@@ -383,6 +438,7 @@ export class ProjectRoom extends DurableObject<Env> {
         this.save(prev, next);
         this.broadcast({ t: "reset", doc: next, version: this.version });
         this.record([{ kind: "project.imported", title: next.title }], Date.now(), actorOf(request));
+        this.countUsage({ [actorOf(request)]: 1 });
         this.guessIcons();
         return Response.json({ ok: true });
       }
@@ -485,6 +541,7 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    this.countUsage({ requests: 1 });
     if (typeof raw !== "string") return;
     let msg: ClientMessage;
     try {

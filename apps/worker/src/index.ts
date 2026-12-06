@@ -5,8 +5,13 @@ import { installScript, serveCli } from "./cli";
 import { rootLlmsTxt } from "./llms";
 import { HANDOVER_PATH, fromMovedHost, receiveHandover } from "./moved";
 import { agentLinks, prefersMarkdown, rewriteHomePage, rewriteProjectPage } from "./pages";
+import { statsRoom } from "./stats-room";
 
 export { ProjectRoom } from "./project-room";
+export { StatsRoom } from "./stats-room";
+
+/** How long the public /api/stats answer is cached at the edge, so the page can't be used to hammer the registry. */
+const STATS_CACHE_SECONDS = 300;
 
 const ROUTE = /^\/api\/p\/([^/]+)(?:\/(ws|export|import|ops|activity|keys|access|llms\.txt|(?:documents|keys)\/[A-Za-z0-9_-]{1,64}))?\/?$/;
 
@@ -38,7 +43,7 @@ function withPrivacyHeaders(res: Response, pathname: string): Response {
   if (res.status === 101) return res;
   const headers = new Headers(res.headers);
   if (!headers.has("Referrer-Policy")) headers.set("Referrer-Policy", "same-origin");
-  if (pathname.startsWith("/p/") || pathname.startsWith("/api/")) headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  if (pathname.startsWith("/p/") || pathname.startsWith("/api/") || pathname === "/stats") headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
@@ -77,6 +82,13 @@ async function route(request: Request, env: Env): Promise<Response> {
     return markdown(rootLlmsTxt(url.origin));
   }
 
+  if (url.pathname === "/api/stats") {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return Response.json({ error: "Use GET" }, { status: 405, headers: { Allow: "GET" } });
+    }
+    return siteStats(request, env);
+  }
+
   const match = url.pathname.match(ROUTE);
   if (match) {
     const [, projectId, action = ""] = match;
@@ -95,6 +107,11 @@ async function route(request: Request, env: Env): Promise<Response> {
     const stub = env.PROJECTS.get(env.PROJECTS.idFromName(id));
     // Normalise the path so the Durable Object always sees /api/p/<uuid>/<action>.
     return stub.fetch(new Request(new URL(`/api/p/${id}/${action}${url.search}`, url.origin), request));
+  }
+
+  // The unlisted stats page is part of the app; it's served here only so it gets a noindex header.
+  if (url.pathname === "/stats" && (request.method === "GET" || request.method === "HEAD")) {
+    return env.ASSETS.fetch(new Request(new URL("/", url.origin), request));
   }
 
   if (url.pathname.startsWith("/api/")) {
@@ -121,6 +138,18 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   return env.ASSETS.fetch(request);
+}
+
+/** Site-wide usage numbers for the unlisted /stats page; public, and cached for a few minutes. */
+async function siteStats(request: Request, env: Env): Promise<Response> {
+  const cache = caches.default;
+  const key = new Request(new URL("/api/stats", request.url));
+  const hit = await cache.match(key);
+  if (hit) return hit;
+  const stats = await statsRoom(env).snapshot();
+  const res = Response.json(stats, { headers: { "Cache-Control": `public, max-age=${STATS_CACHE_SECONDS}` } });
+  await cache.put(key, res.clone());
+  return res;
 }
 
 const markdown = (body: string) => new Response(body, { headers: { "Content-Type": "text/markdown; charset=utf-8", Vary: "Accept" } });
