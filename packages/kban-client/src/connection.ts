@@ -16,6 +16,11 @@ export interface ConnectionState {
   keyProblem: "required" | "invalid" | null;
   /** No key, on a protected project that lets people without one look but not edit. */
   readOnly: boolean;
+  /**
+   * The server turned down this client's last edit, and why (`code` such as "project_full"). The
+   * edit has been undone. Cleared once one of this client's edits goes through again.
+   */
+  rejected: { error: string; code?: string } | null;
 }
 
 export interface ConnectionOptions {
@@ -51,6 +56,7 @@ export class ProjectConnection {
     pendingCount: 0,
     keyProblem: null,
     readOnly: false,
+    rejected: null,
   };
   private confirmed: Doc | null = null;
   private pending: Pending[] = [];
@@ -176,12 +182,16 @@ export class ProjectConnection {
       case "reset":
         this.confirmed = msg.doc;
         break;
-      case "op":
+      case "op": {
         if (this.confirmed) this.confirmed = applyOp(this.confirmed, msg.op, msg.at);
+        const mine = this.pending.some((p) => p.opId === msg.opId);
         this.pending = this.pending.filter((p) => p.opId !== msg.opId);
+        if (mine && this.state.rejected) this.set({ rejected: null });
         break;
+      }
       case "ack":
         this.pending = this.pending.filter((p) => p.opId !== msg.opId);
+        if (msg.error) this.set({ rejected: { error: msg.error, ...(msg.code ? { code: msg.code } : {}) } });
         break;
       case "presence":
         this.set({ peers: msg.peers });

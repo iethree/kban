@@ -13,6 +13,7 @@ import { guessColumnIcons } from "./icon-guess";
 import { storeMedia } from "./media";
 import { documentMarkdown, projectLlmsTxt } from "./llms";
 import { OpIds } from "./op-ids";
+import { PROJECT_FULL, projectBytes, projectFullError, refuseGrowth, sizeDelta } from "./project-size";
 import { statsRoom } from "./stats-room";
 
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -36,6 +37,8 @@ export class ProjectRoom extends DurableObject<Env> {
   private sql: SqlStorage;
   private doc: Doc | null = null;
   private version = 0;
+  /** projectBytes(doc), kept up to date as ops apply so it's only measured in full on load. */
+  private bytes = 0;
   /** `columnId:name` pairs with a guess in flight, so repeated triggers don't ask twice. */
   private guessing = new Set<string>();
   /** Usage counts not yet sent to the stats registry, by day; mirrored in meta so eviction doesn't lose them. */
@@ -69,7 +72,11 @@ export class ProjectRoom extends DurableObject<Env> {
     );
     const project = meta.get("project");
     this.version = Number(meta.get("version") ?? 0);
-    if (!project) return (this.doc = emptyDoc());
+    if (!project) {
+      this.doc = emptyDoc();
+      this.bytes = projectBytes(this.doc);
+      return this.doc;
+    }
     const rows = (table: string) =>
       Object.fromEntries(this.sql.exec<Row>(`SELECT id, data FROM ${table}`).toArray().map((r) => [r.id, JSON.parse(r.data)]));
     const stored: Doc = { ...JSON.parse(project), cards: rows("cards"), documents: rows("documents") };
@@ -78,6 +85,7 @@ export class ProjectRoom extends DurableObject<Env> {
     const doc = normalizeDoc(stored);
     if (doc !== stored) this.persist(emptyDoc(), doc);
     this.doc = doc;
+    this.bytes = projectBytes(doc);
     this.guessIcons();
     return doc;
   }
@@ -93,10 +101,11 @@ export class ProjectRoom extends DurableObject<Env> {
     }
   }
 
-  private save(prev: Doc, next: Doc) {
+  private save(prev: Doc, next: Doc, bytes: number) {
     this.version++;
     this.persist(prev, next);
     this.doc = next;
+    this.bytes = bytes;
   }
 
   private persist(prev: Doc, next: Doc) {
@@ -155,14 +164,18 @@ export class ProjectRoom extends DurableObject<Env> {
 
   /**
    * Applies a validated op, persists and broadcasts it, and records it in the
-   * activity feed as done by `user`. Returns whether anything changed.
+   * activity feed as done by `user`. Returns whether anything changed, or
+   * `{ full }` when the op was refused because it would grow the project past
+   * LIMITS.projectBytes (`full` being the size it would have made the project).
    */
-  private commit(op: Op, opId: string, user: Actor): boolean {
+  private commit(op: Op, opId: string, user: Actor): boolean | { full: number } {
     const at = Date.now();
     const prev = this.load();
     const next = applyOp(prev, op, at);
     if (next === prev) return false;
-    this.save(prev, next);
+    const bytes = this.bytes + sizeDelta(prev, next);
+    if (refuseGrowth(op, this.bytes, bytes)) return { full: bytes };
+    this.save(prev, next, bytes);
     this.broadcast({ t: "op", opId, op, at, version: this.version });
     this.record(describeOp(prev, next, op), at, user);
     // Icon guesses happen on their own when a project loads; they aren't anyone using it.
@@ -452,7 +465,9 @@ export class ProjectRoom extends DurableObject<Env> {
         }
         const prev = this.load();
         if (prev.initialized) next.createdAt = prev.createdAt;
-        this.save(prev, next);
+        const bytes = projectBytes(next);
+        if (refuseGrowth(null, this.bytes, bytes)) return projectFull(bytes);
+        this.save(prev, next, bytes);
         this.broadcast({ t: "reset", doc: next, version: this.version });
         this.record([{ kind: "project.imported", title: next.title }], Date.now(), actorOf(request));
         this.countUsage({ [actorOf(request)]: 1 });
@@ -490,6 +505,7 @@ export class ProjectRoom extends DurableObject<Env> {
     // earlier in the same batch (e.g. init, then addCard by column name).
     const ops: Op[] = [];
     let scratch = doc;
+    let bytes = this.bytes;
     for (const [i, raw] of rawOps.entries()) {
       const prepared = this.prepareOp(raw, scratch);
       if (typeof prepared === "string") return badRequest(`ops[${i}]: ${prepared}`);
@@ -510,13 +526,18 @@ export class ProjectRoom extends DurableObject<Env> {
         }
       }
       ops.push(op);
-      scratch = applyOp(scratch, op, Date.now());
+      const next = applyOp(scratch, op, Date.now());
+      // The whole batch is refused if any op in it would overfill the project, so none are applied.
+      const after = bytes + sizeDelta(scratch, next);
+      if (refuseGrowth(op, bytes, after)) return projectFull(after, i);
+      scratch = next;
+      bytes = after;
     }
 
     const results = ops.map((op) => {
       const id = opTargetId(op);
       // Everything sent to the HTTP API is attributed to "agent".
-      const changed = this.commit(op, `http-${newId()}`, "agent");
+      const changed = this.commit(op, `http-${newId()}`, "agent") === true;
       const number = id ? this.load().cards[id]?.number : undefined;
       return { type: op.type, id, ...(number ? { number } : {}), changed };
     });
@@ -594,7 +615,14 @@ export class ProjectRoom extends DurableObject<Env> {
     // Invalid, no-op and already-seen ops are acked back so the sender drops them from its pending queue.
     // A repeat is a resend after a reconnect lost the echo; applying it again could duplicate a note.
     // Edits over the socket come from the browser app, so they're the user's.
-    if (!op || !this.opIds.claim(opId) || !this.commit(op, opId, "user")) ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
+    if (!op || !this.opIds.claim(opId)) return ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
+    const result = this.commit(op, opId, "user");
+    if (typeof result === "object") {
+      // Tell the sender why its edit didn't stick; its app drops the edit and shows the error.
+      const ack: ServerMessage = { t: "ack", opId, code: PROJECT_FULL, error: projectFullError(result.full) };
+      return ws.send(JSON.stringify(ack));
+    }
+    if (!result) ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string) {
@@ -681,6 +709,13 @@ const readOnlyDenied = () =>
   Response.json(
     { ok: false, code: "read_only", error: `Without a key this project is read-only. Send a key in the ${KEY_HEADER} header to change it.` },
     { status: 403 },
+  );
+
+/** 413 for an import or op batch that would grow the project past LIMITS.projectBytes. */
+const projectFull = (bytes: number, index?: number) =>
+  Response.json(
+    { ok: false, code: PROJECT_FULL, error: `${index === undefined ? "" : `ops[${index}]: `}${projectFullError(bytes)}` },
+    { status: 413 },
   );
 
 const badRequest = (error: string) => Response.json({ ok: false, error }, { status: 400 });

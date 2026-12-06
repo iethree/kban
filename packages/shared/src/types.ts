@@ -134,7 +134,11 @@ export type ServerMessage =
   | { t: "init"; doc: Doc; version: number; peers: number; readOnly?: boolean }
   | { t: "reset"; doc: Doc; version: number }
   | { t: "op"; opId: string; op: Op; at: number; version: number }
-  | { t: "ack"; opId: string }
+  /**
+   * The op was not applied: invalid, a no-op, a repeat, or refused. A refused op carries `error`
+   * (to show the person who made it) and `code`, such as "project_full".
+   */
+  | { t: "ack"; opId: string; error?: string; code?: string }
   | { t: "presence"; peers: number }
   /** New or updated feed entries; an entry whose seq the client already has replaces it. */
   | { t: "activity"; entries: ActivityEntry[] };
@@ -154,4 +158,9 @@ export const LIMITS = {
   cards: 5_000,
   documents: 500,
   body: 100_000,
+  /**
+   * The whole project as stored: the project row plus every card and document, as UTF-8 JSON. The
+   * server refuses edits that would grow it past this, so it stays small enough to load and send.
+   */
+  projectBytes: 8 * 1024 * 1024,
 };

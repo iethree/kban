@@ -139,7 +139,10 @@ existing ones ignoring case. Descriptions are Markdown.
 
 Limits: titles ${LIMITS.title} chars, card descriptions ${LIMITS.description.toLocaleString("en-US")} chars,
 document bodies ${LIMITS.body.toLocaleString("en-US")} chars, ${LIMITS.columns} columns, ${LIMITS.cards.toLocaleString("en-US")} cards,
-${LIMITS.documents} documents. Longer text is truncated.`;
+${LIMITS.documents} documents. Longer text is truncated. A whole project holds at most
+${LIMITS.projectBytes / (1024 * 1024)} MB of text; an edit that would make it bigger is refused with HTTP 413 and
+\`"code": "project_full"\` (the whole batch is refused, nothing in it is applied). Deleting or shortening cards and
+documents makes room.`;
 }
 
 const WORKING_AGREEMENT = `## Working agreement for agents

@@ -27,7 +27,7 @@ import { EditableText, Logo, Menu, MenuItem, MenuSeparator, MenuSwatches, ThemeT
 export type ProjectView = ProjectRoute["view"];
 
 export function ProjectPage({ projectId, view }: { projectId: string; view: ProjectView }) {
-  const { doc, status, peers, pendingCount, keyProblem, readOnly, retry, dispatch, subscribeActivity } = useProject(projectId);
+  const { doc, status, peers, pendingCount, keyProblem, readOnly, rejected, retry, dispatch, subscribeActivity } = useProject(projectId);
   const [openCardId, setOpenCardId] = useSearchParam("card");
   const [keysOpen, setKeysOpen] = useState(false);
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
@@ -144,7 +144,7 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
           <span className="crumb">{doc?.initialized ? doc.title || "Untitled project" : status === "locked" ? "Protected project" : "New project"}</span>
 
           <div className="topbar-actions">
-            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} />
+            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
             {readOnly && (
               <button type="button" className="btn btn-sm" onClick={() => setEnterKeyOpen(true)}>
                 <KeyRound size={14} />

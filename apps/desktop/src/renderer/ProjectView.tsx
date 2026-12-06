@@ -62,7 +62,7 @@ export function ProjectView({
   /** A session to show in the chat panel, e.g. one the all-projects board opened. */
   focusSession?: { id: string } | null;
 }) {
-  const { doc, status, peers, pendingCount, keyProblem, readOnly, dispatch, subscribeActivity, setKey } = useBoard(project.id);
+  const { doc, status, peers, pendingCount, keyProblem, readOnly, rejected, dispatch, subscribeActivity, setKey } = useBoard(project.id);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
   // The app's workspace has loaded by now; panes saved only in localStorage are from before it kept them.
@@ -146,7 +146,7 @@ export function ProjectView({
         <header className="desk-titlebar desk-project-bar">
           <span className="desk-project-name">{doc?.initialized ? doc.title || "Untitled project" : project.title}</span>
           <div className="desk-project-actions">
-            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} />
+            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
             <SpendLabel projectId={project.id} />
             <SupervisorControls
               projectId={project.id}
