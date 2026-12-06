@@ -3,6 +3,7 @@ import { toProjectUuid } from "@kban/shared/ids";
 import { CLI_VERSION } from "@kban/shared/cli-version";
 import { installScript, serveCli } from "./cli";
 import { rootLlmsTxt } from "./llms";
+import { withPrivacyHeaders } from "./headers";
 import { serveMedia } from "./media";
 import { HANDOVER_PATH, fromMovedHost, receiveHandover } from "./moved";
 import { agentLinks, prefersMarkdown, rewriteHomePage, rewriteProjectPage } from "./pages";
@@ -25,11 +26,6 @@ function allowedMethods(action: string): string[] {
   return ["GET", "HEAD"];
 }
 
-/**
- * Project links are the only key to a project, so pages and API responses for
- * one must stay out of search results, and nothing should hand the URL to other
- * sites in a Referer header.
- */
 const ROBOTS_TXT = `# Project URLs are private links: whoever has one can edit the project.
 # Crawlers have no business with the API, which serves whole boards.
 # Project pages (/p/...) are left crawlable on purpose: they answer with
@@ -39,19 +35,10 @@ User-agent: *
 Disallow: /api/
 `;
 
-function withPrivacyHeaders(res: Response, pathname: string): Response {
-  // WebSocket upgrades can't be rebuilt, and carry nothing to index anyway.
-  if (res.status === 101) return res;
-  const headers = new Headers(res.headers);
-  if (!headers.has("Referrer-Policy")) headers.set("Referrer-Policy", "same-origin");
-  if (pathname.startsWith("/p/") || pathname.startsWith("/api/") || pathname.startsWith("/media/") || pathname === "/stats") headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-}
-
 export default {
   async fetch(request, env): Promise<Response> {
     const res = await route(request, env);
-    return withPrivacyHeaders(res, new URL(request.url).pathname);
+    return withPrivacyHeaders(res, new URL(request.url));
   },
 } satisfies ExportedHandler<Env>;
 
