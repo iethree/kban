@@ -31,8 +31,10 @@ accepts the `X-Kanban-Key` header. `kban init` replaces a `.kanban` file in the 
 `.kban`.
 
 The CLI keeps itself up to date: about once a day, after a command, it asks the server it was installed
-from for the latest version (`/kban.version`) and, if there's a newer one, replaces itself the same way
-the installer does and says so on stderr. Run `kban upgrade` to update right away. Set
+from for the latest version (`/kban.version`) and, if there's a newer one, downloads it, checks its
+signature against the release key built into the CLI, replaces itself the same way the installer does
+and says so on stderr. It refuses a download with a missing or wrong signature, and only updates over
+https (or plain http from localhost). Run `kban upgrade` to update right away. Set
 `KBAN_NO_UPDATE=1` to turn this off; it's also off when `CI` is set.
 
 ### Set up a project
@@ -249,6 +251,15 @@ The workflow needs two repository secrets (Settings â†’ Secrets and variables â†
   access to the account and the `kban.dev` and `infopanel.org` zones.
 - `CLOUDFLARE_ACCOUNT_ID`: the account ID shown on the account's Workers & Pages overview.
 
+And one more for signing the CLI:
+
+- `KBAN_CLI_SIGNING_KEY`: the Ed25519 private key (PEM) that signs each build of the CLI. Installed CLIs
+  only update to a build signed with the key whose public half is `UPDATE_PUBLIC_KEY` in
+  `apps/cli/src/update.ts`. Make a key pair with `bun scripts/cli-signing-key.ts`, put the public key in
+  `UPDATE_PUBLIC_KEY` and the private key in this secret. With `UPDATE_PUBLIC_KEY` set, a deploy without
+  the secret fails rather than ship a build no installed CLI would accept. Changing the key strands
+  installed CLIs on their current version until they're reinstalled with the installer.
+
 ### Desktop releases
 
 Every push to `main` that changes the desktop app or `packages/` builds a new release of the app
@@ -310,7 +321,9 @@ folder, and `bun test` at the root runs them all.
   builds and opens it. The renderer is served from an `app://` scheme and reaches the main process only
   through the typed bridge in `src/ipc/contract.ts`.
 - **`apps/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
-  `dist/kban.js`; the Worker fills in its own origin as the default server when serving it.
+  `dist/cli/kban-<version>.js`, and signs it into `kban-<version>.js.sig` beside it when
+  `KBAN_CLI_SIGNING_KEY` is set. Installed CLIs update from those two files, served as they are; the
+  Worker serves the same script at `/kban.js` with its own origin filled in as the default server.
 
 ## Import / export format
 

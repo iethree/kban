@@ -1,6 +1,8 @@
 # Deploys the web app (Worker, frontend and CLI) to Cloudflare when main changes.
-# Needs two repository secrets, described under "Deploy" in README.md:
+# Needs these repository secrets, described under "Deploy" in README.md:
 #   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+#   KBAN_CLI_SIGNING_KEY: signs the CLI, so installed copies accept it as an update
+#     (scripts/build-client.ts; the build fails without it once apps/cli/src/update.ts has a public key)
 name: Deploy web app
 
 on:
@@ -56,9 +58,11 @@ jobs:
       - name: Test
         run: bun test apps/web apps/worker apps/cli packages
 
-      # wrangler runs `bun run build:client` (the "build" step in wrangler.jsonc) before uploading.
+      # wrangler runs `bun run build:client` (the "build" step in wrangler.jsonc) before uploading;
+      # that build signs the CLI with KBAN_CLI_SIGNING_KEY.
       - name: Deploy
         run: bun run deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          KBAN_CLI_SIGNING_KEY: ${{ secrets.KBAN_CLI_SIGNING_KEY }}

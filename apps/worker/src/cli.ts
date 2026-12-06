@@ -1,8 +1,9 @@
 /** Serving the kban CLI: the script itself and a one-line installer. */
+import { CLI_VERSION, cliReleasePath } from "@kban/shared/cli-version";
 
 /** The bundled CLI from static assets, with this deployment's origin as its default server. */
 export async function serveCli(assets: Fetcher, origin: string): Promise<Response> {
-  const res = await assets.fetch(new Request(new URL("/kban.js", origin)));
+  const res = await assets.fetch(new Request(new URL(cliReleasePath(CLI_VERSION), origin)));
   // A missing asset falls back to the SPA's index.html; never serve that as the script.
   if (!res.ok || res.headers.get("Content-Type")?.includes("text/html")) {
     return new Response("// The kban CLI isn't available on this deployment.\n", { status: 503 });
