@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderGit2, KeyRound, TriangleAlert } from "lucide-react";
+import { FolderGit2, SquareTerminal, TriangleAlert } from "lucide-react";
 import type { AppSettingsView, DesktopProject, PermissionMode, ProjectSettings } from "../ipc/contract";
 import { kban } from "./bridge";
 
@@ -12,7 +12,7 @@ const MODES: { mode: PermissionMode; label: string; detail: string }[] = [
   { mode: "fullAuto", label: "Full auto", detail: "Agents never ask. They can run any command on this Mac." },
 ];
 
-/** The settings window: sign-in for the whole app, and each project's limits and permissions. */
+/** The settings window: the Claude Code CLI agents run, and each project's limits and permissions. */
 export function SettingsApp() {
   const [data, setData] = useState<Loaded | null>(null);
   const [section, setSection] = useState<string>("general");
@@ -40,8 +40,8 @@ export function SettingsApp() {
             className={`desk-project${section === "general" ? " is-active" : ""}`}
             onClick={() => setSection("general")}
           >
-            <KeyRound size={15} strokeWidth={1.75} />
-            <span>Sign-in</span>
+            <SquareTerminal size={15} strokeWidth={1.75} />
+            <span>Claude Code</span>
           </button>
         </nav>
         <div className="desk-section">Projects</div>
@@ -74,68 +74,51 @@ export function SettingsApp() {
 }
 
 function SignIn({ app }: { app: AppSettingsView }) {
-  const [value, setValue] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const save = async (key: string | null) => {
+  const recheck = async () => {
     setBusy(true);
-    setError(null);
-    const result = await kban.invoke("settings:setApiKey", key);
-    setBusy(false);
-    if (!result.ok) return setError(result.error);
-    setValue("");
+    try {
+      await kban.invoke("settings:checkClaude");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <section className="settings-pane">
-      <h1>Sign-in</h1>
+      <h1>Claude Code</h1>
       <p className="settings-intro">
-        Agents use your own Anthropic API key, billed to your Anthropic Console account. The app keeps the key in your
-        Keychain and never shows it again.
+        Agents run the Claude Code CLI installed on this Mac, so they use the account it's signed in with. The app keeps
+        no Anthropic credentials of its own.
       </p>
-      {app.auth.kind === "apiKey" ? (
+      {app.claude ? (
         <div className="settings-row">
           <div>
-            <strong>API key</strong>
+            <strong>Claude Code {app.claude.version}</strong>
             <p className="settings-detail">
-              <code>{app.auth.hint}</code>
+              <code>{app.claude.path}</code>
             </p>
           </div>
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void save(null)}>
-            Remove
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void recheck()}>
+            {busy ? "Checking…" : "Check Again"}
           </button>
         </div>
       ) : (
-        <p className="settings-warning">
-          <TriangleAlert size={14} /> No API key yet. Agents can't start until you add one.
-        </p>
+        <>
+          <p className="settings-warning">
+            <TriangleAlert size={14} /> Claude Code isn't installed. Agents can't start until it is.
+          </p>
+          <p className="settings-detail">
+            Install it from <a href="https://claude.com/claude-code">claude.com/claude-code</a>, then run{" "}
+            <code>claude</code> in a terminal to sign in.
+          </p>
+          <button type="button" className="btn btn-primary settings-recheck" disabled={busy} onClick={() => void recheck()}>
+            {busy ? "Checking…" : "Check Again"}
+          </button>
+        </>
       )}
-      <form
-        className="settings-key-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (value.trim()) void save(value);
-        }}
-      >
-        <label className="field">
-          <span>{app.auth.kind === "apiKey" ? "Replace the key" : "Anthropic API key"}</span>
-          <input
-            type="password"
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="sk-ant-…"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <button type="submit" className="btn btn-primary" disabled={busy || !value.trim()}>
-          {busy ? "Checking…" : "Save Key"}
-        </button>
-      </form>
-      {error && <p className="form-error">{error}</p>}
       <p className="settings-detail">
-        Create a key at <a href="https://console.anthropic.com/settings/keys">console.anthropic.com</a>.
+        To change the account, run <code>claude</code> in a terminal and use <code>/login</code>.
       </p>
     </section>
   );

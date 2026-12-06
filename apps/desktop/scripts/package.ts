@@ -60,9 +60,8 @@ await build({
     productName: "kban",
     electronVersion: await installed("electron"),
     directories: { output: "../dist-mac" },
-    files: ["dist/**", "node_modules/**", "package.json"],
-    // Claude Code is a native binary the SDK starts from its own folder, so it can't live in the asar.
-    asarUnpack: ["node_modules/@anthropic-ai/**"],
+    // Agents run the Claude Code CLI installed on the Mac, so the SDK's own copy isn't shipped.
+    files: ["dist/**", "node_modules/**", "package.json", "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"],
     mac: {
       icon: "build/icon.icns",
       category: "public.app-category.developer-tools",

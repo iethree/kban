@@ -1,6 +1,5 @@
-import type { AppSettingsView, PermissionMode, ProjectSettings } from "../ipc/contract";
+import type { PermissionMode, ProjectSettings } from "../ipc/contract";
 import type { SqlDatabase } from "./db";
-import type { Sealer } from "./registry";
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ["auto", "ask", "acceptEdits", "fullAuto"];
 export const MAX_WORKERS_LIMIT = 20;
@@ -33,19 +32,9 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
   };
 }
 
-const API_KEY = "anthropic_api_key";
-const API_KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
-
-export function apiKeyFormatProblem(key: string): string | null {
-  return API_KEY_RE.test(key.trim()) ? null : "That doesn't look like an Anthropic API key. Keys start with sk-ant-.";
-}
-
-/** Per-project settings, and app-wide ones such as the Anthropic API key (sealed, like board keys). */
+/** Per-project settings, stored with each project. */
 export class SettingsStore {
-  constructor(
-    private readonly db: SqlDatabase,
-    private readonly sealer: Sealer,
-  ) {}
+  constructor(private readonly db: SqlDatabase) {}
 
   project(id: string): ProjectSettings {
     const row = this.db.prepare("SELECT settings FROM projects WHERE id = ?").get(id) as { settings: string } | undefined;
@@ -61,46 +50,5 @@ export class SettingsStore {
     const next = normalizeProjectSettings(patch, this.project(id));
     this.db.prepare("UPDATE projects SET settings = ? WHERE id = ?").run(JSON.stringify(next), id);
     return next;
-  }
-
-  apiKey(): string | null {
-    const row = this.db.prepare("SELECT sealed FROM secrets WHERE name = ?").get(API_KEY) as { sealed: Uint8Array } | undefined;
-    return row ? this.sealer.open(row.sealed) : null;
-  }
-
-  /** Stores the key, or forgets it with null. Throws if it doesn't look like an Anthropic API key. */
-  setApiKey(key: string | null) {
-    if (key === null) {
-      this.db.prepare("DELETE FROM secrets WHERE name = ?").run(API_KEY);
-      return;
-    }
-    const problem = apiKeyFormatProblem(key);
-    if (problem) throw new Error(problem);
-    const trimmed = key.trim();
-    this.db
-      .prepare("INSERT INTO secrets (name, sealed) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed")
-      .run(API_KEY, this.sealer.seal(trimmed));
-  }
-
-  /** What the window may know about sign-in: never the key itself. */
-  appView(): AppSettingsView {
-    const key = this.apiKey();
-    return { auth: key ? { kind: "apiKey", hint: `${key.slice(0, 10)}…${key.slice(-4)}` } : { kind: "none" } };
-  }
-}
-
-/** Asks Anthropic whether the key works, so a typo shows up in settings rather than on a card. */
-export async function checkApiKey(key: string): Promise<string | null> {
-  try {
-    const res = await fetch("https://api.anthropic.com/v1/models?limit=1", {
-      headers: { "x-api-key": key, "anthropic-version": "2023-06-01" },
-    });
-    if (res.ok) return null;
-    if (res.status === 401) return "Anthropic didn't accept that key.";
-    if (res.status === 403) return "That key isn't allowed to use the API.";
-    return `Anthropic answered with HTTP ${res.status}. Try again later.`;
-  } catch {
-    // Offline: keep the key; it will be checked when an agent starts.
-    return null;
   }
 }

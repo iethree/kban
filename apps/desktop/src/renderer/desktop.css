@@ -488,14 +488,8 @@ textarea,
   margin-top: 2px;
 }
 
-.settings-key-form {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.settings-key-form .field {
-  flex: 1;
+.settings-recheck {
+  align-self: flex-start;
 }
 
 /* -- Agent chat -------------------------------------------------------------- */

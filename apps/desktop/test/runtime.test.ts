@@ -52,7 +52,7 @@ function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
   return { query, calls };
 }
 
-function setup(script: { askTool?: string; failAuth?: boolean } = {}, apiKey: string | null = "sk-ant-test") {
+function setup(script: { askTool?: string; failAuth?: boolean } = {}, claude: string | null = "/usr/local/bin/claude") {
   const db = new Database(":memory:");
   migrate(db);
   const store = new SessionStore(db);
@@ -61,7 +61,7 @@ function setup(script: { askTool?: string; failAuth?: boolean } = {}, apiKey: st
   const runtime = new AgentRuntime({
     query: fake.query,
     store,
-    apiKey: () => apiKey,
+    claudeExecutable: () => claude,
     clientApp: "kban-desktop/test",
     newId: () => `00000000-0000-4000-8000-00000000000${++n}`,
   });
@@ -81,7 +81,7 @@ test("maps the app's permission modes to the SDK's", () => {
   expect(sdkPermissionMode("fullAuto")).toEqual({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true });
 });
 
-test("starts a session with the API key, runs a turn and records its cost", async () => {
+test("starts a session with the local Claude Code, runs a turn and records its cost", async () => {
   const { runtime, store, events, calls } = setup();
   const s = runtime.start({ projectId: "p1", cardId: "c1", cwd: "/repo", prompt: "Fix the bug", settings });
   await settle();
@@ -91,8 +91,9 @@ test("starts a session with the API key, runs a turn and records its cost", asyn
   expect(opts.cwd).toBe("/repo");
   expect(opts.permissionMode).toBe("auto");
   expect(opts.includePartialMessages).toBe(true);
-  expect(opts.env!.ANTHROPIC_API_KEY).toBe("sk-ant-test");
-  expect(opts.env!.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+  // Claude Code on this Mac, with its own sign-in: the app adds no credentials.
+  expect(opts.pathToClaudeCodeExecutable).toBe("/usr/local/bin/claude");
+  expect(opts.env!.CLAUDE_AGENT_SDK_CLIENT_APP).toBe("kban-desktop/test");
   expect(opts.maxBudgetUsd).toBeUndefined();
   expect(calls[0]!.prompts).toEqual(["Fix the bug"]);
   expect(states(events)).toEqual(["running", "idle"]);
@@ -106,8 +107,8 @@ test("starts a session with the API key, runs a turn and records its cost", asyn
   expect(store.get(s.id)!.costUsd).toBeCloseTo(0.2);
 });
 
-test("refuses to start without an API key or over the daily limit", () => {
-  expect(() => setup({}, null).runtime.start({ projectId: "p1", cwd: "/r", settings })).toThrow(RuntimeError);
+test("refuses to start without Claude Code or over the daily limit", () => {
+  expect(() => setup({}, null).runtime.start({ projectId: "p1", cwd: "/r", settings })).toThrow("isn't installed");
 
   const { runtime, store } = setup();
   const s = store.create({ id: "old", projectId: "p1", cardId: null, role: "worker", cwd: "/r", title: "", state: "idle", forkedFrom: null });
@@ -201,7 +202,7 @@ test("an API error fails the session with a readable reason", async () => {
   const { runtime, store } = setup({ failAuth: true });
   const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "hi", settings });
   await settle();
-  expect(store.get(s.id)).toMatchObject({ state: "failed", error: expect.stringContaining("API key") });
+  expect(store.get(s.id)).toMatchObject({ state: "failed", error: expect.stringContaining("isn't signed in") });
 });
 
 test("summarizeTool", () => {

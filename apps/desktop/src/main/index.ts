@@ -1,5 +1,4 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
-import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,7 +11,8 @@ import { BoardSync, projectGet } from "./board-sync";
 import { migrate } from "./db";
 import { buildMenu } from "./menu";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
-import { apiKeyFormatProblem, checkApiKey, SettingsStore } from "./settings";
+import { SettingsStore } from "./settings";
+import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
 import { CardWorkers } from "./agents/workers";
@@ -24,7 +24,7 @@ import { spendLabel, staleRunOps } from "./attention";
 import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { startUpdateChecks } from "./updates";
-import { hostname, userInfo } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
 // A separate profile for development and checks, so they don't touch the real one.
@@ -145,16 +145,6 @@ function createWindow() {
   void win.loadURL(`${APP_ORIGIN}${startRoute}`);
 }
 
-/**
- * In a packaged app, Claude Code's binary is unpacked next to the asar (scripts/package.ts), since
- * a program inside an asar can't run. In development the SDK finds it in node_modules itself.
- */
-function packagedClaudeCode(): string | undefined {
-  if (!app.isPackaged) return undefined;
-  const path = join(process.resourcesPath, "app.asar.unpacked", "node_modules", "@anthropic-ai", `claude-agent-sdk-darwin-${process.arch}`, "claude");
-  return existsSync(path) ? path : undefined;
-}
-
 app.whenReady().then(async () => {
   // A packaged app has its icon in the bundle; running from source shows Electron's unless it's set here.
   if (!app.isPackaged) app.dock?.setIcon(nativeImage.createFromBuffer(appIconPng(512)));
@@ -212,26 +202,27 @@ app.whenReady().then(async () => {
   handle("board:get", (id, path) => projectGet(registry, id, path));
   handle("board:wake", () => boards.wakeAll());
 
-  const settings = new SettingsStore(db, sealer);
+  const settings = new SettingsStore(db);
+  // An app opened from the Finder gets a short PATH: take a login shell's, so claude and the tools
+  // agents run (git, bun, …) are found as in a terminal.
+  const shellPath = await loginShellPath();
+  if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
+  let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
+  const appView = () => ({ claude });
   handle("settings:open", () => openSettings());
+  handle("settings:checkClaude", async () => {
+    claude = await locateClaude(process.env.PATH ?? "", homedir());
+    broadcast("settings:changed", null);
+    return appView();
+  });
   handle("settings:get", () => ({
-    app: settings.appView(),
+    app: appView(),
     projects: registry.list().map((project) => ({ project, settings: settings.project(project.id) })),
   }));
   handle("settings:setProject", (id, patch) => {
     const next = settings.setProject(id, patch);
     broadcast("settings:changed", null);
     return next;
-  });
-  handle("settings:setApiKey", async (key) => {
-    if (key !== null) {
-      // Check the key before storing it, so a typo doesn't replace a key that works.
-      const problem = apiKeyFormatProblem(key) ?? (await checkApiKey(key.trim()));
-      if (problem) return { ok: false, error: problem };
-    }
-    settings.setApiKey(key);
-    broadcast("settings:changed", null);
-    return { ok: true, app: settings.appView() };
   });
 
   powerMonitor.on("resume", () => boards.wakeAll());
@@ -242,9 +233,8 @@ app.whenReady().then(async () => {
   const runtime = new AgentRuntime({
     query: (params) => sdk.query(params),
     store: sessions,
-    apiKey: () => settings.apiKey(),
+    claudeExecutable: () => claude?.path ?? null,
     clientApp: `kban-desktop/${app.getVersion()}`,
-    pathToClaudeCodeExecutable: packagedClaudeCode(),
   });
   runtime.on((event) => broadcast("agent:event", event));
   const failure = (err: unknown) => {

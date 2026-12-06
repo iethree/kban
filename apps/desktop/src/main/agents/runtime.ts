@@ -117,6 +117,9 @@ interface Live {
  * the permission mode doesn't settle come back as approvals. Each session's state and spending are
  * stored, so the board and the title bar can show them and the app can pick up after a restart.
  */
+export const CLAUDE_MISSING =
+  "Claude Code isn't installed on this Mac. Install it from claude.com/claude-code, run claude in a terminal to sign in, and try again.";
+
 export class AgentRuntime {
   private live = new Map<string, Live>();
   private pending = new Map<string, Approval>();
@@ -128,13 +131,14 @@ export class AgentRuntime {
     private readonly deps: {
       query: QueryFn;
       store: SessionStore;
-      /** The user's Anthropic API key. Agents never fall back to a claude.ai login. */
-      apiKey: () => string | null;
+      /**
+       * The Claude Code CLI installed on this Mac, or null when it isn't. Agents run it, so they use
+       * whatever it's signed in with; the app holds no Anthropic credentials of its own.
+       */
+      claudeExecutable: () => string | null;
       clientApp: string;
       now?: () => number;
       newId?: () => string;
-      /** Where the Claude Code binary is, in a packaged app. */
-      pathToClaudeCodeExecutable?: string;
     },
   ) {}
 
@@ -161,8 +165,8 @@ export class AgentRuntime {
   start(options: StartOptions): SessionRecord {
     const { store } = this.deps;
     const now = this.deps.now ?? Date.now;
-    const apiKey = this.deps.apiKey();
-    if (!apiKey) throw new RuntimeError("Add your Anthropic API key in Settings before starting an agent.");
+    const claude = this.deps.claudeExecutable();
+    if (!claude) throw new RuntimeError(CLAUDE_MISSING);
 
     const { dailyBudgetUsd, sessionBudgetUsd } = options.settings;
     if (dailyBudgetUsd !== null && store.spentSince(options.projectId, startOfDay(now())) >= dailyBudgetUsd) {
@@ -243,15 +247,11 @@ export class AgentRuntime {
       settingSources: ["user", "project", "local"],
       env: {
         ...process.env,
-        ANTHROPIC_API_KEY: apiKey,
-        // Never a claude.ai login: third-party apps bill the user's own API key.
-        CLAUDE_CODE_OAUTH_TOKEN: undefined,
-        ANTHROPIC_AUTH_TOKEN: undefined,
         CLAUDE_AGENT_SDK_CLIENT_APP: this.deps.clientApp,
       },
       ...(sessionBudgetUsd !== null ? { maxBudgetUsd: sessionBudgetUsd - record.costUsd } : {}),
       ...(options.model ? { model: options.model } : {}),
-      ...(this.deps.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: this.deps.pathToClaudeCodeExecutable } : {}),
+      pathToClaudeCodeExecutable: claude,
       ...(options.resume ? { resume: options.resume } : {}),
       ...(options.resume && options.resumeAt ? { resumeSessionAt: options.resumeAt } : {}),
       ...(options.fork ? { forkSession: true, sessionId: id } : options.resume ? {} : { sessionId: id }),
@@ -373,9 +373,9 @@ export class AgentRuntime {
         } else if (message.type === "assistant" && message.error) {
           turnError =
             message.error === "authentication_failed"
-              ? "Anthropic didn't accept the API key. Check it in Settings."
+              ? "Claude Code isn't signed in, or its sign-in stopped working. Run claude in a terminal to sign in."
               : message.error === "billing_error"
-                ? "Anthropic refused the request for billing reasons. Check your Console account."
+                ? "Anthropic refused the request for billing reasons. Check the account Claude Code is signed in with."
                 : `The request failed (${message.error}).`;
         }
       }

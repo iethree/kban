@@ -62,7 +62,7 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
   migrate(db);
   const sessions = new SessionStore(db);
   const fake = fakeQuery();
-  const runtime = new AgentRuntime({ query: fake.query, store: sessions, apiKey: () => "sk-ant-x", clientApp: "test" });
+  const runtime = new AgentRuntime({ query: fake.query, store: sessions, claudeExecutable: () => "/usr/local/bin/claude", clientApp: "test" });
   const b = board();
   const project = (id: string) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath: "/repo", hasKey: false, url: "" } : null);
   const workerHandlers: BoardToolHandlers[] = [];

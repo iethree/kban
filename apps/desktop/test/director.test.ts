@@ -47,7 +47,7 @@ function setup() {
     }
     return Object.assign(run(), { interrupt: async () => {}, setPermissionMode: async () => {}, setModel: async () => {}, close: () => {} }) as unknown as Query;
   };
-  const runtime = new AgentRuntime({ query, store: sessions, apiKey: () => "sk-ant-x", clientApp: "test" });
+  const runtime = new AgentRuntime({ query, store: sessions, claudeExecutable: () => "/usr/local/bin/claude", clientApp: "test" });
   const common = {
     runtime,
     sessions,

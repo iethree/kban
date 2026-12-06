@@ -61,7 +61,7 @@ function setup(toolCall?: Parameters<typeof fakeQuery>[0], repoPath = "/repo", s
   migrate(db);
   const sessions = new SessionStore(db);
   const fake = fakeQuery(toolCall);
-  const runtime = new AgentRuntime({ query: fake.query, store: sessions, apiKey: () => "sk-ant-x", clientApp: "test" });
+  const runtime = new AgentRuntime({ query: fake.query, store: sessions, claudeExecutable: () => "/usr/local/bin/claude", clientApp: "test" });
   const b = board();
   const workers = new CardWorkers({
     runtime,

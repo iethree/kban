@@ -37,7 +37,8 @@ export interface MainApi {
   "settings:get": () => { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[] };
   "settings:setProject": (projectId: string, patch: Partial<ProjectSettings>) => ProjectSettings;
   /** Checks and stores the key, or forgets it with null. */
-  "settings:setApiKey": (key: string | null) => { ok: true; app: AppSettingsView } | { ok: false; error: string };
+  /** Looks for the Claude Code CLI again, e.g. after the user installs it. */
+  "settings:checkClaude": () => AppSettingsView;
   "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
   /** Starts an agent in the project's repository, or resumes or forks one of its sessions. */
   "agents:start": (request: StartAgentRequest) => { ok: true; session: SessionRecord } | { ok: false; error: string };
@@ -103,8 +104,8 @@ export interface ProjectSettings {
 }
 
 export interface AppSettingsView {
-  /** How agents sign in to Anthropic. The key itself never reaches a window. */
-  auth: { kind: "apiKey"; hint: string } | { kind: "none" };
+  /** The Claude Code CLI agents run, and so sign in with; null when it isn't installed. */
+  claude: { path: string; version: string } | null;
 }
 
 /** Director sessions aren't in a project; they're stored, listed and started under this id. */
@@ -180,7 +181,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:open",
   "settings:get",
   "settings:setProject",
-  "settings:setApiKey",
+  "settings:checkClaude",
   "agents:list",
   "agents:start",
   "agents:send",

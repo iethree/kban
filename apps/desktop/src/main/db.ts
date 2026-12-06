@@ -65,11 +65,14 @@ const MIGRATIONS = [
      branch TEXT NOT NULL,
      target TEXT NOT NULL
    )`,
+  // Agents now run the Claude Code CLI with its own sign-in: forget the API key the app used to keep.
+  `DELETE FROM secrets WHERE name = 'anthropic_api_key'`,
 ];
 
-export function migrate(db: SqlDatabase) {
+/** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */
+export function migrate(db: SqlDatabase, to = MIGRATIONS.length) {
   const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  for (let v = version; v < MIGRATIONS.length; v++) {
+  for (let v = version; v < to; v++) {
     db.exec("BEGIN");
     try {
       db.exec(MIGRATIONS[v]!);
