@@ -1,16 +1,19 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, protocol, safeStorage, shell } from "electron";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ORIGIN } from "@kban/shared/domains";
 import { pathToFileURL } from "node:url";
-import type { InvokeChannel, MainApi } from "../ipc/contract";
+import type { EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
 import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
+import { BoardSync, projectGet } from "./board-sync";
 import { migrate } from "./db";
 import { buildMenu } from "./menu";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 
 app.setName("kban");
+// A separate profile for development and checks, so they don't touch the real one.
+if (process.env.KBAN_USER_DATA) app.setPath("userData", process.env.KBAN_USER_DATA);
 
 // The build writes dist/main.cjs, dist/preload.cjs and dist/renderer/ inside the app. (Not __dirname:
 // the bundler fixes that to the source folder.)
@@ -31,6 +34,11 @@ function handle<C extends InvokeChannel>(channel: C, fn: (...args: Parameters<Ma
     if (!event.senderFrame?.url.startsWith(APP_ORIGIN)) throw new Error("Not allowed");
     return fn(...(args as Parameters<MainApi[C]>));
   });
+}
+
+/** Sends an event to every window. */
+function broadcast<E extends EventName>(event: E, payload: MainEvents[E]) {
+  for (const win of BrowserWindow.getAllWindows()) win.webContents.send(event, payload);
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -114,7 +122,25 @@ app.whenReady().then(() => {
     return result.canceled || !path ? null : registry.inspect(path);
   });
   handle("projects:add", (request) => addProject(registry, request));
-  handle("projects:remove", (id) => registry.remove(id));
+
+  const boards = new BoardSync(registry, {
+    state: (projectId, state) => broadcast("board:state", { projectId, state }),
+    activity: (projectId, entries) => broadcast("board:activity", { projectId, entries }),
+    projectsChanged: () => broadcast("projects:changed", null),
+  });
+  handle("projects:remove", (id) => {
+    boards.close(id);
+    registry.remove(id);
+  });
+  handle("board:open", (id) => boards.open(id));
+  handle("board:close", (id) => boards.close(id));
+  handle("board:dispatch", (id, op) => boards.dispatch(id, op));
+  handle("board:retry", (id) => boards.retry(id));
+  handle("board:setKey", (id, key) => boards.setKey(id, key));
+  handle("board:get", (id, path) => projectGet(registry, id, path));
+  handle("board:wake", () => boards.wakeAll());
+  powerMonitor.on("resume", () => boards.wakeAll());
+  app.on("before-quit", () => boards.closeAll());
 
   buildMenu(() => BrowserWindow.getFocusedWindow() ?? mainWindow);
   createWindow();

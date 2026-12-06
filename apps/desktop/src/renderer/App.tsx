@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { FolderGit2, FolderPlus, Plus } from "lucide-react";
+import { toShortId } from "@kban/shared/ids";
+import { parseProjectPath } from "@kban/shared/urls";
+import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import type { DesktopProject, FolderInfo } from "../ipc/contract";
 import { AddProjectDialog } from "./AddProject";
 import { kban } from "./bridge";
+import { ProjectView, type ProjectViewKind } from "./ProjectView";
 
 export function App() {
   const [sidebar, setSidebar] = useState(true);
@@ -10,6 +14,7 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [folder, setFolder] = useState<FolderInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [view, setView] = useState<ProjectViewKind>({ kind: "board" });
 
   const reload = useCallback(async () => {
     const list = await kban.invoke("projects:list");
@@ -24,7 +29,45 @@ export function App() {
 
   useEffect(() => {
     void reload();
+    const off = kban.on("projects:changed", () => void reload());
+    // Reconnect straight away when the user comes back, rather than waiting for the next retry.
+    const wake = () => void kban.invoke("board:wake");
+    window.addEventListener("focus", wake);
+    window.addEventListener("online", wake);
+    return () => {
+      off();
+      window.removeEventListener("focus", wake);
+      window.removeEventListener("online", wake);
+    };
   }, [reload]);
+
+  const select = useCallback((id: string) => {
+    setSelected(id);
+    setView({ kind: "board" });
+  }, []);
+
+  // Board components link with web paths (/p/<slug>/<id>/docs/…); here those become views.
+  const platform = useMemo<BoardPlatform>(
+    () => ({
+      navigate(to) {
+        const route = parseProjectPath(new URL(to, "app://kban").pathname);
+        if (!route) return;
+        setSelected(toShortId(route.id));
+        setView(route.view);
+      },
+      async apiFetch(projectId, path) {
+        const { status, body } = await kban.invoke("board:get", projectId, path);
+        return new Response(body, { status, headers: { "Content-Type": "application/json" } });
+      },
+    }),
+    [],
+  );
+
+  const remove = async (p: DesktopProject) => {
+    if (!confirm(`Remove ${p.title} from the app? The board and the repository stay as they are.`)) return;
+    await kban.invoke("projects:remove", p.id);
+    await reload();
+  };
 
   useEffect(
     () =>
@@ -55,7 +98,11 @@ export function App() {
               type="button"
               className={`desk-project${p.id === selected ? " is-active" : ""}`}
               aria-current={p.id === selected ? "page" : undefined}
-              onClick={() => setSelected(p.id)}
+              onClick={() => select(p.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                void remove(p);
+              }}
               title={p.repoPath}
             >
               <FolderGit2 size={15} strokeWidth={1.75} />
@@ -65,7 +112,8 @@ export function App() {
         </nav>
       </aside>
       <main className="desk-main">
-        <div className="desk-titlebar" />
+        {/* A project draws its own title bar, with its name and status. */}
+        {!project && <div className="desk-titlebar" />}
         {notice && (
           <div className="desk-notice" role="status">
             <span>{notice}</span>
@@ -75,7 +123,9 @@ export function App() {
           </div>
         )}
         {project ? (
-          <ProjectPane project={project} onRemove={() => void kban.invoke("projects:remove", project.id).then(reload)} />
+          <PlatformProvider value={platform}>
+            <ProjectView project={project} view={view} onView={setView} />
+          </PlatformProvider>
         ) : (
           projects && (
             <div className="desk-empty">
@@ -95,7 +145,7 @@ export function App() {
           onClose={() => setFolder(null)}
           onAdded={(added, keyInHistory) => {
             setFolder(null);
-            setSelected(added.id);
+            select(added.id);
             void reload();
             if (keyInHistory) {
               setNotice(
@@ -105,23 +155,6 @@ export function App() {
           }}
         />
       )}
-    </div>
-  );
-}
-
-/** Stands in for the board until the desktop board view lands. */
-function ProjectPane({ project, onRemove }: { project: DesktopProject; onRemove: () => void }) {
-  return (
-    <div className="desk-empty">
-      <FolderGit2 size={28} strokeWidth={1.5} />
-      <h1>{project.title}</h1>
-      <p>{project.repoPath}</p>
-      <p>
-        <a href={project.url}>{project.url}</a>
-      </p>
-      <button type="button" className="btn btn-ghost btn-sm" onClick={onRemove}>
-        Remove from App
-      </button>
     </div>
   );
 }

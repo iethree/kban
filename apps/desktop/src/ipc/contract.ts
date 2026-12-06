@@ -1,3 +1,9 @@
+import type { ConnectionState } from "@kban/client/connection";
+import type { ActivityEntry } from "@kban/shared/activity";
+import type { Op } from "@kban/shared/types";
+
+export type { ConnectionState };
+
 /**
  * The typed boundary between the renderer and the main process. The renderer can only call the
  * channels listed here, through the preload bridge; it never gets Node or Electron APIs itself.
@@ -11,6 +17,17 @@ export interface MainApi {
   "projects:chooseFolder": () => FolderInfo | null;
   "projects:add": (request: AddProjectRequest) => AddProjectResult;
   "projects:remove": (id: string) => void;
+  /** Connects to the project's board, if it isn't connected, and returns its state. Updates follow as `board:state`. */
+  "board:open": (projectId: string) => ConnectionState;
+  "board:close": (projectId: string) => void;
+  "board:dispatch": (projectId: string, op: Op) => void;
+  "board:retry": (projectId: string) => void;
+  /** Saves a key for a protected board (in the Keychain) and reconnects with it. */
+  "board:setKey": (projectId: string, key: string) => void;
+  /** GETs `/api/p/<id><path>` with the project's key. */
+  "board:get": (projectId: string, path: string) => { status: number; body: string };
+  /** Reconnects closed boards now, e.g. when the window regains focus. */
+  "board:wake": () => void;
 }
 
 /** A repository the app works on, and its board. Keys never cross to the renderer in this shape. */
@@ -52,6 +69,10 @@ export type AddProjectResult =
 /** Events the main process pushes to the renderer, as `event: payload`. */
 export interface MainEvents {
   "menu:command": MenuCommand;
+  "board:state": { projectId: string; state: ConnectionState };
+  "board:activity": { projectId: string; entries: ActivityEntry[] };
+  /** The project list changed, e.g. a board was renamed. */
+  "projects:changed": null;
 }
 
 export type MenuCommand = "add-project" | "open-settings" | "toggle-sidebar";
@@ -60,8 +81,18 @@ export type InvokeChannel = keyof MainApi;
 export type EventName = keyof MainEvents;
 
 /** Every channel, so the preload bridge can refuse anything else. */
-export const INVOKE_CHANNELS: readonly InvokeChannel[] = ["app:info", "projects:list", "projects:chooseFolder", "projects:add", "projects:remove"] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command"] satisfies EventName[];
+export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
+  "app:info",
+  "projects:list", "projects:chooseFolder", "projects:add", "projects:remove",
+  "board:open",
+  "board:close",
+  "board:dispatch",
+  "board:retry",
+  "board:setKey",
+  "board:get",
+  "board:wake",
+] satisfies InvokeChannel[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed"] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {

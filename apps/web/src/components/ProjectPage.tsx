@@ -9,11 +9,14 @@ import { getKey } from "../lib/keys";
 import { ReadOnlyContext } from "@kban/board-ui/lib/readonly";
 import { rememberProject } from "../lib/recent";
 import { navigate, useSearchParam } from "../lib/router";
-import { useProject, type ConnectionStatus } from "../lib/sync";
+import { useProject } from "../lib/sync";
+import { SyncStatus } from "@kban/board-ui/SyncStatus";
 import { BoardSkeleton, BoardView } from "@kban/board-ui/BoardView";
 import { ActivityView } from "@kban/board-ui/ActivityView";
 import { CardModal } from "@kban/board-ui/CardModal";
-import { EnterKeyDialog, KeyPrompt, KeysDialog } from "./Keys";
+import { KeysDialog } from "./Keys";
+import { EnterKeyDialog, KeyPrompt } from "@kban/board-ui/KeyForms";
+import { setKey } from "../lib/keys";
 import { DocumentsView } from "@kban/board-ui/Documents";
 import { ListView } from "@kban/board-ui/ListView";
 import { SetupDialog } from "@kban/board-ui/SetupDialog";
@@ -107,6 +110,11 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
     }
   };
 
+  const submitKey = (key: string) => {
+    setKey(projectId, key);
+    retry();
+  };
+
   const openCard = useCallback((id: string) => setOpenCardId(id), [setOpenCardId]);
 
   const openCardEntry = useMemo(() => {
@@ -192,7 +200,7 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
         </header>
 
         {status === "locked" ? (
-          <KeyPrompt projectId={projectId} problem={keyProblem} onKey={retry} />
+          <KeyPrompt problem={keyProblem} onKey={submitKey} />
         ) : !doc ? (
           <BoardSkeleton />
         ) : !doc.initialized ? (
@@ -270,7 +278,7 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
         )}
 
         {enterKeyOpen && (
-          <EnterKeyDialog projectId={projectId} problem={keyProblem} onKey={retry} onClose={() => setEnterKeyOpen(false)} />
+          <EnterKeyDialog problem={keyProblem} onKey={submitKey} onClose={() => setEnterKeyOpen(false)} />
         )}
 
         {keysOpen && (
@@ -301,47 +309,6 @@ function TabLink({ href, active, children }: { href: string; active: boolean; ch
     >
       {children}
     </a>
-  );
-}
-
-function SyncStatus({
-  status,
-  peers,
-  pending,
-  readOnly,
-}: {
-  status: ConnectionStatus;
-  peers: number;
-  pending: number;
-  readOnly: boolean;
-}) {
-  let tone = "live";
-  let label = peers > 1 ? `${peers} online` : "Live";
-  let title = peers > 1 ? `${peers} people have this project open` : "Connected. Changes sync in real time.";
-  if (status === "locked") {
-    tone = "offline";
-    label = "Locked";
-    title = "This project needs a key";
-  } else if (status === "connecting") {
-    tone = "pending";
-    label = "Connecting…";
-    title = "Connecting to the project";
-  } else if (status === "offline") {
-    tone = "offline";
-    label = pending > 0 ? `Offline · ${pending} unsaved` : "Offline";
-    title = "Reconnecting. Your changes will sync when the connection returns.";
-  } else if (pending > 0) {
-    tone = "pending";
-    label = "Saving…";
-  } else if (readOnly) {
-    label = "Read-only";
-    title = "You can view this project but not edit it. Enter a key to edit.";
-  }
-  return (
-    <span className={`sync sync-${tone}`} title={title} aria-live="polite">
-      <span className="sync-dot" />
-      {label}
-    </span>
   );
 }
 

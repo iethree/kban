@@ -226,3 +226,64 @@ textarea,
   color: var(--text);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
 }
+
+/* -- Project ----------------------------------------------------------------- */
+
+.desk-project-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.desk-project-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.is-sidebar-hidden .desk-project-bar {
+  /* Clear the traffic lights. */
+  padding-left: 84px;
+}
+
+.desk-project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-project-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.desk-offline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.desk-project-view .tabs button.tab {
+  border: 0;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.desk-project-view .tabs button.tab:not(.is-active) {
+  background: transparent;
+}
