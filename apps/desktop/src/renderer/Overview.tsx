@@ -44,7 +44,14 @@ function useOverview() {
 }
 
 /** Every project as a card on one board: Idle, Running, Needs you and Done today. */
-export function Overview({ onOpen }: { onOpen: (projectId: string, sessionId?: string) => void }) {
+export function Overview({
+  onOpen,
+  focusSession = null,
+}: {
+  onOpen: (projectId: string, sessionId?: string) => void;
+  /** A Director session to show. */
+  focusSession?: { id: string } | null;
+}) {
   const items = useOverview();
   return (
     <div className="desk-project-split has-chat">
@@ -70,7 +77,7 @@ export function Overview({ onOpen }: { onOpen: (projectId: string, sessionId?: s
         })}
       </div>
     </div>
-    <ChatPanel project={DIRECTOR} title="Director" placeholder="Ask about your projects, or tell a supervisor what's next…" />
+    <ChatPanel project={DIRECTOR} focus={focusSession} title="Director" placeholder="Ask about your projects, or tell a supervisor what's next…" />
     </div>
   );
 }

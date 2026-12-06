@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bot, ExternalLink, KeyRound, WifiOff } from "lucide-react";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
+import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
 import { LIMITS } from "@kban/shared/types";
 import { projectPath, type ProjectRoute } from "@kban/shared/urls";
@@ -87,6 +88,7 @@ export function ProjectView({
           <span className="desk-project-name">{doc?.initialized ? doc.title || "Untitled project" : project.title}</span>
           <div className="desk-project-actions">
             <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} />
+            <SpendLabel projectId={project.id} />
             <SupervisorControls
               projectId={project.id}
               disabled={status !== "open" || readOnly}

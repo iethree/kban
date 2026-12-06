@@ -954,3 +954,15 @@ textarea,
 p.chat-empty {
   flex: 1;
 }
+
+/* Today's spend in the project bar. */
+.desk-spend {
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.desk-spend.is-near {
+  color: #f59e0b;
+}

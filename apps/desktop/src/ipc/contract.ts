@@ -54,6 +54,8 @@ export interface MainApi {
   "agents:setModel": (sessionId: string, model: string | null) => void;
   /** Every project with what its agents are doing, for the all-projects board. Connects every board. */
   "overview:get": () => ProjectOverview[];
+  /** What the project's agents spent today, and the daily limit, for the title bar. */
+  "agents:spend": (projectId: string) => { today: number; dailyBudget: number | null; label: string };
   /** The project's supervisor: stopped, running or paused. Changes follow as `supervisor:state`. */
   "supervisor:state": (projectId: string) => SupervisorState;
   /** Starts the supervisor, or lets a paused one carry on. */
@@ -154,6 +156,8 @@ export interface MainEvents {
   /** Everything agents do: messages as they stream, state changes and approvals. */
   "agent:event": RuntimeEvent;
   "supervisor:state": SupervisorState;
+  /** Show this session, e.g. after a click on a notification or the menu bar. */
+  "app:focusSession": { projectId: string; sessionId: string };
 }
 
 export type MenuCommand = "add-project" | "toggle-sidebar";
@@ -188,13 +192,14 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:startCard",
   "agents:setModel",
   "overview:get",
+  "agents:spend",
   "supervisor:state",
   "supervisor:play",
   "supervisor:pause",
   "supervisor:stop",
   "app:openPath",
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state"] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state", "app:focusSession"] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {

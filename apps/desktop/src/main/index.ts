@@ -19,6 +19,8 @@ import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents
 import { Supervisor } from "./agents/supervisor";
 import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
 import { projectOverview } from "./overview";
+import { spendLabel, staleRunOps } from "./attention";
+import { Presence } from "./presence";
 import { hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -169,8 +171,18 @@ app.whenReady().then(async () => {
   });
   handle("projects:add", (request) => addProject(registry, request));
 
+  // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
+  let boardConnected: (projectId: string) => void = () => {};
+  const cleaned = new Set<string>();
   const boards = new BoardSync(registry, {
-    state: (projectId, state) => broadcast("board:state", { projectId, state }),
+    state: (projectId, state) => {
+      broadcast("board:state", { projectId, state });
+      if (state.status !== "open") cleaned.delete(projectId);
+      else if (state.doc && !cleaned.has(projectId)) {
+        cleaned.add(projectId);
+        boardConnected(projectId);
+      }
+    },
     activity: (projectId, entries) => broadcast("board:activity", { projectId, entries }),
     projectsChanged: () => broadcast("projects:changed", null),
   });
@@ -390,7 +402,42 @@ app.whenReady().then(async () => {
           : null,
   );
 
-  app.on("before-quit", () => {
+  const machine = hostname().replace(/\.local$/, "");
+  boardConnected = (projectId) => {
+    const doc = boards.open(projectId).doc;
+    if (!doc) return;
+    for (const op of staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id))) boards.dispatch(projectId, op);
+  };
+  for (const project of registry.list()) if (boards.status(project.id) === "open") boardConnected(project.id);
+
+  handle("agents:spend", (projectId) => {
+    const today = sessions.spentSince(projectId, startOfDay(Date.now()));
+    const { dailyBudgetUsd } = settings.project(projectId);
+    return { today, dailyBudget: dailyBudgetUsd, label: spendLabel(today, dailyBudgetUsd) };
+  });
+
+  const presence = new Presence({
+    runtime,
+    sessions,
+    window: () => mainWindow,
+    showWindow: () => {
+      if (!mainWindow) createWindow();
+      mainWindow!.show();
+      mainWindow!.focus();
+      return mainWindow!;
+    },
+    focusSession: (item) => {
+      // A new window needs a moment to load before it can take the event.
+      const send = () => broadcast("app:focusSession", item);
+      if (mainWindow?.webContents.isLoading()) mainWindow.webContents.once("did-finish-load", send);
+      else send();
+    },
+    projectTitle: (id) => (id === DIRECTOR_PROJECT_ID ? "Director" : (registry.get(id)?.title ?? null)),
+  });
+  if (!smokeShot) presence.start();
+
+  app.on("before-quit", (event) => {
+    if (!smokeShot && !presence.confirmQuit()) return event.preventDefault();
     runtime.shutdown();
     boards.closeAll();
   });

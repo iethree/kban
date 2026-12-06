@@ -3,7 +3,7 @@ import { FolderGit2, FolderPlus, LayoutGrid, Plus, Settings } from "lucide-react
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
-import type { DesktopProject, FolderInfo } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo } from "../ipc/contract";
 import { AddProjectDialog } from "./AddProject";
 import { kban } from "./bridge";
 import { Overview } from "./Overview";
@@ -84,7 +84,17 @@ export function App() {
       }),
     [chooseFolder],
   );
-
+  // A click on a notification or in the menu bar: show that session.
+  useEffect(
+    () =>
+      kban.on("app:focusSession", ({ projectId, sessionId }) => {
+        if (projectId === DIRECTOR_PROJECT_ID) {
+          setOverview(true);
+          setFocusSession({ id: sessionId });
+        } else select(projectId, sessionId);
+      }),
+    [select],
+  );
   const project = projects?.find((p) => p.id === selected) ?? null;
 
   return (
@@ -147,7 +157,7 @@ export function App() {
           </div>
         )}
         {overview && projects?.length ? (
-          <Overview onOpen={select} />
+          <Overview onOpen={select} focusSession={focusSession} />
         ) : project ? (
           <PlatformProvider value={platform}>
             <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
