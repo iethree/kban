@@ -99,7 +99,7 @@ and a unique prefix is enough. Any text argument can be `-` to read from stdin.
 | `kban new <title> [--columns "A,B,C"] [--description TEXT]` | Create a project and link this directory |
 | `kban init <project-url> [--key K]` | Link this directory to an existing project, and save its key if it has one |
 | `kban url` | Print the project's web address, to share with a human |
-| `kban board` | Columns and cards: `#12 title [priority, size] @assignee` |
+| `kban board` | Columns and cards: `#12 title [priority, size] {labels} @assignee` |
 | `kban show <card>` | One card, including its description |
 | `kban next [--column C]` | Highest-priority unclaimed card in the Todo column (or `C`) |
 | `kban add <title> [--column C] [--priority P] [--size S] [--description TEXT\|-]` | Add a card (to the first column by default) |
@@ -107,7 +107,7 @@ and a unique prefix is enough. Any text argument can be `-` to read from stdin.
 | `kban log <card> <text\|->` | Append a timestamped progress note |
 | `kban done <card> [summary] [--column C]` | Append the summary and move the card to the done column |
 | `kban move <card> <column>` | Move a card to the top of another column |
-| `kban update <card> [--title T] [--priority P] [--size S] [--assignee NAME] [--description TEXT\|-]` | Change fields (`--description` replaces the whole text) |
+| `kban update <card> [--title T] [--priority P] [--size S] [--assignee NAME] [--labels A,B] [--description TEXT\|-]` | Change fields (`--description` and `--labels` replace what's there) |
 | `kban claim <card> [--force]` / `kban release <card>` | Set or clear the assignee without moving the card |
 | `kban delete <card> --yes` | Delete a card |
 | `kban activity [--limit N]` | Recent changes, oldest first: moves, claims, edits and notes, each marked `user` or `agent` (default 20) |

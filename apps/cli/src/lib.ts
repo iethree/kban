@@ -185,6 +185,7 @@ export function cardLine(card: Card, s: Style = plain): string {
   return [
     `${num(s, card.number)} ${card.title || s.dim("(untitled)")}`,
     tags.length ? `${s.dim("[")}${tags.join(s.dim(", "))}${s.dim("]")}` : "",
+    card.labels?.length ? `${s.dim("{")}${card.labels.join(s.dim(", "))}${s.dim("}")}` : "",
     card.assignee ? person(s, `@${card.assignee}`) : "",
   ]
     .filter(Boolean)
@@ -212,6 +213,7 @@ export function formatCard(card: BoardCard, ref: ProjectRef, projectTitle: strin
     `${label("Priority:")}${priorityText(s, card.priority)}`,
     `${label("Size:")}${card.size === "none" ? s.dim("none") : card.size}`,
     `${label("Assignee:")}${card.assignee ? person(s, card.assignee) : s.dim("(unassigned)")}`,
+    `${label("Labels:")}${card.labels?.length ? card.labels.join(", ") : s.dim("none")}`,
     `${label("Updated:")}${timestamp(card.updatedAt)}`,
     `${label("URL:")}${link(s, `${pageUrl(ref, projectTitle)}?card=${card.id}`)}`,
     "",
@@ -309,7 +311,7 @@ function helpBody(origin: string): string {
     ]),
     "",
     section("Reading", [
-      ["kban board", "Columns and cards: #number title [priority, size] @assignee"],
+      ["kban board", "Columns and cards: #number title [priority, size] {labels} @assignee"],
       ["kban show <card>", "One card, including its description"],
       ["kban next [--column C]", "Highest-priority unclaimed card in the Todo column (or C)"],
       ["kban activity [--limit N]", "What changed lately: moves, claims, edits, notes (default 20)"],
@@ -318,12 +320,12 @@ function helpBody(origin: string): string {
     ]),
     "",
     section("Working on cards", [
-      ["kban add <title> [--column C] [--priority P] [--size S] [--description TEXT|-]", "Add a card"],
+      ["kban add <title> [--column C] [--priority P] [--size S] [--labels A,B] [--description TEXT|-]", "Add a card"],
       ["kban start <card> [--force]", "Claim the card and move it to the top of the in-progress column"],
       ["kban log <card> <text|->", "Append a timestamped progress note to the card's description"],
       ["kban done <card> [summary]", "Append the summary and move the card to the done column"],
       ["kban move <card> <column>", "Move to the top of another column"],
-      ["kban update <card> [--title T] [--priority P] [--size S] [--assignee NAME] [--description TEXT|-]", "Change fields"],
+      ["kban update <card> [--title T] [--priority P] [--size S] [--assignee NAME] [--labels A,B] [--description TEXT|-]", "Change fields (--labels replaces them all; \"\" clears)"],
       ["kban claim <card> [--force]", "Mark yourself as working on it, without moving it"],
       ["kban release <card>", "Clear the assignee"],
       ["kban delete <card> --yes", "Delete a card"],

@@ -1,5 +1,6 @@
 import type { Card, Doc, ProjectDocument } from "@kban/shared/types";
 import { LIMITS } from "@kban/shared/types";
+import { LABEL_COLORS } from "@kban/shared/colors";
 import { toShortId } from "@kban/shared/ids";
 import { projectPath } from "@kban/shared/urls";
 
@@ -12,7 +13,7 @@ If you can run shell commands, use the CLI instead of hand-writing HTTP requests
 \`\`\`sh
 curl -fsSL ${origin}/install | sh
 ${projectUrl ? `kban init ${projectUrl}${isProtected ? " --key <key>" : ""}` : `kban new "Project title"     # or: kban init <project-url>`}
-kban board                     # columns and cards: #12 title [priority, size] @assignee
+kban board                     # columns and cards: #12 title [priority, size] {labels} @assignee
 kban next                      # the highest-priority unclaimed card in "Todo"
 kban start 12                  # claim it and move it to In progress
 kban log 12 "Found the cause: …"
@@ -73,14 +74,17 @@ Fields marked optional may be left out.
 
 **Cards** — every card has a short \`number\` (shown as #12). \`priority\`: \`none | low | medium | high\`.
 \`size\`: \`none | xs | s | m | l | xl\` (relative effort; \`none\` = not estimated yet). \`assignee\`: who is working on it
-(\`""\` = nobody). Descriptions are Markdown.
+(\`""\` = nobody). \`labels\`: free-form tags (a list, or one comma-separated string); \`updateCard\` replaces the whole
+list, so send the card's current labels plus or minus yours. Reuse the project's labels where they fit; names match
+existing ones ignoring case. Descriptions are Markdown.
 
 \`\`\`json
 {"type": "addCard", "column": "Backlog", "card": {"title": "Write tests", "description": "", "priority": "medium", "size": "s"}}
 {"type": "claimCard", "id": 12, "assignee": "claude"}
 {"type": "appendToCard", "id": 12, "text": "**Progress:** tests written, 2 failing"}
 {"type": "moveCard", "id": 12, "column": "In progress", "index": 0}
-{"type": "updateCard", "id": 12, "patch": {"title": "...", "description": "...", "priority": "high", "size": "m", "assignee": ""}}
+{"type": "updateCard", "id": 12, "patch": {"title": "...", "description": "...", "priority": "high", "size": "m", "assignee": "", "labels": ["bug", "ui"]}}
+{"type": "setLabelColor", "name": "bug", "color": "#e5484d"}
 {"type": "deleteCard", "id": 12}
 {"type": "setCardRun", "id": 12, "run": {"state": "running", "sessionId": "...", "machine": "...", "person": "..."}}
 \`\`\`
@@ -93,6 +97,8 @@ Fields marked optional may be left out.
   \`updateCard\` for progress notes; it can't overwrite someone else's edits.
 - \`addCard\`: \`index\` optional (default: bottom), \`card.id\` optional (generated), other card fields optional.
 - \`moveCard\`: \`index\` is the card's final position in the target column (0 = top); omit it to move to the bottom.
+- \`setLabelColor\` sets the colour a label shows on every card, one of \`${LABEL_COLORS.join(", ")}\`. New labels get
+  one from their name; only change it if a human asks.
 - \`setCardRun\` is for apps that run agent sessions (such as the kban desktop app): \`state\` is
   \`running | needs-you | idle | failed\`, and \`"run": null\` clears it. Re-send it every couple of minutes while
   the session lives; a run not updated for 5 minutes is shown as stale. It doesn't appear in the activity feed.
@@ -212,6 +218,7 @@ function cardLine(card: Card): string {
     card.priority !== "none" ? `${card.priority} priority` : null,
     card.size !== "none" ? `size ${card.size.toUpperCase()}` : "no size",
     card.assignee ? `claimed by ${card.assignee}` : null,
+    card.labels?.length ? `labels: ${card.labels.join(", ")}` : null,
     card.description ? "has description" : null,
   ]
     .filter(Boolean)

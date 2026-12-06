@@ -32,3 +32,21 @@ export function faviconUrl(color: string): string {
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><rect x='1' y='1' width='18' height='18' rx='5' fill='${color}'/><rect x='5' y='5' width='2.6' height='10' rx='1.3' fill='white'/><rect x='8.7' y='5' width='2.6' height='6.5' rx='1.3' fill='white'/><rect x='12.4' y='5' width='2.6' height='8' rx='1.3' fill='white'/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
+
+/** Colours a label can have: the project colours without ink, so a label never reads as plain text. */
+export const LABEL_COLORS = PROJECT_COLORS.slice(0, -1) as readonly string[];
+
+export const LABEL_COLOR_NAMES: Record<string, string> = Object.fromEntries(
+  ["Blue", "Indigo", "Purple", "Pink", "Red", "Orange", "Amber", "Green", "Teal", "Cyan", "Slate"].map((name, i) => [LABEL_COLORS[i]!, name]),
+);
+
+export const isLabelColor = (v: unknown): v is string => typeof v === "string" && LABEL_COLORS.includes(v.toLowerCase());
+
+/** The colour a label shows: the one picked for it, otherwise one worked out from its name. */
+export function labelColor(colors: Record<string, string> | undefined, name: string): string {
+  const picked = colors && Object.hasOwn(colors, name) ? colors[name] : undefined;
+  if (picked) return picked;
+  let hash = 0;
+  for (const ch of name.toLowerCase()) hash = (hash * 31 + ch.codePointAt(0)!) | 0;
+  return LABEL_COLORS[Math.abs(hash) % LABEL_COLORS.length]!;
+}

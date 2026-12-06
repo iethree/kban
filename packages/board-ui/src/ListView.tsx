@@ -7,6 +7,7 @@ import { columnIcon } from "@kban/shared/column-icons";
 import type { Card, Column, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
 import { useReadOnly } from "./lib/readonly";
+import { CardLabels } from "./Labels";
 import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { Composer } from "./Column";
 import { PRIORITY_LABEL, PriorityIcon, RunBadge, StatusIcon, timeAgo } from "./ui";
@@ -35,6 +36,7 @@ export function ListView({
             column={column}
             cardIds={items[column.id] ?? column.cardIds}
             cards={doc.cards}
+            labelColors={doc.labelColors}
             collapsed={collapsed.has(column.id)}
             onToggle={toggle}
             dispatch={dispatch}
@@ -43,7 +45,7 @@ export function ListView({
         ))}
       </div>
       <DragOverlay dropAnimation={DROP_ANIMATION}>
-        {activeCard ? <ListRowContent card={activeCard} className="list-row is-overlay" /> : null}
+        {activeCard ? <ListRowContent card={activeCard} labelColors={doc.labelColors} className="list-row is-overlay" /> : null}
       </DragOverlay>
     </DndContext>
   );
@@ -53,6 +55,7 @@ const ListSection = memo(function ListSection({
   column,
   cardIds,
   cards,
+  labelColors,
   collapsed,
   onToggle,
   dispatch,
@@ -61,6 +64,7 @@ const ListSection = memo(function ListSection({
   column: Column;
   cardIds: string[];
   cards: Record<string, Card>;
+  labelColors: LabelColors;
   collapsed: boolean;
   onToggle: (columnId: string, open?: boolean) => void;
   dispatch: (op: Op) => void;
@@ -116,7 +120,7 @@ const ListSection = memo(function ListSection({
           <SortableContext items={visible} strategy={verticalListSortingStrategy}>
             <div className="list-rows">
               {visible.map((id) => (
-                <SortableListRow key={id} card={cards[id]!} onOpen={onOpenCard} />
+                <SortableListRow key={id} card={cards[id]!} labelColors={labelColors} onOpen={onOpenCard} />
               ))}
             </div>
           </SortableContext>
@@ -147,11 +151,12 @@ const ListSection = memo(function ListSection({
   );
 });
 
-function SortableListRow({ card, onOpen }: { card: Card; onOpen: (id: string) => void }) {
+function SortableListRow({ card, labelColors, onOpen }: { card: Card; labelColors: LabelColors; onOpen: (id: string) => void }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: card.id });
   return (
     <ListRowContent
       card={card}
+      labelColors={labelColors}
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={`list-row${isDragging ? " is-placeholder" : ""}`}
@@ -172,10 +177,11 @@ function SortableListRow({ card, onOpen }: { card: Card; onOpen: (id: string) =>
   );
 }
 
-type RowProps = React.HTMLAttributes<HTMLDivElement> & { card: Card; ref?: React.Ref<HTMLDivElement> };
+type LabelColors = Record<string, string> | undefined;
+type RowProps = React.HTMLAttributes<HTMLDivElement> & { card: Card; labelColors: LabelColors; ref?: React.Ref<HTMLDivElement> };
 
-/** One card as a row: number, priority, title, assignee, size, last updated. */
-function ListRowContent({ card, ...props }: RowProps) {
+/** One card as a row: number, priority, title and labels, assignee, size, last updated. */
+function ListRowContent({ card, labelColors, ...props }: RowProps) {
   return (
     <div {...props}>
       <span className="list-number">#{card.number}</span>
@@ -186,6 +192,7 @@ function ListRowContent({ card, ...props }: RowProps) {
         <span className={`list-title-text${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</span>
         {card.description && <AlignLeft size={13} className="list-has-desc" aria-label="Has description" />}
         {card.run && <RunBadge run={card.run} />}
+        <CardLabels labels={card.labels} colors={labelColors} className="list-labels" />
       </span>
       <span className="list-assignee">
         {card.assignee && (

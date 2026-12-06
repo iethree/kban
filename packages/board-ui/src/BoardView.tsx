@@ -21,6 +21,7 @@ export function BoardView({ doc, dispatch, onOpenCard }: { doc: Doc; dispatch: (
             column={column}
             cardIds={items[column.id] ?? column.cardIds}
             cards={doc.cards}
+            labelColors={doc.labelColors}
             index={i}
             columnCount={doc.columns.length}
             dispatch={dispatch}
@@ -34,7 +35,7 @@ export function BoardView({ doc, dispatch, onOpenCard }: { doc: Doc; dispatch: (
           />
         )}
       </div>
-      <DragOverlay dropAnimation={DROP_ANIMATION}>{activeCard ? <CardOverlay card={activeCard} /> : null}</DragOverlay>
+      <DragOverlay dropAnimation={DROP_ANIMATION}>{activeCard ? <CardOverlay card={activeCard} labelColors={doc.labelColors} /> : null}</DragOverlay>
     </DndContext>
   );
 }

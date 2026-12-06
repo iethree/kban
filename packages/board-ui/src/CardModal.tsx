@@ -4,6 +4,7 @@ import { LIMITS, PRIORITIES, SIZES, type Card, type CardFields, type Column, typ
 import { useReadOnly } from "./lib/readonly";
 import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { AssigneeInput } from "./AssigneeInput";
+import { LabelsField } from "./Labels";
 import { MarkdownField } from "./Markdown";
 import { Modal, PRIORITY_LABEL, PriorityIcon, timeAgo, useAutosize } from "./ui";
 
@@ -12,6 +13,7 @@ export function CardModal({
   column,
   columns,
   cards,
+  labelColors,
   dispatch,
   onClose,
   actions,
@@ -23,6 +25,8 @@ export function CardModal({
   columns: Column[];
   /** Every card in the project, for suggesting assignees. */
   cards: Record<string, Card>;
+  /** The project's picked label colours (Doc.labelColors). */
+  labelColors?: Record<string, string>;
   dispatch: (op: Op) => void;
   onClose: () => void;
 }) {
@@ -131,6 +135,21 @@ export function CardModal({
                   onCommit={(assignee) => update({ assignee })}
                 />
               )}
+            </div>
+
+            <div className="side-field">
+              <label className="side-label" htmlFor="card-labels">
+                Labels
+              </label>
+              <LabelsField
+                id="card-labels"
+                labels={card.labels ?? []}
+                cards={cards}
+                colors={labelColors}
+                readOnly={readOnly}
+                onChange={(labels) => update({ labels })}
+                onColor={(name, color) => dispatch({ type: "setLabelColor", name, color })}
+              />
             </div>
 
             <div className="side-field">

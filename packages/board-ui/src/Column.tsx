@@ -13,6 +13,7 @@ interface Props {
   column: Column;
   cardIds: string[];
   cards: Record<string, Card>;
+  labelColors: Record<string, string> | undefined;
   index: number;
   columnCount: number;
   dispatch: (op: Op) => void;
@@ -23,6 +24,7 @@ export const BoardColumn = memo(function BoardColumn({
   column,
   cardIds,
   cards,
+  labelColors,
   index,
   columnCount,
   dispatch,
@@ -99,7 +101,7 @@ export const BoardColumn = memo(function BoardColumn({
       <SortableContext items={visible} strategy={verticalListSortingStrategy}>
         <div className="column-cards">
           {visible.map((id) => (
-            <SortableCard key={id} card={cards[id]!} onOpen={onOpenCard} />
+            <SortableCard key={id} card={cards[id]!} labelColors={labelColors} onOpen={onOpenCard} />
           ))}
         </div>
       </SortableContext>

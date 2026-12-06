@@ -49,7 +49,7 @@ function agentHintHtml(links: ReturnType<typeof agentLinks>): string {
   const cli = [
     `curl -fsSL ${links.origin}/install | sh     # installs the kban CLI (Node 18+ or Bun)`,
     `kban init ${links.page}`,
-    "kban board                 # columns and cards: #12 title [priority, size] @assignee",
+    "kban board                 # columns and cards: #12 title [priority, size] {labels} @assignee",
     "kban next                  # highest-priority unclaimed card",
     "kban start 12              # claim it and move it to In progress",
     'kban log 12 "what changed" # append a progress note',

@@ -41,6 +41,11 @@ export interface Card {
   size: Size;
   /** Who is working on the card (an agent or person's name); "" when unassigned. */
   assignee: string;
+  /**
+   * Free-form tags, in the order they were added. Missing on cards made before labels existed.
+   * Their colours live on the project (Doc.labelColors).
+   */
+  labels?: string[];
   /** Set while an agent session is attached to the card; see CardRun. */
   run?: CardRun;
   createdAt: number;
@@ -76,12 +81,17 @@ export interface Doc {
   cards: Record<string, Card>;
   documentIds: string[];
   documents: Record<string, ProjectDocument>;
+  /**
+   * Colours picked for labels, by label name (one of LABEL_COLORS). A label nobody has picked a
+   * colour for gets one from its name (see labelColor in colors.ts). Missing on older projects.
+   */
+  labelColors?: Record<string, string>;
   nextCardNumber: number;
   createdAt: number;
   updatedAt: number;
 }
 
-export type CardFields = Pick<Card, "title" | "description" | "priority" | "size" | "assignee">;
+export type CardFields = Pick<Card, "title" | "description" | "priority" | "size" | "assignee" | "labels">;
 export type DocumentFields = Pick<ProjectDocument, "title" | "body">;
 
 export type Op =
@@ -99,6 +109,8 @@ export type Op =
   | { type: "updateCard"; id: string; patch: Partial<CardFields> }
   | { type: "moveCard"; id: string; columnId: string; index: number }
   | { type: "deleteCard"; id: string }
+  /** Sets the colour every card shows for a label (one of LABEL_COLORS). */
+  | { type: "setLabelColor"; name: string; color: string }
   /** Sets the assignee unless someone else already holds the card (pass force to take it over). */
   | { type: "claimCard"; id: string; assignee: string; force?: boolean }
   /** Reports the agent session working on the card (null when there is none). Doesn't count as an edit. */
@@ -133,6 +145,9 @@ export const LIMITS = {
   title: 200,
   name: 80,
   assignee: 60,
+  label: 40,
+  labelsPerCard: 20,
+  labelColors: 500,
   runField: 100,
   description: 20_000,
   columns: 50,

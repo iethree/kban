@@ -3,12 +3,16 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AlignLeft } from "lucide-react";
 import type { Card } from "@kban/shared/types";
+import { CardLabels } from "./Labels";
 import { PRIORITY_LABEL, PriorityIcon, RunBadge } from "./ui";
 
-export const CardBody = memo(function CardBody({ card }: { card: Card }) {
+type LabelColors = Record<string, string> | undefined;
+
+export const CardBody = memo(function CardBody({ card, labelColors }: { card: Card; labelColors: LabelColors }) {
   return (
     <>
       <div className={`card-title${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</div>
+      <CardLabels labels={card.labels} colors={labelColors} />
       <div className="card-meta">
         <span className="card-number">#{card.number}</span>
         {card.run && <RunBadge run={card.run} />}
@@ -46,7 +50,7 @@ export const CardBody = memo(function CardBody({ card }: { card: Card }) {
   );
 });
 
-export function SortableCard({ card, onOpen }: { card: Card; onOpen: (id: string) => void }) {
+export function SortableCard({ card, labelColors, onOpen }: { card: Card; labelColors: LabelColors; onOpen: (id: string) => void }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: card.id });
 
   return (
@@ -68,15 +72,15 @@ export function SortableCard({ card, onOpen }: { card: Card; onOpen: (id: string
         listeners?.onKeyDown?.(e);
       }}
     >
-      <CardBody card={card} />
+      <CardBody card={card} labelColors={labelColors} />
     </div>
   );
 }
 
-export function CardOverlay({ card }: { card: Card }) {
+export function CardOverlay({ card, labelColors }: { card: Card; labelColors: LabelColors }) {
   return (
     <div className="card is-overlay">
-      <CardBody card={card} />
+      <CardBody card={card} labelColors={labelColors} />
     </div>
   );
 }

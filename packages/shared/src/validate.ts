@@ -1,6 +1,6 @@
 import type { ColumnIcon } from "./column-icons";
 import type { Card, CardFields, Column, Doc, DocumentFields, Op, Priority, Size, ProjectDocument } from "./types";
-import { isColor } from "./colors";
+import { isColor, isLabelColor } from "./colors";
 import { isColumnIcon } from "./column-icons";
 import { normalizeDoc } from "./reducer";
 import { LIMITS, PRIORITIES, RUN_STATES, SIZES, type RunState } from "./types";
@@ -15,6 +15,26 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const priority = (v: unknown): Priority | undefined =>
   PRIORITIES.includes(v as Priority) ? (v as Priority) : undefined;
 const size = (v: unknown): Size | undefined => (SIZES.includes(v as Size) ? (v as Size) : undefined);
+
+/**
+ * A card's labels from untrusted input: trimmed, blanks dropped, one of each (ignoring case, the
+ * first spelling wins), at most LIMITS.labelsPerCard. A comma-separated string is accepted too.
+ */
+export function cleanLabels(v: unknown): string[] | undefined {
+  const list = typeof v === "string" ? v.split(",") : Array.isArray(v) ? v : undefined;
+  if (!list) return undefined;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (typeof item !== "string") return undefined;
+    const name = item.trim().replace(/\s+/g, " ").slice(0, LIMITS.label).trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push(name);
+    if (out.length >= LIMITS.labelsPerCard) break;
+  }
+  return out;
+}
 
 export function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
@@ -47,6 +67,11 @@ function cardPatch(raw: unknown): Partial<CardFields> | null {
     const v = str(raw.assignee, LIMITS.assignee);
     if (v === undefined) return null;
     patch.assignee = v.trim();
+  }
+  if ("labels" in raw) {
+    const v = cleanLabels(raw.labels);
+    if (v === undefined) return null;
+    patch.labels = v;
   }
   return patch;
 }
@@ -155,8 +180,14 @@ export function sanitizeOp(raw: unknown): Op | null {
           priority: patch.priority ?? "none",
           size: patch.size ?? "none",
           assignee: patch.assignee ?? "",
+          ...(patch.labels?.length ? { labels: patch.labels } : {}),
         },
       };
+    }
+    case "setLabelColor": {
+      const name = cleanLabels([raw.name])?.[0];
+      if (!name || !isLabelColor(raw.color)) return null;
+      return { type: "setLabelColor", name, color: raw.color.toLowerCase() };
     }
     case "claimCard": {
       const cardId = id(raw.id);
@@ -240,6 +271,7 @@ export interface ExportedProject {
     title: string;
     description: string;
     color?: string;
+    labelColors?: Record<string, string>;
     createdAt: number;
     updatedAt: number;
     nextCardNumber: number;
@@ -262,6 +294,7 @@ export function exportDoc(doc: Doc): ExportedProject {
       title: doc.title,
       description: doc.description,
       ...(doc.color ? { color: doc.color } : {}),
+      ...(doc.labelColors && Object.keys(doc.labelColors).length ? { labelColors: doc.labelColors } : {}),
       createdAt: doc.createdAt,
       updatedAt: doc.updatedAt,
       nextCardNumber: doc.nextCardNumber,
@@ -325,6 +358,10 @@ export function importDoc(raw: unknown, now = Date.now()): Doc {
         // Kept when valid and unique; normalizeDoc renumbers anything else.
         number: num(rawCard.number) ?? 0,
         assignee: str(rawCard.assignee, LIMITS.assignee)?.trim() ?? "",
+        ...(() => {
+          const labels = cleanLabels(rawCard.labels);
+          return labels?.length ? { labels } : {};
+        })(),
         createdAt: num(rawCard.createdAt) ?? now,
         updatedAt: num(rawCard.updatedAt) ?? now,
       };
@@ -350,6 +387,15 @@ export function importDoc(raw: unknown, now = Date.now()): Doc {
       updatedAt: num(rawDoc.updatedAt) ?? now,
     };
     doc.documentIds.push(docId);
+  }
+
+  if (isObj(project.labelColors)) {
+    const colors: Record<string, string> = {};
+    for (const [rawName, color] of Object.entries(project.labelColors).slice(0, LIMITS.labelColors)) {
+      const name = cleanLabels([rawName])?.[0];
+      if (name && isLabelColor(color)) colors[name] = color.toLowerCase();
+    }
+    if (Object.keys(colors).length) doc.labelColors = colors;
   }
   return normalizeDoc(doc);
 }

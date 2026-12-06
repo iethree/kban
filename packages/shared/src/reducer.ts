@@ -218,6 +218,13 @@ export function applyOp(doc: Doc, op: Op, now: number): Doc {
       return touch({ cards: { ...doc.cards, [op.id]: { ...card, ...op.patch, updatedAt: now } } });
     }
 
+    case "setLabelColor": {
+      const colors = doc.labelColors ?? {};
+      if (colors[op.name] === op.color) return doc;
+      if (!Object.hasOwn(colors, op.name) && Object.keys(colors).length >= LIMITS.labelColors) return doc;
+      return touch({ labelColors: { ...colors, [op.name]: op.color } });
+    }
+
     case "moveCard": {
       const card = doc.cards[op.id];
       const from = findColumnOfCard(doc, op.id);

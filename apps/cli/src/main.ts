@@ -311,7 +311,7 @@ const commands: Record<string, Command> = {
 
   async add(args, rest) {
     const title = rest.join(" ").trim();
-    if (!title) throw new CliError('Usage: kban add "Card title" [--column C] [--priority P] [--size S]', 2);
+    if (!title) throw new CliError('Usage: kban add "Card title" [--column C] [--priority P] [--size S] [--labels A,B]', 2);
     const ref = projectFor(args);
     const api = new Api(ref);
     const board = await api.board();
@@ -323,6 +323,7 @@ const commands: Record<string, Command> = {
       priority: flag(args, "priority") ? parsePriority(flag(args, "priority")!) : "none",
       size: flag(args, "size") ? parseSize(flag(args, "size")!) : "none",
       assignee: flag(args, "assignee") ?? "",
+      ...(flag(args, "labels") !== undefined ? { labels: flag(args, "labels")! } : {}),
     };
     const res = await api.ops([{ type: "addCard", columnId: column.id, card }]);
     out(success(st, `${num(st, res.results[0]?.number ?? "?")} ${title} ${st.dim("added to")} ${columnStyle(st, column.name)}`));
@@ -387,10 +388,11 @@ const commands: Record<string, Command> = {
     if (flag(args, "priority")) patch.priority = parsePriority(flag(args, "priority")!);
     if (flag(args, "size")) patch.size = parseSize(flag(args, "size")!);
     if (flag(args, "assignee") !== undefined) patch.assignee = flag(args, "assignee")!;
+    if (flag(args, "labels") !== undefined) patch.labels = flag(args, "labels")!;
     const description = await flagText(args, "description");
     if (description !== undefined) patch.description = description;
     if (!Object.keys(patch).length) {
-      throw new CliError("Nothing to update. Use --title, --priority, --size, --assignee or --description.", 2);
+      throw new CliError("Nothing to update. Use --title, --priority, --size, --assignee, --labels or --description.", 2);
     }
     const res = await new Api(ref).ops([{ type: "updateCard", id, patch }]);
     out(success(st, `Updated ${num(st, res.results[0]?.number ?? "?")}`));

@@ -1196,6 +1196,119 @@ button.add-column:hover:not(:disabled) {
   font-weight: 600;
 }
 
+/* Labels: tinted pills in the label's colour, readable on light and dark surfaces alike. */
+.card-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  min-width: 0;
+}
+
+.label-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--label) 14%, transparent);
+  color: color-mix(in srgb, var(--label) 70%, var(--text));
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.label-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--label);
+}
+
+.label-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.list-labels {
+  flex-wrap: nowrap;
+  flex-shrink: 1;
+  margin-top: 0;
+  overflow: hidden;
+}
+
+.labels-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.labels-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.label-chip.is-editable {
+  height: 24px;
+  padding: 0 3px 0 2px;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.label-chip .icon-btn.label-color-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+}
+
+.label-chip .label-color-btn:hover:not(:disabled),
+.label-chip .label-color-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--label) 22%, transparent);
+}
+
+.label-chip .label-color-btn .label-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.label-remove {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+}
+
+.label-remove:hover {
+  background: color-mix(in srgb, var(--label) 22%, transparent);
+  opacity: 1;
+}
+
+.label-new-icon {
+  flex: none;
+  color: var(--text-3);
+}
+
+.combobox-option .label-chip {
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
 /* Text input with a suggestion dropdown (e.g. assignee). */
 .combobox {
   position: relative;

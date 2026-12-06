@@ -272,6 +272,7 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
             column={openCardEntry.column}
             columns={doc.columns}
             cards={doc.cards}
+            labelColors={doc.labelColors}
             dispatch={dispatch}
             onClose={() => setOpenCardId(null)}
           />

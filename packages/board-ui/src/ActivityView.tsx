@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Bot, Columns3, FileText, FolderPlus, MessageSquareText, Pencil, Trash2, UserRound } from "lucide-react";
-import type { ActivityEntry, Actor, CardRef, ColumnRef } from "@kban/shared/activity";
+import { labelDiff, type ActivityEntry, type Actor, type CardRef, type ColumnRef } from "@kban/shared/activity";
 import { FALLBACK_ICON, columnIcon, matchColumnIcon } from "@kban/shared/column-icons";
 import type { Doc } from "@kban/shared/types";
 import { usePlatform } from "./platform";
@@ -339,6 +339,19 @@ function describeChanges(changes: Extract<ActivityEntry, { kind: "card.edited" }
   if (changes.size) parts.push(<>size <Name>{changes.size[1] === "none" ? "not set" : changes.size[1].toUpperCase()}</Name></>);
   if (changes.assignee) {
     parts.push(changes.assignee[1] ? <>assigned to <Name>{changes.assignee[1]}</Name></> : "unassigned");
+  }
+  if (changes.labels) {
+    const { added, removed } = labelDiff(...changes.labels);
+    const names = (list: string[]) =>
+      list.map((l, i) => (
+        <span key={l}>
+          {i > 0 && ", "}
+          <Name>{l}</Name>
+        </span>
+      ));
+    if (added.length) parts.push(<>labelled {names(added)}</>);
+    if (removed.length) parts.push(<>removed label{removed.length === 1 ? "" : "s"} {names(removed)}</>);
+    if (!added.length && !removed.length) parts.push("labels reordered");
   }
   if (changes.description) parts.push("description edited");
   if (!parts.length) return "edited";

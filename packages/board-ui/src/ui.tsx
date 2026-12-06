@@ -30,7 +30,12 @@ export function Menu({
     const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Close only the menu, not a dialog it sits in.
+      e.preventDefault();
+      setOpen(false);
+    };
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -102,11 +107,14 @@ export function MenuSwatches({
   colors,
   value,
   onSelect,
+  names,
 }: {
   label: string;
   colors: readonly string[];
   value: string;
   onSelect: (color: string) => void;
+  /** Spoken and hover names for the colours; the hex code otherwise. */
+  names?: Record<string, string>;
 }) {
   const close = useContext(MenuContext);
   return (
@@ -119,8 +127,8 @@ export function MenuSwatches({
             type="button"
             role="menuitemradio"
             aria-checked={color === value}
-            aria-label={color}
-            title={color}
+            aria-label={names?.[color] ?? color}
+            title={names?.[color] ?? color}
             className="swatch"
             style={{ background: color }}
             onClick={() => {

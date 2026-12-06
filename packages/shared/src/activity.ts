@@ -18,6 +18,7 @@ export type CardChanges = {
   priority?: [Priority, Priority];
   size?: [Size, Size];
   assignee?: [string, string];
+  labels?: [string[], string[]];
   description?: true;
 };
 
@@ -55,6 +56,13 @@ export type ActivityEntry = ActivityEvent & { seq: number; at: number; user?: Ac
 export const MERGE_WINDOW_MS = 10 * 60 * 1000;
 
 const NOTE_EXCERPT = 280;
+
+const sameLabels = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((l, i) => l === b[i]);
+
+/** Labels in `after` but not `before`, and the other way round. */
+export function labelDiff(before: string[], after: string[]): { added: string[]; removed: string[] } {
+  return { added: after.filter((l) => !before.includes(l)), removed: before.filter((l) => !after.includes(l)) };
+}
 
 const cardRef = (card: Card): CardRef => ({ id: card.id, number: card.number, title: card.title });
 const columnRef = (column: Column): ColumnRef => ({ id: column.id, name: column.name });
@@ -118,6 +126,7 @@ export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
       if (before.priority !== after.priority) changes.priority = [before.priority, after.priority];
       if (before.size !== after.size) changes.size = [before.size, after.size];
       if (before.assignee !== after.assignee) changes.assignee = [before.assignee, after.assignee];
+      if (!sameLabels(before.labels, after.labels)) changes.labels = [before.labels ?? [], after.labels ?? []];
       if (before.description !== after.description) changes.description = true;
       return Object.keys(changes).length ? [{ kind: "card.edited", card: cardRef(after), changes }] : [];
     }
@@ -158,6 +167,7 @@ export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
 
     case "moveColumn":
     case "setColumnIcon":
+    case "setLabelColor":
     case "guessColumnIcon":
     // Run status changes every few minutes while an agent works; the card's own notes say what happened.
     case "setCardRun":
@@ -184,6 +194,11 @@ export function mergeActivity(last: ActivityEntry, event: ActivityEvent, at: num
       const before = (last.changes[key]?.[0] ?? change[0]) as never;
       if (before === change[1]) delete changes[key];
       else changes[key] = [before, change[1]] as never;
+    }
+    if (event.changes.labels) {
+      const before = last.changes.labels?.[0] ?? event.changes.labels[0];
+      if (sameLabels(before, event.changes.labels[1])) delete changes.labels;
+      else changes.labels = [before, event.changes.labels[1]];
     }
     if (event.changes.description) changes.description = true;
     return { ...last, card: event.card, changes, at };

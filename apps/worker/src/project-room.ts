@@ -5,7 +5,8 @@ import { needsGuess } from "@kban/shared/column-icons";
 import { applyOp, claimConflict, emptyDoc, normalizeDoc, resolveCardRef } from "@kban/shared/reducer";
 import type { ClientMessage, Doc, Op, ServerMessage } from "@kban/shared/types";
 import { KEY_CLOSE_CODE, KEY_HEADER, KEY_RE, OLD_KEY_HEADER, PUBLIC_ACCESS, generateKey, hashKey, keyHint, type KeyInfo, type PublicAccess } from "@kban/shared/keys";
-import { exportDoc, importDoc, newId, sanitizeOp } from "@kban/shared/validate";
+import { spellLabels } from "@kban/shared/labels";
+import { cleanLabels, exportDoc, importDoc, newId, sanitizeOp } from "@kban/shared/validate";
 import { projectPath } from "@kban/shared/urls";
 import { dayOf, type DayCounts, type ProjectReport } from "@kban/shared/site-stats";
 import { guessColumnIcons } from "./icon-guess";
@@ -526,6 +527,15 @@ export class ProjectRoom extends DurableObject<Env> {
       op.id = id;
     }
     if (op.type === "addCard" && isObj(op.card) && op.card.id === undefined) op.card = { ...op.card, id: newId() };
+    // Labels join the project's existing spelling ("BUG" → "bug"); a comma-separated string works too.
+    const withLabels = op.type === "addCard" ? op.card : op.type === "updateCard" ? op.patch : undefined;
+    if (isObj(withLabels) && withLabels.labels !== undefined) {
+      const labels = cleanLabels(withLabels.labels);
+      if (!labels) return "labels must be a list of strings";
+      const fixed = { ...withLabels, labels: spellLabels(doc.cards, labels) };
+      if (op.type === "addCard") op.card = fixed;
+      else op.patch = fixed;
+    }
     if (op.type === "addDocument" && isObj(op.document) && op.document.id === undefined)
       op.document = { ...op.document, id: newId() };
     if (op.type === "addColumn" && op.id === undefined) op.id = newId();
@@ -588,6 +598,7 @@ function opTargetId(op: Op): string | undefined {
   switch (op.type) {
     case "init":
     case "updateProject":
+    case "setLabelColor":
       return undefined;
     case "addCard":
       return op.card.id;
