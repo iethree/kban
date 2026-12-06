@@ -255,3 +255,103 @@ test("a resumed worker keeps its board tools", async () => {
   expect(await autoApproved(calls[1]!.options, BOARD_TOOL_NAMES)).toEqual(BOARD_TOOL_NAMES);
   expect(Object.keys(calls[1]!.options.mcpServers!)).toEqual(["kban"]);
 });
+
+/** A git repository with one commit on main, removed after `fn`. */
+async function withRepo(fn: (repo: string, sh: (cwd: string, ...args: string[]) => string) => Promise<void>) {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  Object.assign(process.env, {
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "T",
+    GIT_AUTHOR_EMAIL: "t@example.com",
+    GIT_COMMITTER_NAME: "T",
+    GIT_COMMITTER_EMAIL: "t@example.com",
+  });
+  const repo = mkdtempSync(join(tmpdir(), "kban-workers-"));
+  const sh = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8" }).stdout.trim();
+  try {
+    sh(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a\n");
+    sh(repo, "add", ".");
+    sh(repo, "commit", "-qm", "start");
+    await fn(repo, sh);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+test("starting a card again carries on in its worktree when a commit didn't land", async () => {
+  const { writeFileSync, existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  await withRepo(async (repo, sh) => {
+    const { workers, runtime, board, sessions, calls } = setup(undefined, repo);
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Second card", description: "" } } as Op);
+    const first = await workers.start("p1", "c1");
+    const second = await workers.start("p1", "c2");
+    await settle();
+    const wt = sessions.worktree(second.id)!;
+    writeFileSync(join(wt.path, "b.txt"), "b\n");
+    sh(wt.path, "add", ".");
+    sh(wt.path, "commit", "-qm", "second card");
+    const commit = sh(wt.path, "rev-parse", "HEAD");
+
+    // Both stop before landing; the second card starts again on its own.
+    runtime.stop(first.id);
+    runtime.stop(second.id);
+    const again = await workers.start("p1", "c2");
+    await settle();
+    expect(again.id).not.toBe(second.id);
+    expect(again.cwd).toBe(wt.path);
+    expect(sessions.worktree(again.id)).toEqual({ path: wt.path, branch: wt.branch, target: "main" });
+    expect(sessions.worktree(second.id)).toBeNull();
+    expect(sh(wt.path, "rev-parse", "HEAD")).toBe(commit);
+    expect((calls.at(-1)!.options.systemPrompt as { append: string }).append).toContain("left work in this worktree that hasn't landed: 1 commit");
+    expect(existsSync(join(wt.path, "b.txt"))).toBe(true);
+
+    // A card with nothing left over still runs alone in the main checkout.
+    runtime.stop(again.id);
+    expect((await workers.start("p1", "c1")).cwd).toBe(repo);
+  });
+});
+
+test("a card that's finished or deleted gets its worktree tidied, keeping work that hasn't landed", async () => {
+  const { writeFileSync, existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  await withRepo(async (repo, sh) => {
+    const { workers, runtime, board, sessions } = setup(undefined, repo);
+    for (const [id, title] of [["c2", "Two"], ["c3", "Three"], ["c4", "Four"]])
+      board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id, title, description: "" } } as Op);
+    workers.boardChanged("p1", board.doc);
+    await workers.start("p1", "c1");
+    const [two, three, four] = [await workers.start("p1", "c2"), await workers.start("p1", "c3"), await workers.start("p1", "c4")];
+    await settle();
+    const [wt2, wt3, wt4] = [sessions.worktree(two.id)!, sessions.worktree(three.id)!, sessions.worktree(four.id)!];
+    writeFileSync(join(wt3.path, "c.txt"), "c\n");
+    sh(wt3.path, "add", ".");
+    sh(wt3.path, "commit", "-qm", "three");
+
+    // #2 is moved to done by hand while its worker still runs: nothing happens yet.
+    board.access.dispatch("p1", { type: "moveCard", id: "c2", columnId: "done", index: 0 });
+    workers.boardChanged("p1", board.doc);
+    await workers.sweep("p1");
+    expect(existsSync(wt2.path)).toBe(true);
+
+    // Stopped, the next sweep (as on launch) tidies it. #3 is deleted, #4 is only stopped.
+    for (const s of [two, three, four]) runtime.stop(s.id);
+    board.access.dispatch("p1", { type: "deleteCard", id: "c3" } as Op);
+    workers.boardChanged("p1", board.doc);
+    await workers.sweep("p1");
+    expect(existsSync(wt2.path)).toBe(false);
+    expect(sh(repo, "branch", "--list", wt2.branch)).toBe("");
+    expect(sessions.worktree(two.id)).toBeNull();
+    // #3's commit stays on its branch; its worktree goes.
+    expect(existsSync(wt3.path)).toBe(false);
+    expect(sh(repo, "log", "--format=%s", "-1", wt3.branch)).toBe("three");
+    expect(sessions.worktree(three.id)).toBeNull();
+    // #4 isn't finished: its worktree waits for it to start again.
+    expect(existsSync(wt4.path)).toBe(true);
+    expect(sessions.worktree(four.id)).toEqual(wt4);
+  });
+});

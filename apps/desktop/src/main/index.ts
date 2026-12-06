@@ -378,6 +378,8 @@ app.whenReady().then(async () => {
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
   // Cards added to the to-do column go to a running supervisor, which decides what to start.
   boards.onDoc((projectId, doc) => supervisor.boardChanged(projectId, doc));
+  // A card that's finished or deleted gets its worktree tidied (work that hasn't landed stays).
+  boards.onDoc((projectId, doc) => workers.boardChanged(projectId, doc));
   const overviewOf = (project: DesktopProject) => {
     const since = startOfDay(Date.now());
     return projectOverview({
@@ -462,6 +464,8 @@ app.whenReady().then(async () => {
     const doc = boards.open(projectId).doc;
     if (!doc) return;
     for (const op of staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id))) boards.dispatch(projectId, op);
+    // Worktrees left by cards finished or deleted while the app wasn't watching.
+    void workers.sweep(projectId);
   };
   for (const project of registry.list()) if (boards.status(project.id) === "open") boardConnected(project.id);
 

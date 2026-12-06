@@ -121,8 +121,10 @@ export class SessionStore {
     return row.total;
   }
 
+  /** Gives the session its worktree, or none. A worktree belongs to one session: a card started again takes it over. */
   setWorktree(sessionId: string, w: StoredWorktree | null) {
     if (!w) return void this.db.prepare("DELETE FROM worktrees WHERE session_id = ?").run(sessionId);
+    this.db.prepare("DELETE FROM worktrees WHERE path = ? AND session_id != ?").run(w.path, sessionId);
     this.db
       .prepare("INSERT OR REPLACE INTO worktrees (session_id, path, branch, target) VALUES (?, ?, ?, ?)")
       .run(sessionId, w.path, w.branch, w.target);
@@ -130,6 +132,15 @@ export class SessionStore {
 
   worktree(sessionId: string): StoredWorktree | null {
     return (this.db.prepare("SELECT path, branch, target FROM worktrees WHERE session_id = ?").get(sessionId) as StoredWorktree | undefined) ?? null;
+  }
+
+  /** The project's sessions' worktrees. */
+  worktreesOf(projectId: string): (StoredWorktree & { sessionId: string })[] {
+    return this.db
+      .prepare(
+        `SELECT w.session_id AS sessionId, w.path, w.branch, w.target FROM worktrees w JOIN sessions s ON s.id = w.session_id WHERE s.project_id = ?`,
+      )
+      .all(projectId) as (StoredWorktree & { sessionId: string })[];
   }
 
   logToolCall(call: { sessionId: string; toolUseId: string; tool: string; summary: string; ok: boolean; durationMs?: number }) {

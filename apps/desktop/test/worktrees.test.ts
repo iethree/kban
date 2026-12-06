@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { git, LandingQueue, Worktrees } from "../src/main/agents/worktrees";
@@ -142,4 +142,85 @@ test("pushes when asked, and reports a failed push without undoing the landing",
   const result = await new LandingQueue(dir).land(w, { push: true });
   expect(result).toMatchObject({ ok: true, pushed: false, pushError: expect.any(String) });
   expect(sh(dir, "log", "--format=%s", "-1")).toBe("card work");
+});
+
+test("starting a card again picks up a commit that didn't land, and uncommitted edits", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const w = await trees.create(9, "Card");
+  commitIn(w.path, "a.txt", "one\nunlanded\n", "card work");
+  writeFileSync(join(w.path, "b.txt"), "half done\n");
+  const commit = sh(w.path, "rev-parse", "HEAD");
+
+  const again = await trees.create(9, "Card");
+  expect(again).toMatchObject({ path: w.path, branch: w.branch, target: "main", reused: { commits: 1, dirty: true } });
+  expect(sh(again.path, "rev-parse", "HEAD")).toBe(commit);
+  expect(readFileSync(join(again.path, "b.txt"), "utf8")).toBe("half done\n");
+
+  // It still lands from there.
+  sh(again.path, "commit", "-qam", "more");
+  expect(await new LandingQueue(dir).land(again)).toMatchObject({ ok: true, commits: 2 });
+});
+
+test("a branch left without its worktree is checked out again, even after the card is renamed", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const w = await trees.create(10, "Old title");
+  commitIn(w.path, "a.txt", "one\nunlanded\n", "card work");
+  sh(dir, "worktree", "remove", w.path);
+
+  expect(await trees.hasUnlanded(10)).toBe(true);
+  const again = await trees.create(10, "New title");
+  expect(again).toMatchObject({ path: w.path, branch: "kban/10-old-title", reused: { commits: 1, dirty: false } });
+  expect(readFileSync(join(again.path, "a.txt"), "utf8")).toBe("one\nunlanded\n");
+});
+
+test("a leftover with nothing unlanded is replaced, including one whose commit is on another branch", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const w = await trees.create(11, "Card");
+  commitIn(w.path, "a.txt", "one\nmerged\n", "card work");
+  sh(dir, "merge", "-q", "--ff-only", w.branch);
+  expect(await trees.hasUnlanded(11)).toBe(false);
+
+  const again = await trees.create(11, "Card");
+  expect(again.reused).toBeUndefined();
+  expect(sh(again.path, "rev-parse", "HEAD")).toBe(sh(dir, "rev-parse", "main"));
+});
+
+test("discard keeps a dirty worktree, and a branch with unlanded commits", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const [dirty, committed, empty] = [await trees.create(13, "Dirty"), await trees.create(14, "Committed"), await trees.create(15, "Empty")];
+  writeFileSync(join(dirty.path, "new.txt"), "draft\n");
+  commitIn(committed.path, "a.txt", "one\ncommitted\n", "card work");
+  // Ignored files (dependencies, builds) don't count as work.
+  writeFileSync(join(dir, ".git", "info", "exclude"), "node_modules/\n");
+  mkdirSync(join(empty.path, "node_modules"));
+
+  expect(await trees.discard({ ...dirty, checkedOut: true })).toEqual({ commits: 0, dirty: true });
+  expect(existsSync(join(dirty.path, "new.txt"))).toBe(true);
+
+  expect(await trees.discard({ ...committed, checkedOut: true })).toEqual({ commits: 1, dirty: false });
+  expect(existsSync(committed.path)).toBe(false);
+  expect(sh(dir, "branch", "--list", committed.branch)).toContain(committed.branch);
+
+  expect(await trees.discard({ ...empty, checkedOut: true })).toEqual({ commits: 0, dirty: false });
+  expect(existsSync(empty.path)).toBe(false);
+  expect(sh(dir, "branch", "--list", empty.branch)).toBe("");
+});
+
+test("sweep tidies the cards it's told to, keeping unlanded work", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const open = await trees.create(16, "Open");
+  const finished = await trees.create(17, "Finished");
+  const unlanded = await trees.create(18, "Unlanded");
+  commitIn(unlanded.path, "a.txt", "one\nunlanded\n", "card work");
+
+  const kept = await trees.sweep((n) => n === 16);
+  expect(kept).toEqual([expect.objectContaining({ cardNumber: 18, branch: unlanded.branch, commits: 1, dirty: false })]);
+  expect(existsSync(open.path)).toBe(true);
+  expect(existsSync(finished.path)).toBe(false);
+  expect(sh(dir, "branch", "--list", "kban/*").split("\n").map((b) => b.replace(/^[*+ ]+/, ""))).toEqual([open.branch, unlanded.branch]);
 });

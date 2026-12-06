@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Card, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
 import { doneColumnOf, logEntry, progressColumnOf, todoColumnOf } from "@kban/shared/workflow";
@@ -47,6 +48,10 @@ export const BOARD_TOOL_NAMES = ["card_log", "card_done", "card_follow_up", "ask
 /** Starts agents on cards and keeps each card's run badge in step with its session. */
 export class CardWorkers {
   private queues = new Map<string, LandingQueue>();
+  /** Per project: worktree changes (making one for a worker, sweeping), one at a time. */
+  private worktreeOps = new Map<string, Promise<unknown>>();
+  /** Per project: the cards that aren't done, to notice one finishing or being deleted. */
+  private openCards = new Map<string, Set<string>>();
 
   constructor(private readonly deps: WorkerDeps) {
     deps.land ??= (repo, worktree, settings) => {
@@ -104,7 +109,12 @@ export class CardWorkers {
     if (others.length >= settings.maxWorkers) {
       throw new RuntimeError(`${others.length} agents are already working on this project, its limit. Raise it in Settings or wait.`);
     }
-    const worktree = others.length ? await new Worktrees(project.repoPath).create(card.number, card.title) : null;
+    const trees = new Worktrees(project.repoPath);
+    // A worker on its own works in the main checkout, unless an earlier run on the card left work
+    // that hasn't landed in a worktree: then it carries on there.
+    const worktree = await this.serially(projectId, async () =>
+      others.length || (await trees.hasUnlanded(card.number).catch(() => false)) ? trees.create(card.number, card.title) : null,
+    );
 
     const wiring = this.wiring(project, cardId, worktree, settings, options.extraInstructions);
     let session: SessionRecord;
@@ -120,7 +130,8 @@ export class CardWorkers {
         ...wiring.options,
       });
     } catch (err) {
-      if (worktree) await new Worktrees(project.repoPath).remove(worktree);
+      // Only what this start made goes: a picked-up worktree keeps its work.
+      if (worktree) await trees.discard({ ...worktree, checkedOut: true });
       throw err;
     }
     // Claimed only once the worker has started: a start that fails (budget, no Claude Code) leaves the card as it was.
@@ -152,6 +163,55 @@ export class CardWorkers {
       prompt,
       ...wiring.options,
     });
+  }
+
+  /**
+   * Tidies the project's card worktrees: those whose card is done or deleted, and which no worker is
+   * using, are removed, except for work that hasn't landed (see Worktrees.discard). Runs when a board
+   * connects (so on launch) and when a card is finished or deleted.
+   */
+  sweep(projectId: string): Promise<void> {
+    return this.serially(projectId, () => this.sweepNow(projectId)).catch((err) => {
+      console.warn(`kban: tidying worktrees for ${projectId} failed:`, err);
+    });
+  }
+
+  /** Called with each new version of a board: a card that is now done or deleted gets its worktree tidied. */
+  boardChanged(projectId: string, doc: Doc) {
+    if (!doc.initialized) return;
+    const done = doneColumnOf(doc.columns);
+    const open = new Set(Object.keys(doc.cards).filter((id) => !done?.cardIds.includes(id)));
+    const before = this.openCards.get(projectId);
+    this.openCards.set(projectId, open);
+    if (before && [...before].some((id) => !open.has(id))) void this.sweep(projectId);
+  }
+
+  private async sweepNow(projectId: string) {
+    const { deps } = this;
+    const project = deps.project(projectId);
+    if (!project || !deps.board.online(projectId) || !deps.board.doc(projectId)?.initialized) return;
+    // Worked out for each worktree as it comes, so a card started meanwhile keeps its worktree.
+    const keep = (cardNumber: number) => {
+      const doc = deps.board.doc(projectId);
+      if (!doc) return true;
+      const done = doneColumnOf(doc.columns);
+      const card = Object.values(doc.cards).find((c) => c.number === cardNumber);
+      if (card && !done?.cardIds.includes(card.id)) return true;
+      return this.liveWorkers(projectId).some((s) => {
+        const branch = deps.sessions.worktree(s.id)?.branch;
+        return (card && s.cardId === card.id) || (branch && cardNumberOf(branch) === cardNumber);
+      });
+    };
+    await new Worktrees(project.repoPath).sweep(keep);
+    for (const row of deps.sessions.worktreesOf(projectId)) {
+      if (!existsSync(row.path) && !deps.runtime.isLive(row.sessionId)) deps.sessions.setWorktree(row.sessionId, null);
+    }
+  }
+
+  private serially<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    const run = (this.worktreeOps.get(projectId) ?? Promise.resolve()).then(fn);
+    this.worktreeOps.set(projectId, run.catch(() => {}));
+    return run;
   }
 
   /** The system prompt and board tools for a worker on `cardId`, and a way to tell the tools its session. */
@@ -284,6 +344,14 @@ export function workerPrompt(card: Card, boardTitle: string): string {
   ].join("\n");
 }
 
+const cardNumberOf = (branch: string) => Number(/^kban\/(\d+)-/.exec(branch)?.[1] ?? NaN);
+
+function reusedNote(w: Worktree): string {
+  const { commits, dirty } = w.reused!;
+  const held = [commits ? `${commits} commit${commits === 1 ? "" : "s"}` : "", dirty ? "uncommitted changes" : ""].filter(Boolean).join(" and ");
+  return `- An earlier run on this card left work in this worktree that hasn't landed: ${held}. Look at it first (git status, git log ${w.target}..HEAD) and build on it rather than starting over; amend its commit rather than adding another.`;
+}
+
 /** How a worker behaves, added to Claude Code's system prompt. */
 export function workerRules(settings: ProjectSettings, worktree: Worktree | null, extra?: string): string {
   return [
@@ -296,6 +364,7 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
       : settings.pushAfterLanding
         ? "- Push the branch after committing."
         : "- Don't push.",
+    worktree?.reused ? reusedNote(worktree) : "",
     "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash) when you've finished.",
     "- If the change needs something from the user after it lands that you can't do yourself (deploying, a release, setting a secret, running a migration against a real database, a manual check), call card_follow_up to make a card for it, assigned to them, saying exactly what to do and why. Mention the new card in your card_done summary. Don't make follow-up cards for work you could do yourself.",
     "- If you're blocked or need a decision, use ask_supervisor, or request_human for things only the user can decide, then end your turn.",
