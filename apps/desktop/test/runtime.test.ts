@@ -1,0 +1,211 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { migrate } from "../src/main/db";
+import { AgentRuntime, RuntimeError, sdkPermissionMode, summarizeTool, type QueryFn, type RuntimeEvent } from "../src/main/agents/runtime";
+import { SessionStore } from "../src/main/agents/store";
+import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+
+/**
+ * Plays Claude Code: for each user message it optionally asks to use a tool (through canUseTool),
+ * then reports a result costing $0.10 more than the last.
+ */
+function fakeQuery(script: { askTool?: string; failAuth?: boolean } = {}) {
+  const calls: { options: Options; prompts: string[]; closed: boolean; interrupted: number; modes: string[] }[] = [];
+  const query: QueryFn = ({ prompt, options }) => {
+    const call = { options: options!, prompts: [] as string[], closed: false, interrupted: 0, modes: [] as string[] };
+    calls.push(call);
+    let cost = 0;
+    async function* run(): AsyncGenerator<SDKMessage, void> {
+      for await (const msg of prompt as AsyncIterable<SDKUserMessage>) {
+        if (call.closed) return;
+        call.prompts.push(msg.message.content as string);
+        if (script.askTool) {
+          const decision = await options!.canUseTool!(script.askTool, { command: "rm -rf build" }, { signal: new AbortController().signal, toolUseID: "t1" } as never);
+          if (decision?.behavior === "allow") {
+            await options!.hooks!.PostToolUse![0]!.hooks[0]!(
+              { hook_event_name: "PostToolUse", tool_name: script.askTool, tool_input: { command: "rm -rf build" }, tool_use_id: "t1", tool_response: "", session_id: "x", transcript_path: "", cwd: "/" } as never,
+              "t1",
+              { signal: new AbortController().signal },
+            );
+          }
+        }
+        if (script.failAuth) {
+          yield { type: "assistant", error: "authentication_failed", message: { content: [] } } as unknown as SDKMessage;
+          yield { type: "result", subtype: "success", is_error: true, result: "Invalid API key", total_cost_usd: 0 } as unknown as SDKMessage;
+          continue;
+        }
+        cost += 0.1;
+        yield { type: "result", subtype: "success", total_cost_usd: cost, session_id: options!.sessionId ?? options!.resume } as unknown as SDKMessage;
+      }
+    }
+    const gen = run() as unknown as Query;
+    Object.assign(gen, {
+      interrupt: async () => void call.interrupted++,
+      setPermissionMode: async (mode: string) => void call.modes.push(mode),
+      close: () => {
+        call.closed = true;
+      },
+    });
+    return gen;
+  };
+  return { query, calls };
+}
+
+function setup(script: { askTool?: string; failAuth?: boolean } = {}, apiKey: string | null = "sk-ant-test") {
+  const db = new Database(":memory:");
+  migrate(db);
+  const store = new SessionStore(db);
+  const fake = fakeQuery(script);
+  let n = 0;
+  const runtime = new AgentRuntime({
+    query: fake.query,
+    store,
+    apiKey: () => apiKey,
+    clientApp: "kban-desktop/test",
+    newId: () => `00000000-0000-4000-8000-00000000000${++n}`,
+  });
+  const events: RuntimeEvent[] = [];
+  runtime.on((e) => events.push(e));
+  return { runtime, store, events, ...fake };
+}
+
+const settings = DEFAULT_PROJECT_SETTINGS;
+const settle = () => new Promise((r) => setTimeout(r, 5));
+const states = (events: RuntimeEvent[]) => events.flatMap((e) => (e.type === "state" ? [e.session.state] : []));
+
+test("maps the app's permission modes to the SDK's", () => {
+  expect(sdkPermissionMode("auto")).toEqual({ permissionMode: "auto" });
+  expect(sdkPermissionMode("ask")).toEqual({ permissionMode: "default" });
+  expect(sdkPermissionMode("acceptEdits")).toEqual({ permissionMode: "acceptEdits" });
+  expect(sdkPermissionMode("fullAuto")).toEqual({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true });
+});
+
+test("starts a session with the API key, runs a turn and records its cost", async () => {
+  const { runtime, store, events, calls } = setup();
+  const s = runtime.start({ projectId: "p1", cardId: "c1", cwd: "/repo", prompt: "Fix the bug", settings });
+  await settle();
+
+  const opts = calls[0]!.options;
+  expect(opts.sessionId).toBe(s.id);
+  expect(opts.cwd).toBe("/repo");
+  expect(opts.permissionMode).toBe("auto");
+  expect(opts.includePartialMessages).toBe(true);
+  expect(opts.env!.ANTHROPIC_API_KEY).toBe("sk-ant-test");
+  expect(opts.env!.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+  expect(opts.maxBudgetUsd).toBeUndefined();
+  expect(calls[0]!.prompts).toEqual(["Fix the bug"]);
+  expect(states(events)).toEqual(["running", "idle"]);
+  expect(store.get(s.id)).toMatchObject({ projectId: "p1", cardId: "c1", state: "idle", costUsd: 0.1 });
+
+  // Streaming input: more messages go to the same query.
+  runtime.send(s.id, "Also add a test");
+  await settle();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.prompts).toEqual(["Fix the bug", "Also add a test"]);
+  expect(store.get(s.id)!.costUsd).toBeCloseTo(0.2);
+});
+
+test("refuses to start without an API key or over the daily limit", () => {
+  expect(() => setup({}, null).runtime.start({ projectId: "p1", cwd: "/r", settings })).toThrow(RuntimeError);
+
+  const { runtime, store } = setup();
+  const s = store.create({ id: "old", projectId: "p1", cardId: null, role: "worker", cwd: "/r", title: "", state: "idle", forkedFrom: null });
+  store.setCost(s.id, 5);
+  expect(() => runtime.start({ projectId: "p1", cwd: "/r", settings: { ...settings, dailyBudgetUsd: 5 } })).toThrow("spent its $5 for today");
+  expect(() => runtime.start({ projectId: "p2", cwd: "/r", settings: { ...settings, dailyBudgetUsd: 5 } })).not.toThrow();
+});
+
+test("asks for approval, waits as needs-you, and logs the tool call", async () => {
+  const { runtime, store, events } = setup({ askTool: "Bash" });
+  const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings: { ...settings, permissionMode: "ask" } });
+  await settle();
+  expect(store.get(s.id)!.state).toBe("needs-you");
+  const approval = runtime.pendingApprovals()[0]!;
+  expect(approval).toMatchObject({ sessionId: s.id, toolName: "Bash", summary: "Bash: rm -rf build" });
+
+  expect(runtime.respond(approval.id, true)).toBe(true);
+  await settle();
+  expect(runtime.pendingApprovals()).toEqual([]);
+  expect(states(events)).toEqual(["running", "needs-you", "running", "idle"]);
+  expect(store.toolCalls(s.id)).toMatchObject([{ tool: "Bash", summary: "Bash: rm -rf build", ok: true }]);
+  expect(runtime.respond(approval.id, true)).toBe(false);
+});
+
+test("a denied tool call is not logged as run", async () => {
+  const { runtime, store } = setup({ askTool: "Bash" });
+  const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings });
+  await settle();
+  runtime.respond(runtime.pendingApprovals()[0]!.id, false, "Not that");
+  await settle();
+  expect(store.toolCalls(s.id)).toEqual([]);
+  expect(store.get(s.id)!.state).toBe("idle");
+});
+
+test("interrupt denies pending approvals and interrupts the query", async () => {
+  const { runtime, calls } = setup({ askTool: "Bash" });
+  const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "go", settings });
+  await settle();
+  await runtime.interrupt(s.id);
+  expect(calls[0]!.interrupted).toBe(1);
+  expect(runtime.pendingApprovals()).toEqual([]);
+});
+
+test("resume continues the same session; fork starts a copy; the session budget carries over", async () => {
+  const { runtime, store, calls } = setup();
+  const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "one", settings, title: "Bug" });
+  await settle();
+  runtime.stop(s.id);
+  expect(runtime.isLive(s.id)).toBe(false);
+
+  runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, prompt: "two", settings: { ...settings, sessionBudgetUsd: 1 } });
+  await settle();
+  expect(calls[1]!.options).toMatchObject({ resume: s.id, maxBudgetUsd: 0.9 });
+  expect(calls[1]!.options.sessionId).toBeUndefined();
+  // Costs add up across queries on one session.
+  expect(store.get(s.id)!.costUsd).toBeCloseTo(0.2);
+
+  const fork = runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, fork: true, settings });
+  expect(fork.id).not.toBe(s.id);
+  expect(calls[2]!.options).toMatchObject({ resume: s.id, forkSession: true, sessionId: fork.id });
+  expect(store.get(fork.id)).toMatchObject({ forkedFrom: s.id, title: "Bug (fork)", costUsd: 0 });
+
+  expect(() => runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, settings })).toThrow("already running");
+  runtime.stop(s.id);
+  store.setCost(s.id, 1);
+  expect(() => runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, settings: { ...settings, sessionBudgetUsd: 1 } })).toThrow("limit");
+});
+
+test("after a restart, sessions that were working are resumed", async () => {
+  const { runtime, store, calls } = setup();
+  store.create({ id: "a", projectId: "p1", cardId: "c1", role: "worker", cwd: "/r", title: "", state: "running", forkedFrom: null });
+  store.create({ id: "b", projectId: "gone", cardId: null, role: "worker", cwd: "/r", title: "", state: "needs-you", forkedFrom: null });
+  store.create({ id: "c", projectId: "p1", cardId: null, role: "worker", cwd: "/r", title: "", state: "idle", forkedFrom: null });
+
+  const resumed = runtime.resumeInterrupted((id) => (id === "p1" ? settings : null));
+  expect(resumed.map((s) => s.id)).toEqual(["a"]);
+  expect(calls[0]!.options.resume).toBe("a");
+  expect(store.get("b")!.state).toBe("idle");
+  await settle();
+  expect(calls[0]!.prompts[0]).toContain("restarted");
+});
+
+test("setPermissionMode changes a live session's mode", async () => {
+  const { runtime, calls } = setup();
+  const s = runtime.start({ projectId: "p1", cwd: "/r", settings });
+  await runtime.setPermissionMode(s.id, "fullAuto");
+  expect(calls[0]!.modes).toEqual(["bypassPermissions"]);
+});
+
+test("an API error fails the session with a readable reason", async () => {
+  const { runtime, store } = setup({ failAuth: true });
+  const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "hi", settings });
+  await settle();
+  expect(store.get(s.id)).toMatchObject({ state: "failed", error: expect.stringContaining("API key") });
+});
+
+test("summarizeTool", () => {
+  expect(summarizeTool("Bash", { command: "ls\n  -la" })).toBe("Bash: ls -la");
+  expect(summarizeTool("Edit", { file_path: "/a.ts" })).toBe("Edit: /a.ts");
+  expect(summarizeTool("TodoWrite", {})).toBe("TodoWrite");
+});

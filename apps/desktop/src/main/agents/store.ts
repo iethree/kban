@@ -1,0 +1,134 @@
+import type { SqlDatabase } from "../db";
+
+/**
+ * Where a session is. Matches the card run states on the board: "running" is working, "needs-you"
+ * is waiting for an approval or an answer, "idle" has finished its turn, "failed" stopped on an error.
+ */
+export type SessionState = "running" | "needs-you" | "idle" | "failed";
+export type SessionRole = "worker" | "supervisor" | "director" | "chat";
+
+export interface SessionRecord {
+  id: string;
+  projectId: string;
+  cardId: string | null;
+  role: SessionRole;
+  cwd: string;
+  title: string;
+  state: SessionState;
+  costUsd: number;
+  error: string | null;
+  forkedFrom: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface Row {
+  id: string;
+  project_id: string;
+  card_id: string | null;
+  role: SessionRole;
+  cwd: string;
+  title: string;
+  state: SessionState;
+  cost_usd: number;
+  error: string | null;
+  forked_from: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+const toRecord = (r: Row): SessionRecord => ({
+  id: r.id,
+  projectId: r.project_id,
+  cardId: r.card_id,
+  role: r.role,
+  cwd: r.cwd,
+  title: r.title,
+  state: r.state,
+  costUsd: r.cost_usd,
+  error: r.error,
+  forkedFrom: r.forked_from,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+/** Agent sessions on this Mac, which card each works on, what it cost and the tools it used. */
+export class SessionStore {
+  constructor(
+    private readonly db: SqlDatabase,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  create(s: Omit<SessionRecord, "createdAt" | "updatedAt" | "costUsd" | "error"> & { costUsd?: number }): SessionRecord {
+    const at = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO sessions (id, project_id, card_id, role, cwd, title, state, cost_usd, forked_from, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(s.id, s.projectId, s.cardId, s.role, s.cwd, s.title, s.state, s.costUsd ?? 0, s.forkedFrom, at, at);
+    return this.get(s.id)!;
+  }
+
+  get(id: string): SessionRecord | null {
+    const row = this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id) as Row | undefined;
+    return row ? toRecord(row) : null;
+  }
+
+  list(filter: { projectId?: string; cardId?: string; states?: SessionState[] } = {}): SessionRecord[] {
+    const where: string[] = [];
+    const params: string[] = [];
+    if (filter.projectId) (where.push("project_id = ?"), params.push(filter.projectId));
+    if (filter.cardId) (where.push("card_id = ?"), params.push(filter.cardId));
+    if (filter.states?.length) (where.push(`state IN (${filter.states.map(() => "?").join(", ")})`), params.push(...filter.states));
+    const sql = `SELECT * FROM sessions ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC`;
+    return (this.db.prepare(sql).all(...params) as Row[]).map(toRecord);
+  }
+
+  setState(id: string, state: SessionState, error: string | null = null) {
+    this.db.prepare("UPDATE sessions SET state = ?, error = ?, updated_at = ? WHERE id = ?").run(state, error, this.now(), id);
+  }
+
+  /** The SDK reports a running total per query; `cost` is that total plus what earlier queries spent. */
+  setCost(id: string, costUsd: number) {
+    this.db.prepare("UPDATE sessions SET cost_usd = ?, updated_at = ? WHERE id = ?").run(costUsd, this.now(), id);
+  }
+
+  setTitle(id: string, title: string) {
+    this.db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, id);
+  }
+
+  /** What the project's sessions have cost since `since` (by when they last ran). */
+  spentSince(projectId: string, since: number): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM sessions WHERE project_id = ? AND updated_at >= ?")
+      .get(projectId, since) as { total: number };
+    return row.total;
+  }
+
+  logToolCall(call: { sessionId: string; toolUseId: string; tool: string; summary: string; ok: boolean; durationMs?: number }) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO tool_calls (session_id, tool_use_id, tool, summary, ok, duration_ms, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(call.sessionId, call.toolUseId, call.tool, call.summary.slice(0, 500), call.ok ? 1 : 0, call.durationMs ?? null, this.now());
+  }
+
+  toolCalls(sessionId: string): { tool: string; summary: string; ok: boolean; at: number }[] {
+    return (
+      this.db.prepare("SELECT tool, summary, ok, at FROM tool_calls WHERE session_id = ? ORDER BY at").all(sessionId) as {
+        tool: string;
+        summary: string;
+        ok: number;
+        at: number;
+      }[]
+    ).map((r) => ({ ...r, ok: !!r.ok }));
+  }
+}
+
+/** Start of the local day containing `now`, for daily spending limits. */
+export function startOfDay(now: number): number {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}

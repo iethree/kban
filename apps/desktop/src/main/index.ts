@@ -11,6 +11,8 @@ import { migrate } from "./db";
 import { buildMenu } from "./menu";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { apiKeyFormatProblem, checkApiKey, SettingsStore } from "./settings";
+import { AgentRuntime, RuntimeError } from "./agents/runtime";
+import { SessionStore } from "./agents/store";
 
 app.setName("kban");
 // A separate profile for development and checks, so they don't touch the real one.
@@ -131,7 +133,7 @@ function createWindow() {
   void win.loadURL(`${APP_ORIGIN}${startRoute}`);
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   protocol.handle(APP_SCHEME, (request) => {
     const asset = resolveAsset(RENDERER, request.url);
     if (!asset) return new Response("Not found", { status: 404 });
@@ -200,7 +202,61 @@ app.whenReady().then(() => {
   });
 
   powerMonitor.on("resume", () => boards.wakeAll());
-  app.on("before-quit", () => boards.closeAll());
+
+  // ESM-only, and kept out of the bundle (see scripts/build.ts), so it's imported at runtime.
+  const sdk = await import("@anthropic-ai/claude-agent-sdk");
+  const sessions = new SessionStore(db);
+  const runtime = new AgentRuntime({
+    query: (params) => sdk.query(params),
+    store: sessions,
+    apiKey: () => settings.apiKey(),
+    clientApp: `kban-desktop/${app.getVersion()}`,
+  });
+  runtime.on((event) => broadcast("agent:event", event));
+  const failure = (err: unknown) => {
+    if (err instanceof RuntimeError) return { ok: false as const, error: err.message };
+    console.error(err);
+    return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
+  };
+  handle("agents:list", (filter) => sessions.list(filter));
+  handle("agents:start", (request) => {
+    const project = registry.get(request.projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    try {
+      const session = runtime.start({
+        projectId: project.id,
+        cardId: request.cardId ?? null,
+        cwd: project.repoPath,
+        settings: settings.project(project.id),
+        ...(request.prompt ? { prompt: request.prompt } : {}),
+        ...(request.title ? { title: request.title } : {}),
+        ...(request.resume ? { resume: request.resume, fork: !!request.fork } : {}),
+      });
+      return { ok: true, session };
+    } catch (err) {
+      return failure(err);
+    }
+  });
+  handle("agents:send", (id, text) => {
+    try {
+      runtime.send(id, text);
+      return { ok: true };
+    } catch (err) {
+      return failure(err);
+    }
+  });
+  handle("agents:interrupt", (id) => runtime.interrupt(id));
+  handle("agents:stop", (id) => runtime.stop(id));
+  handle("agents:approvals", () => runtime.pendingApprovals());
+  handle("agents:respond", (approvalId, allow, message) => runtime.respond(approvalId, allow, message));
+  handle("agents:toolCalls", (id) => sessions.toolCalls(id));
+  // Sessions that were working when the app quit carry on.
+  runtime.resumeInterrupted((projectId) => (registry.get(projectId) ? settings.project(projectId) : null));
+
+  app.on("before-quit", () => {
+    runtime.shutdown();
+    boards.closeAll();
+  });
 
   buildMenu(() => mainWindow, openSettings);
   createWindow();

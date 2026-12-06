@@ -8,6 +8,7 @@
     "start": "bun scripts/build.ts && electron ."
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
     "@kban/board-ui": "workspace:*",
     "@kban/client": "workspace:*",
     "@kban/shared": "workspace:*",

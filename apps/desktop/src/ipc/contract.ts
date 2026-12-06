@@ -1,6 +1,8 @@
 import type { ConnectionState } from "@kban/client/connection";
 import type { ActivityEntry } from "@kban/shared/activity";
 import type { Op } from "@kban/shared/types";
+import type { Approval, RuntimeEvent } from "../main/agents/runtime";
+import type { SessionRecord } from "../main/agents/store";
 
 export type { ConnectionState };
 
@@ -33,6 +35,27 @@ export interface MainApi {
   "settings:setProject": (projectId: string, patch: Partial<ProjectSettings>) => ProjectSettings;
   /** Checks and stores the key, or forgets it with null. */
   "settings:setApiKey": (key: string | null) => { ok: true; app: AppSettingsView } | { ok: false; error: string };
+  "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
+  /** Starts an agent in the project's repository, or resumes or forks one of its sessions. */
+  "agents:start": (request: StartAgentRequest) => { ok: true; session: SessionRecord } | { ok: false; error: string };
+  "agents:send": (sessionId: string, text: string) => { ok: true } | { ok: false; error: string };
+  "agents:interrupt": (sessionId: string) => void;
+  "agents:stop": (sessionId: string) => void;
+  "agents:approvals": () => Approval[];
+  /** Allows or denies a tool call an agent asked about. */
+  "agents:respond": (approvalId: string, allow: boolean, message?: string) => boolean;
+  "agents:toolCalls": (sessionId: string) => { tool: string; summary: string; ok: boolean; at: number }[];
+}
+
+export type { Approval, RuntimeEvent, SessionRecord };
+
+export interface StartAgentRequest {
+  projectId: string;
+  cardId?: string;
+  prompt?: string;
+  title?: string;
+  resume?: string;
+  fork?: boolean;
 }
 
 /**
@@ -102,6 +125,8 @@ export interface MainEvents {
   /** The project list changed, e.g. a board was renamed. */
   "projects:changed": null;
   "settings:changed": null;
+  /** Everything agents do: messages as they stream, state changes and approvals. */
+  "agent:event": RuntimeEvent;
 }
 
 export type MenuCommand = "add-project" | "toggle-sidebar";
@@ -124,8 +149,16 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:get",
   "settings:setProject",
   "settings:setApiKey",
+  "agents:list",
+  "agents:start",
+  "agents:send",
+  "agents:interrupt",
+  "agents:stop",
+  "agents:approvals",
+  "agents:respond",
+  "agents:toolCalls",
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed"] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event"] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {

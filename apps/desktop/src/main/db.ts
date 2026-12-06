@@ -31,6 +31,33 @@ const MIGRATIONS = [
      name TEXT PRIMARY KEY,
      sealed BLOB NOT NULL
    )`,
+  // Agent sessions (ids are the Agent SDK's session ids) and the tool calls they made.
+  `CREATE TABLE sessions (
+     id TEXT PRIMARY KEY,
+     project_id TEXT NOT NULL,
+     card_id TEXT,
+     role TEXT NOT NULL DEFAULT 'worker',
+     cwd TEXT NOT NULL,
+     title TEXT NOT NULL DEFAULT '',
+     state TEXT NOT NULL,
+     cost_usd REAL NOT NULL DEFAULT 0,
+     error TEXT,
+     forked_from TEXT,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL
+   );
+   CREATE INDEX sessions_project ON sessions (project_id, created_at);
+   CREATE INDEX sessions_card ON sessions (card_id);
+   CREATE TABLE tool_calls (
+     session_id TEXT NOT NULL,
+     tool_use_id TEXT NOT NULL,
+     tool TEXT NOT NULL,
+     summary TEXT NOT NULL,
+     ok INTEGER NOT NULL,
+     duration_ms INTEGER,
+     at INTEGER NOT NULL,
+     PRIMARY KEY (session_id, tool_use_id)
+   )`,
 ];
 
 export function migrate(db: SqlDatabase) {
