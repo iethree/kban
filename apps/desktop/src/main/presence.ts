@@ -1,4 +1,5 @@
 import { app, dialog, Menu, nativeImage, Notification, Tray, type BrowserWindow } from "electron";
+import { trayIconPng } from "./icon";
 import type { AgentRuntime } from "./agents/runtime";
 import type { SessionStore } from "./agents/store";
 import { attentionItems, type AttentionItem } from "./attention";
@@ -131,27 +132,9 @@ export class Presence {
   }
 }
 
-/** A small kanban glyph (three columns of cards) as a template image, so macOS tints it for the menu bar. */
+/** The app icon as a template image, so macOS tints it for the menu bar. */
 function trayIcon() {
-  const scale = 2;
-  const size = 16 * scale;
-  const pixels = Buffer.alloc(size * size * 4);
-  const fill = (x0: number, y0: number, w: number, h: number) => {
-    for (let y = y0 * scale; y < (y0 + h) * scale; y++) {
-      for (let x = x0 * scale; x < (x0 + w) * scale; x++) {
-        const i = (y * size + x) * 4;
-        pixels[i + 3] = 255; // BGRA: black, opaque
-      }
-    }
-  };
-  // Columns of 2, 3 and 1 cards.
-  fill(1, 2, 4, 3);
-  fill(1, 6, 4, 3);
-  fill(6, 2, 4, 3);
-  fill(6, 6, 4, 3);
-  fill(6, 10, 4, 3);
-  fill(11, 2, 4, 3);
-  const image = nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: scale });
+  const image = nativeImage.createFromBuffer(trayIconPng(), { scaleFactor: 2 });
   image.setTemplateImage(true);
   return image;
 }

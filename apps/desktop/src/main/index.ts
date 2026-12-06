@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, powerMonitor, protocol, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
@@ -21,6 +21,7 @@ import { Supervisor } from "./agents/supervisor";
 import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
 import { projectOverview } from "./overview";
 import { spendLabel, staleRunOps } from "./attention";
+import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { startUpdateChecks } from "./updates";
 import { hostname, userInfo } from "node:os";
@@ -155,6 +156,8 @@ function packagedClaudeCode(): string | undefined {
 }
 
 app.whenReady().then(async () => {
+  // A packaged app has its icon in the bundle; running from source shows Electron's unless it's set here.
+  if (!app.isPackaged) app.dock?.setIcon(nativeImage.createFromBuffer(appIconPng(512)));
   protocol.handle(APP_SCHEME, (request) => {
     const asset = resolveAsset(RENDERER, request.url);
     if (!asset) return new Response("Not found", { status: 404 });

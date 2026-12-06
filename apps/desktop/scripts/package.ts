@@ -9,6 +9,7 @@
 // Without it the app never checks.
 import { $ } from "bun";
 import { build, Platform } from "electron-builder";
+import { appIconPng } from "../src/main/icon";
 
 const pkg = await Bun.file("package.json").json();
 const installed = async (name: string) => (await Bun.file(`node_modules/${name}/package.json`).json()).version as string;
@@ -38,6 +39,8 @@ await Bun.write(
   ),
 );
 await $`bun install --linker hoisted --production`.cwd(STAGE);
+// The app icon: the favicon on Apple's icon grid (src/main/icon.ts). electron-builder makes the .icns.
+await Bun.write(`${STAGE}/build/icon.png`, appIconPng());
 
 const updateUrl = process.env.KBAN_UPDATE_URL;
 const signed = !!(process.env.CSC_LINK || process.env.CSC_NAME);
@@ -54,6 +57,7 @@ await build({
     // Claude Code is a native binary the SDK starts from its own folder, so it can't live in the asar.
     asarUnpack: ["node_modules/@anthropic-ai/**"],
     mac: {
+      icon: "build/icon.png",
       category: "public.app-category.developer-tools",
       hardenedRuntime: true,
       // Unsigned unless the environment provides an identity (see above).
