@@ -1,0 +1,100 @@
+import { useEffect, useState } from "react";
+import { CircleAlert, CircleCheck, CircleDashed, FolderGit2, LoaderCircle, WifiOff } from "lucide-react";
+import type { OverviewColumn, ProjectOverview } from "../ipc/contract";
+import { kban } from "./bridge";
+
+const COLUMNS: { id: OverviewColumn; name: string; icon: typeof CircleDashed }[] = [
+  { id: "idle", name: "Idle", icon: CircleDashed },
+  { id: "running", name: "Running", icon: LoaderCircle },
+  { id: "needs-you", name: "Needs you", icon: CircleAlert },
+  { id: "done-today", name: "Done today", icon: CircleCheck },
+];
+
+/** Keeps the overview fresh: refetches (at most every 300ms) whenever an agent, supervisor or board changes. */
+function useOverview() {
+  const [items, setItems] = useState<ProjectOverview[] | null>(null);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let live = true;
+    const load = () => void kban.invoke("overview:get").then((next) => live && setItems(next));
+    const soon = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        load();
+      }, 300);
+    };
+    load();
+    const offs = [
+      kban.on("agent:event", (e) => {
+        if (e.type !== "message") soon();
+      }),
+      kban.on("supervisor:state", soon),
+      kban.on("board:state", soon),
+      kban.on("projects:changed", soon),
+    ];
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+      for (const off of offs) off();
+    };
+  }, []);
+  return items;
+}
+
+/** Every project as a card on one board: Idle, Running, Needs you and Done today. */
+export function Overview({ onOpen }: { onOpen: (projectId: string, sessionId?: string) => void }) {
+  const items = useOverview();
+  return (
+    <div className="desk-overview">
+      <header className="desk-titlebar desk-project-bar">
+        <span className="desk-project-name">All projects</span>
+      </header>
+      <div className="desk-overview-columns">
+        {COLUMNS.map(({ id, name, icon: Icon }) => {
+          const cards = items?.filter((i) => i.column === id) ?? [];
+          return (
+            <section key={id} className={`desk-overview-column is-${id}`} aria-label={name}>
+              <h2>
+                <Icon size={14} />
+                {name}
+                <span className="desk-overview-count">{cards.length}</span>
+              </h2>
+              {cards.map((item) => (
+                <OverviewCard key={item.project.id} item={item} onOpen={onOpen} />
+              ))}
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function OverviewCard({ item, onOpen }: { item: ProjectOverview; onOpen: (projectId: string, sessionId?: string) => void }) {
+  const { project } = item;
+  const facts = [
+    item.supervisor !== "stopped" ? `Supervisor ${item.supervisor}` : "",
+    item.running ? `${item.running} working` : "",
+    item.doneToday ? `${item.doneToday} done today` : "",
+    item.spentToday >= 0.01 ? `$${item.spentToday.toFixed(2)} today` : "",
+  ].filter(Boolean);
+  return (
+    <div className="desk-overview-card">
+      <button type="button" className="desk-overview-open" onClick={() => onOpen(project.id)} title={project.repoPath}>
+        <span className="desk-overview-title">
+          <FolderGit2 size={14} strokeWidth={1.75} />
+          <span>{project.title}</span>
+          {item.boardStatus !== "open" && <WifiOff size={12} className="desk-overview-offline" aria-label="Board offline" />}
+        </span>
+        {facts.length > 0 && <span className="desk-overview-facts">{facts.join(" · ")}</span>}
+      </button>
+      {item.needsYou.map((n) => (
+        <button key={n.sessionId} type="button" className="desk-overview-need" onClick={() => onOpen(project.id, n.sessionId)}>
+          <CircleAlert size={12} />
+          <span>{n.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}

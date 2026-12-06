@@ -12,10 +12,11 @@ import { buildMenu } from "./menu";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { apiKeyFormatProblem, checkApiKey, SettingsStore } from "./settings";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
-import { SessionStore } from "./agents/store";
+import { SessionStore, startOfDay } from "./agents/store";
 import { CardWorkers } from "./agents/workers";
 import { boardMcpServer, supervisorMcpServer } from "./agents/mcp";
 import { Supervisor } from "./agents/supervisor";
+import { projectOverview } from "./overview";
 import { hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -298,6 +299,24 @@ app.whenReady().then(async () => {
   supervisor.onChange((state) => broadcast("supervisor:state", state));
   // Offline boards pause their supervisor; it plays again when the board is back.
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
+  handle("overview:get", () => {
+    const live = new Set(runtime.liveSessions().map((s) => s.id));
+    const approvals = new Set(runtime.pendingApprovals().map((a) => a.sessionId));
+    const since = startOfDay(Date.now());
+    return registry.list().map((project) =>
+      projectOverview({
+        project,
+        doc: boards.open(project.id).doc,
+        boardStatus: boards.status(project.id),
+        supervisor: supervisor.state(project.id).status,
+        sessions: sessions.list({ projectId: project.id }).slice(0, 200),
+        live,
+        approvals,
+        spentToday: sessions.spentSince(project.id, since),
+        startOfDay: since,
+      }),
+    );
+  });
   handle("supervisor:state", (projectId) => supervisor.state(projectId));
   handle("supervisor:play", (projectId) => {
     try {

@@ -33,10 +33,13 @@ export function ProjectView({
   project,
   view,
   onView,
+  focusSession: focusFromApp = null,
 }: {
   project: DesktopProject;
   view: ProjectViewKind;
   onView: (view: ProjectViewKind) => void;
+  /** A session to show in the chat panel, e.g. one the all-projects board opened. */
+  focusSession?: { id: string } | null;
 }) {
   const { doc, status, peers, pendingCount, keyProblem, readOnly, dispatch, subscribeActivity, setKey } = useBoard(project.id);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
@@ -49,6 +52,11 @@ export function ProjectView({
     }
   });
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
+  useEffect(() => {
+    if (!focusFromApp) return;
+    setChatOpen(true);
+    setFocusSession(focusFromApp);
+  }, [focusFromApp]);
   const toggleChat = (open: boolean) => {
     setChatOpen(open);
     try {

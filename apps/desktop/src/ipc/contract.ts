@@ -4,6 +4,7 @@ import type { Op } from "@kban/shared/types";
 import type { Approval, RuntimeEvent } from "../main/agents/runtime";
 import type { SessionRecord } from "../main/agents/store";
 import type { SupervisorState } from "../main/agents/supervisor";
+import type { OverviewColumn, ProjectOverview } from "../main/overview";
 
 export type { ConnectionState };
 
@@ -51,6 +52,8 @@ export interface MainApi {
   /** Claims the card and starts a worker on it. `force` takes over a card someone else claimed. */
   "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string };
   "agents:setModel": (sessionId: string, model: string | null) => void;
+  /** Every project with what its agents are doing, for the all-projects board. Connects every board. */
+  "overview:get": () => ProjectOverview[];
   /** The project's supervisor: stopped, running or paused. Changes follow as `supervisor:state`. */
   "supervisor:state": (projectId: string) => SupervisorState;
   /** Starts the supervisor, or lets a paused one carry on. */
@@ -63,7 +66,7 @@ export interface MainApi {
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
 }
 
-export type { Approval, RuntimeEvent, SessionRecord, SupervisorState };
+export type { Approval, OverviewColumn, ProjectOverview, RuntimeEvent, SessionRecord, SupervisorState };
 
 export interface StartAgentRequest {
   projectId: string;
@@ -181,6 +184,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:history",
   "agents:startCard",
   "agents:setModel",
+  "overview:get",
   "supervisor:state",
   "supervisor:play",
   "supervisor:pause",

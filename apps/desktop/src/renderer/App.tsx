@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FolderGit2, FolderPlus, Plus, Settings } from "lucide-react";
+import { FolderGit2, FolderPlus, LayoutGrid, Plus, Settings } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import type { DesktopProject, FolderInfo } from "../ipc/contract";
 import { AddProjectDialog } from "./AddProject";
 import { kban } from "./bridge";
+import { Overview } from "./Overview";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
 
 export function App() {
@@ -15,6 +16,9 @@ export function App() {
   const [folder, setFolder] = useState<FolderInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<ProjectViewKind>({ kind: "board" });
+  const [overview, setOverview] = useState(() => location.pathname === "/all");
+  // Set when the all-projects board opens a project on a session that needs the user.
+  const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
 
   const reload = useCallback(async () => {
     const list = await kban.invoke("projects:list");
@@ -41,9 +45,11 @@ export function App() {
     };
   }, [reload]);
 
-  const select = useCallback((id: string) => {
+  const select = useCallback((id: string, sessionId?: string) => {
     setSelected(id);
+    setOverview(false);
     setView({ kind: "board" });
+    setFocusSession(sessionId ? { id: sessionId } : null);
   }, []);
 
   // Board components link with web paths (/p/<slug>/<id>/docs/…); here those become views.
@@ -53,6 +59,7 @@ export function App() {
         const route = parseProjectPath(new URL(to, "app://kban").pathname);
         if (!route) return;
         setSelected(toShortId(route.id));
+        setOverview(false);
         setView(route.view);
       },
       async apiFetch(projectId, path) {
@@ -92,12 +99,23 @@ export function App() {
         </div>
         {projects?.length === 0 && <p className="desk-sidebar-empty">No projects yet.</p>}
         <nav className="desk-projects">
+          {!!projects?.length && (
+            <button
+              type="button"
+              className={`desk-project${overview ? " is-active" : ""}`}
+              aria-current={overview ? "page" : undefined}
+              onClick={() => setOverview(true)}
+            >
+              <LayoutGrid size={15} strokeWidth={1.75} />
+              <span>All projects</span>
+            </button>
+          )}
           {projects?.map((p) => (
             <button
               key={p.id}
               type="button"
-              className={`desk-project${p.id === selected ? " is-active" : ""}`}
-              aria-current={p.id === selected ? "page" : undefined}
+              className={`desk-project${!overview && p.id === selected ? " is-active" : ""}`}
+              aria-current={!overview && p.id === selected ? "page" : undefined}
               onClick={() => select(p.id)}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -119,7 +137,7 @@ export function App() {
       </aside>
       <main className="desk-main">
         {/* A project draws its own title bar, with its name and status. */}
-        {!project && <div className="desk-titlebar" />}
+        {!project && !overview && <div className="desk-titlebar" />}
         {notice && (
           <div className="desk-notice" role="status">
             <span>{notice}</span>
@@ -128,9 +146,11 @@ export function App() {
             </button>
           </div>
         )}
-        {project ? (
+        {overview && projects?.length ? (
+          <Overview onOpen={select} />
+        ) : project ? (
           <PlatformProvider value={platform}>
-            <ProjectView project={project} view={view} onView={setView} />
+            <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
           </PlatformProvider>
         ) : (
           projects && (
