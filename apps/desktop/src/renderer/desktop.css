@@ -1,0 +1,106 @@
+/*
+ * The desktop app's frame: a translucent sidebar over the window's vibrancy, and the board beside it.
+ * Like other Mac apps it follows the system appearance, so it never sets data-theme.
+ */
+
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --sidebar-width: 232px;
+  --titlebar-height: 52px;
+}
+
+body {
+  /* Transparent so the sidebar shows the window's vibrancy; the main pane paints its own background. */
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+  cursor: default;
+}
+
+input,
+textarea,
+[contenteditable="true"],
+.md-field,
+.card-modal {
+  user-select: text;
+}
+
+#root {
+  height: 100%;
+}
+
+.desk {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  height: 100vh;
+}
+
+.desk.is-sidebar-hidden {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+.desk-titlebar {
+  height: var(--titlebar-height);
+  flex: none;
+  -webkit-app-region: drag;
+}
+
+.desk-titlebar button,
+.desk-titlebar input,
+.desk-titlebar a {
+  -webkit-app-region: no-drag;
+}
+
+.desk-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.desk-section {
+  padding: 4px 16px 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.desk-sidebar-empty {
+  margin: 0;
+  padding: 2px 16px;
+  color: var(--text-3);
+}
+
+.desk-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg);
+}
+
+.desk-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.desk-empty h1 {
+  margin: 6px 0 0;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.desk-empty p {
+  max-width: 340px;
+  margin: 0;
+  font-size: 13px;
+}

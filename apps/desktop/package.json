@@ -1,0 +1,21 @@
+{
+  "name": "@kban/desktop",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "start": "bun scripts/build.ts && electron ."
+  },
+  "dependencies": {
+    "@kban/board-ui": "workspace:*",
+    "@kban/client": "workspace:*",
+    "@kban/shared": "workspace:*",
+    "lucide-react": "^1.56.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  }
+}

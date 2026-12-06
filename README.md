@@ -265,6 +265,9 @@ folder, and `bun test` at the root runs them all.
   hosting them supplies navigation and authenticated `fetch` through `PlatformProvider`.
 - **`apps/web`**: the home page and project page around `board-ui`, bundled by Bun into `dist/`.
   Recently visited projects and keys are kept in `localStorage`.
+- **`apps/desktop`**: the macOS desktop app (Electron) that runs agents on a board's cards. `bun run desktop`
+  builds and opens it. The renderer is served from an `app://` scheme and reaches the main process only
+  through the typed bridge in `src/ipc/contract.ts`.
 - **`apps/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
   `dist/kban.js`; the Worker fills in its own origin as the default server when serving it.
 

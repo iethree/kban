@@ -1,0 +1,106 @@
+import { app, BrowserWindow, ipcMain, net, protocol, shell } from "electron";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { InvokeChannel, MainApi } from "../ipc/contract";
+import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
+import { buildMenu } from "./menu";
+
+app.setName("kban");
+
+// The build writes dist/main.cjs, dist/preload.cjs and dist/renderer/ inside the app. (Not __dirname:
+// the bundler fixes that to the source folder.)
+const DIST = join(app.getAppPath(), "dist");
+const RENDERER = join(DIST, "renderer");
+
+/** `--smoke=<file.png>`: load the window, save a screenshot and quit. Used to check a build. */
+const smokeShot = process.argv.find((a) => a.startsWith("--smoke="))?.slice("--smoke=".length);
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
+]);
+
+/** Registers the handler for one renderer call. */
+function handle<C extends InvokeChannel>(channel: C, fn: (...args: Parameters<MainApi[C]>) => ReturnType<MainApi[C]> | Promise<ReturnType<MainApi[C]>>) {
+  ipcMain.handle(channel, (event, ...args) => {
+    // Only our own pages may call in.
+    if (!event.senderFrame?.url.startsWith(APP_ORIGIN)) throw new Error("Not allowed");
+    return fn(...(args as Parameters<MainApi[C]>));
+  });
+}
+
+let mainWindow: BrowserWindow | null = null;
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 860,
+    minWidth: 900,
+    minHeight: 560,
+    show: false,
+    titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 16, y: 17 },
+    vibrancy: "sidebar",
+    visualEffectState: "followWindow",
+    backgroundColor: "#00000000",
+    webPreferences: {
+      preload: join(DIST, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: true,
+    },
+  });
+  mainWindow = win;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
+  // Links to the web open in the browser; the app never opens other windows or leaves its origin.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    if (url.startsWith(APP_ORIGIN)) return;
+    event.preventDefault();
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+  });
+
+  win.once("ready-to-show", () => {
+    if (!smokeShot) win.show();
+  });
+  if (smokeShot) {
+    win.webContents.once("did-finish-load", () => {
+      setTimeout(async () => {
+        const image = await win.webContents.capturePage();
+        await writeFile(smokeShot, image.toPNG());
+        app.quit();
+      }, 1500);
+    });
+  }
+  void win.loadURL(`${APP_ORIGIN}/`);
+}
+
+app.whenReady().then(() => {
+  protocol.handle(APP_SCHEME, (request) => {
+    const asset = resolveAsset(RENDERER, request.url);
+    if (!asset) return new Response("Not found", { status: 404 });
+    return net.fetch(pathToFileURL(asset.path).toString()).then(
+      (res) => new Response(res.body, { status: res.status, headers: { "Content-Type": asset.type } }),
+    );
+  });
+
+  handle("app:info", () => ({ version: app.getVersion(), platform: process.platform }));
+
+  buildMenu(() => BrowserWindow.getFocusedWindow() ?? mainWindow);
+  createWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin" || smokeShot) app.quit();
+});

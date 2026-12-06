@@ -12,7 +12,8 @@
     "deploy": "wrangler deploy",
     "types": "wrangler types",
     "typecheck": "tsc --noEmit -p . && tsc --noEmit -p apps/worker",
-    "test": "bun test"
+    "test": "bun test",
+    "desktop": "bun run --cwd apps/desktop start"
   },
   "devDependencies": {
     "@types/bun": "latest",
@@ -22,5 +23,8 @@
   },
   "peerDependencies": {
     "typescript": "^7"
-  }
+  },
+  "trustedDependencies": [
+    "electron"
+  ]
 }
