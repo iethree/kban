@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { CardRun } from "@kban/shared/types";
+import type { Card, CardRun } from "@kban/shared/types";
+import { CardBody } from "../src/Card";
 import { RunBadge } from "../src/ui";
 
 const run = (over: Partial<CardRun>): CardRun => ({
@@ -31,4 +32,24 @@ test("a running agent that stopped reporting is stale, not animated", () => {
   const html = renderToStaticMarkup(<RunBadge run={run({ updatedAt: Date.now() - 60 * 60_000 })} />);
   expect(html).toContain("run-stale");
   expect(html).not.toContain("run-eq");
+});
+
+test("on a board card the run badge sits beside the title, not in the meta row", () => {
+  const card: Card = {
+    id: "c1",
+    number: 7,
+    title: "Ship it",
+    description: "",
+    priority: "none",
+    size: "none",
+    assignee: "",
+    run: run({}),
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const html = renderToStaticMarkup(<CardBody card={card} labelColors={undefined} />);
+  const head = html.slice(html.indexOf("card-head"), html.indexOf("card-meta"));
+  expect(head).toContain("card-title");
+  expect(head).toContain("run-eq");
+  expect(html.slice(html.indexOf("card-meta"))).not.toContain("run-badge");
 });

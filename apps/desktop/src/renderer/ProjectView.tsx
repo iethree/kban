@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, ExternalLink, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
@@ -20,6 +20,8 @@ import { SyncStatus } from "@kban/board-ui/SyncStatus";
 import { ReadOnlyContext } from "@kban/board-ui/lib/readonly";
 import { EditableText } from "@kban/board-ui/ui";
 import type { DesktopProject } from "../ipc/contract";
+import { kban } from "./bridge";
+import { attachedSession } from "./card-session";
 import { useBoard } from "./useBoard";
 
 export type ProjectViewKind = ProjectRoute["view"];
@@ -84,7 +86,23 @@ export function ProjectView({
   }, [readOnly]);
   useEffect(() => setOpenCardId(null), [project.id]);
 
-  const openCard = useCallback((id: string) => setOpenCardId(id), []);
+  // Opening a card with an agent attached also shows that agent's session in the chat pane.
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const openCard = useCallback(
+    (id: string) => {
+      setOpenCardId(id);
+      const card = docRef.current?.cards[id];
+      if (!card?.run) return;
+      void kban.invoke("agents:list", { cardId: id }).then((sessions) => {
+        const sessionId = attachedSession(card, sessions);
+        if (!sessionId) return;
+        showPane("chat", true);
+        setFocusSession({ id: sessionId });
+      });
+    },
+    [showPane],
+  );
   const openCardEntry = useMemo(() => {
     if (!doc || !openCardId) return null;
     const card = doc.cards[openCardId];

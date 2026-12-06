@@ -11,11 +11,13 @@ type LabelColors = Record<string, string> | undefined;
 export const CardBody = memo(function CardBody({ card, labelColors }: { card: Card; labelColors: LabelColors }) {
   return (
     <>
-      <div className={`card-title${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</div>
+      <div className="card-head">
+        <div className={`card-title${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</div>
+        {card.run && <RunBadge run={card.run} />}
+      </div>
       <CardLabels labels={card.labels} colors={labelColors} />
       <div className="card-meta">
         <span className="card-number">#{card.number}</span>
-        {card.run && <RunBadge run={card.run} />}
         {card.priority !== "none" && (
           <span
             className={`card-priority priority-${card.priority}`}

@@ -1123,6 +1123,24 @@ button.add-column:hover:not(:disabled) {
   transform: rotate(1.2deg);
 }
 
+/* The title, with the agent's run badge (the working equalizer) in the top-right corner. */
+.card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.card-head .card-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.card-head .run-badge {
+  flex: none;
+  /* Centre on the title's first line (13.5px × 1.4). */
+  min-height: 19px;
+}
+
 .card-title {
   font-weight: 500;
   font-size: 13.5px;
