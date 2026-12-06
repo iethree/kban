@@ -230,6 +230,20 @@ bun run deploy
 Deploys to https://kban.dev as a Workers custom domain (see `routes` in `wrangler.jsonc`). The
 `kban.dev` and `infopanel.org` zones must be on the same Cloudflare account.
 
+### Automatic deploys
+
+GitHub Actions deploys every push to `main` that changes the web app, the Worker, the CLI, `packages/`
+or the build and Wrangler config (`.github/workflows/web-deploy.yml`). Changes that touch only the
+desktop app don't deploy. The workflow typechecks, runs the web, Worker, CLI and package tests, and
+then runs `bun run deploy`. If a check fails, nothing is deployed. To deploy without a push, run
+**Deploy web app** from the repository's Actions tab.
+
+The workflow needs two repository secrets (Settings → Secrets and variables → Actions):
+
+- `CLOUDFLARE_API_TOKEN`: an API token made from the **Edit Cloudflare Workers** template, with
+  access to the account and the `kban.dev` and `infopanel.org` zones.
+- `CLOUDFLARE_ACCOUNT_ID`: the account ID shown on the account's Workers & Pages overview.
+
 The app used to live on https://kanban.infopanel.org, which still points at the Worker and forwards
 everything to kban.dev (`apps/worker/src/moved.ts`):
 

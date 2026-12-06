@@ -1,0 +1,64 @@
+# Deploys the web app (Worker, frontend and CLI) to Cloudflare when main changes.
+# Needs two repository secrets, described under "Deploy" in README.md:
+#   CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
+name: Deploy web app
+
+on:
+  push:
+    branches: [main]
+    # Only what ends up in the Worker or ./dist. Desktop-only changes don't deploy.
+    paths:
+      - "apps/web/**"
+      - "apps/worker/**"
+      - "apps/cli/**"
+      - "packages/**"
+      - "scripts/build-client.ts"
+      - "wrangler.jsonc"
+      - "worker-configuration.d.ts"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - ".github/workflows/web-deploy.yml"
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits for the running deploy instead of cancelling it midway.
+concurrency:
+  group: web-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://kban.dev
+    env:
+      # The desktop app's workspace pulls in Electron; the web deploy doesn't need its binary.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      # The desktop app's tests are left to its own workflow.
+      - name: Test
+        run: bun test apps/web apps/worker apps/cli packages
+
+      # wrangler runs `bun run build:client` (the "build" step in wrangler.jsonc) before uploading.
+      - name: Deploy
+        run: bun run deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
