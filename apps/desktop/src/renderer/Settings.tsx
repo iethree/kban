@@ -289,8 +289,8 @@ function ProjectSettingsForm({
       </div>
       {(settings.permissionMode === "auto" || settings.permissionMode === "fullAuto") && (
         <p className="settings-warning">
-          <TriangleAlert size={14} /> A single agent works in your checkout of {project.repoPath}, so it can change your
-          working files without asking. Agents running at the same time each get their own worktree.
+          <TriangleAlert size={14} /> Each agent works in its own worktree of {project.repoPath}, but in this mode it runs
+          commands without asking, and a command can reach files outside its worktree.
         </p>
       )}
 

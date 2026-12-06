@@ -150,8 +150,8 @@ export class CardWorkers {
 
   /**
    * Claims the card, moves it to the in-progress column and starts a worker on it, with the card as
-   * its first message. A worker on its own works in the repository's main checkout; one that starts
-   * while others are running gets its own worktree, and its commit lands through the queue.
+   * its first message. Every worker works in its own worktree, never in the user's checkout, and its
+   * commit lands through the repository's landing queue when it calls card_done.
    */
   async start(projectId: string, cardId: string, options: { force?: boolean; extraInstructions?: string } = {}): Promise<SessionRecord> {
     const { deps } = this;
@@ -172,11 +172,10 @@ export class CardWorkers {
       throw new RuntimeError(`${others.length} agents are already working on this project, its limit. Raise it in Settings or wait.`);
     }
     const trees = new Worktrees(project.repoPath);
-    // A worker on its own works in the main checkout, unless an earlier run on the card left work
-    // that hasn't landed in a worktree: then it carries on there.
-    const worktree = await this.serially(projectId, async () =>
-      others.length || (await trees.hasUnlanded(card.number).catch(() => false)) ? trees.create(card.number, card.title) : null,
-    );
+    // Picks up the card's earlier worktree if it holds work that hasn't landed.
+    const worktree = await this.serially(projectId, () => trees.create(card.number, card.title)).catch((err) => {
+      throw new RuntimeError(`Couldn't make a worktree for #${card.number}: ${err instanceof Error ? err.message : err}`);
+    });
 
     const wiring = this.wiring(project, cardId, worktree, settings, options.extraInstructions);
     let session: SessionRecord;
@@ -185,7 +184,7 @@ export class CardWorkers {
         projectId,
         cardId,
         role: "worker",
-        cwd: worktree?.path ?? project.repoPath,
+        cwd: worktree.path,
         title: `#${card.number} ${card.title}`,
         settings,
         prompt: workerPrompt(card, doc.title),
@@ -193,7 +192,7 @@ export class CardWorkers {
       });
     } catch (err) {
       // Only what this start made goes: a picked-up worktree keeps its work.
-      if (worktree) await trees.discard({ ...worktree, checkedOut: true });
+      await trees.discard({ ...worktree, checkedOut: true });
       throw err;
     }
     // Claimed only once the worker has started: a start that fails (budget, no Claude Code) leaves the card as it was.
@@ -201,14 +200,15 @@ export class CardWorkers {
     deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
     const inColumn = doc.columns.find((c) => c.cardIds.includes(cardId));
     if (progress && inColumn?.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
-    if (worktree) deps.sessions.setWorktree(session.id, worktree);
+    deps.sessions.setWorktree(session.id, worktree);
     wiring.bind(session.id);
     return session;
   }
 
   /**
    * Picks up a worker session again (after a restart, or when the user messages a finished one),
-   * with its board tools and, if it had one, its worktree.
+   * with its board tools and its worktree. A session from before every worker had a worktree has
+   * none and carries on where it was.
    */
   resume(session: SessionRecord, prompt: string): SessionRecord {
     const project = this.deps.project(session.projectId);
@@ -298,8 +298,9 @@ export class CardWorkers {
         appendSystemPrompt: workerRules(settings, worktree, extraInstructions),
         // The board tools never need the user's approval.
         autoApprove: BOARD_TOOL_NAMES,
-        // No pushes and no changes to the branch work lands on, whatever the permission mode. In the main
-        // checkout the worker commits on the checked-out branch, so only its history is protected there.
+        // No pushes and no changes to the branch work lands on, whatever the permission mode. A session
+        // from before every worker had a worktree commits on the main checkout's branch, so only its
+        // history is protected there.
         gitGuard: {
           root: worktree?.path ?? project.repoPath,
           base: worktree?.target ?? null,
@@ -433,9 +434,7 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
     "- Finish with exactly one git commit for this card: stage only your changes, and don't combine it with other work.",
     worktree
       ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge, rebase or push: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it.`
-      : settings.pushAfterLanding
-        ? "- Push the branch after committing."
-        : "- Don't push.",
+      : "- Commit on the branch that's checked out. Don't push, merge or rebase.",
     worktree?.reused ? reusedNote(worktree) : "",
     "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash) when you've finished.",
     "- If the change needs something from the user after it lands that you can't do yourself (deploying, a release, setting a secret, running a migration against a real database, a manual check), call card_follow_up to make a card for it, assigned to them, saying exactly what to do and why. Mention the new card in your card_done summary. Don't make follow-up cards for work you could do yourself.",

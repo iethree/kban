@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { applyOp, emptyDoc } from "@kban/shared/reducer";
 import type { Doc, Op } from "@kban/shared/types";
@@ -10,6 +12,7 @@ import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers"
 import { autoApproved } from "./auto-approve";
 import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+import { makeRepo, sh } from "./git-repo";
 
 const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
@@ -65,7 +68,8 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
   const fake = fakeQuery();
   const runtime = new AgentRuntime({ query: fake.query, store: sessions, claudeExecutable: () => "/usr/local/bin/claude", clientApp: "test" });
   const b = board();
-  const project = (id: string) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath: "/repo", hasKey: false, url: "" } : null);
+  const repo = makeRepo();
+  const project = (id: string) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath: repo, hasKey: false, url: "" } : null);
   const workerHandlers: BoardToolHandlers[] = [];
   const workers = new CardWorkers({
     runtime,
@@ -98,15 +102,15 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
     answerTimeoutMs: 50,
   });
   const supervisorCall = () => fake.calls.find((c) => Object.keys(c.options.mcpServers ?? {}).includes("kban_supervisor"))!;
-  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, ...fake };
+  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, repo, ...fake };
 }
 
 test("play starts a read-only supervisor with its board tools", async () => {
-  const { supervisor, supervisorCall, sessions } = setup();
+  const { supervisor, supervisorCall, sessions, repo } = setup();
   const state = supervisor.play("p1");
   await settle();
   expect(state.status).toBe("running");
-  expect(sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", title: "Supervisor", cwd: "/repo", cardId: null });
+  expect(sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", title: "Supervisor", cwd: repo, cardId: null });
   const opts = supervisorCall().options;
   expect(opts.tools).toEqual(SUPERVISOR_BUILTIN_TOOLS);
   expect(await autoApproved(opts, [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES, "Bash"])).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
@@ -126,6 +130,35 @@ test("spawn_worker starts workers up to the limit, and refuses while paused", as
   await supervisor.pause("p1");
   expect(supervisor.state("p1").status).toBe("paused");
   expect(await tools().spawn_worker({ card: 3 })).toContain("paused");
+});
+
+test("every worker the supervisor spawns runs in its own worktree and lands through the queue", async () => {
+  const { supervisor, tools, sessions, workers, workerHandlers, calls, repo } = setup();
+  supervisor.play("p1");
+  // The first worker too, alone on the project: none works in the user's checkout.
+  for (const card of [1, 2]) expect(await tools().spawn_worker({ card })).toContain(`Started a worker on #${card}`);
+  const [one, two] = workers.liveWorkers("p1");
+  const [wt1, wt2] = [sessions.worktree(one!.id)!, sessions.worktree(two!.id)!];
+  expect([wt1.branch, wt2.branch]).toEqual(["kban/1-fix-login", "kban/2-add-export"]);
+  expect([one!.cwd, two!.cwd]).toEqual([wt1.path, wt2.path]);
+  expect(one!.cwd).not.toBe(repo);
+  for (const c of calls.filter((c) => c.options.mcpServers?.kban)) {
+    const rules = (c.options.systemPrompt as { append: string }).append;
+    expect(rules).toContain("You're in a git worktree");
+    expect(rules).not.toContain("Push the branch");
+  }
+
+  // Both commit; each card_done lands its commit on main, one after the other.
+  for (const [wt, file] of [[wt1, "one.txt"], [wt2, "two.txt"]] as const) {
+    writeFileSync(join(wt.path, file), `${file}\n`);
+    sh(wt.path, "add", ".");
+    sh(wt.path, "commit", "-qm", file);
+  }
+  const done = await Promise.all([workerHandlers[0]!.card_done({ summary: "One" }), workerHandlers[1]!.card_done({ summary: "Two" })]);
+  expect(done.every((d) => d.startsWith("Moved #"))).toBe(true);
+  expect(sh(repo, "log", "--format=%s", "-2").split("\n").sort()).toEqual(["one.txt", "two.txt"]);
+  expect(sh(repo, "status", "--porcelain")).toBe("");
+  expect(existsSync(wt1.path) || existsSync(wt2.path)).toBe(false);
 });
 
 test("worker updates reach the supervisor as one message", async () => {
