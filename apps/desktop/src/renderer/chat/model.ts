@@ -144,6 +144,11 @@ export function addUserMessage(state: ChatState, text: string, queued: boolean):
   return { ...state, items: [...state.items, { kind: "user", id: `local:${crypto.randomUUID()}`, text, queued }] };
 }
 
+/** The sessions list's order: the supervisor's sessions first, then the rest, each keeping its order. */
+export function supervisorFirst<T extends { role: string }>(sessions: T[]): T[] {
+  return [...sessions.filter((s) => s.role === "supervisor"), ...sessions.filter((s) => s.role !== "supervisor")];
+}
+
 /** A short label for a tool call: the command, the file or the search. */
 export function toolLabel(name: string, input: Record<string, unknown>): string {
   const s = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");

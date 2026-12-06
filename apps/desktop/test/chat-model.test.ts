@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { addUserMessage, applyMessage, EMPTY_CHAT, toolLabel, toolPath, type ChatState } from "../src/renderer/chat/model";
+import { addUserMessage, applyMessage, EMPTY_CHAT, supervisorFirst, toolLabel, toolPath, type ChatState } from "../src/renderer/chat/model";
 
 const apply = (state: ChatState, ...messages: unknown[]) => messages.reduce<ChatState>((s, m) => applyMessage(s, m), state);
 
@@ -68,4 +68,15 @@ test("tool labels and paths", () => {
   expect(toolLabel("Mystery", {})).toBe("");
   expect(toolPath({ file_path: "/r/a.ts" })).toBe("/r/a.ts");
   expect(toolPath({ command: "ls" })).toBeNull();
+});
+
+test("the sessions list puts the supervisor first and keeps the rest in order", () => {
+  const sessions = [
+    { id: "a", role: "chat" },
+    { id: "b", role: "worker" },
+    { id: "s", role: "supervisor" },
+    { id: "c", role: "chat" },
+  ];
+  expect(supervisorFirst(sessions).map((s) => s.id)).toEqual(["s", "a", "b", "c"]);
+  expect(supervisorFirst([])).toEqual([]);
 });

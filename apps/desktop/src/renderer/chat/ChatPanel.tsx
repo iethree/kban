@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, CircleStop, ExternalLink, GitFork, Plus, SendHorizontal, X } from "lucide-react";
+import { ChevronRight, CircleStop, ExternalLink, GitFork, Plus, Radar, SendHorizontal, X } from "lucide-react";
 import { Markdown } from "@kban/board-ui/Markdown";
 import { RunBadge, timeAgo } from "@kban/board-ui/ui";
 import type { Approval, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { kban } from "../bridge";
-import { toolLabel, toolPath, type ChatItem } from "./model";
+import { supervisorFirst, toolLabel, toolPath, type ChatItem } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
 import { UsageMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
@@ -123,9 +123,15 @@ function SessionList({ sessions, onOpen }: { sessions: SessionRecord[]; onOpen: 
   if (!sessions.length) return <p className="chat-empty">No agent sessions yet. Start one below.</p>;
   return (
     <ul className="chat-sessions">
-      {sessions.map((s) => (
-        <li key={s.id}>
+      {supervisorFirst(sessions).map((s) => (
+        <li key={s.id} className={s.role === "supervisor" ? "is-supervisor" : undefined}>
           <button type="button" onClick={() => onOpen(s.id)}>
+            {s.role === "supervisor" && (
+              <span className="chat-session-role">
+                <Radar size={12} aria-hidden />
+                Supervisor
+              </span>
+            )}
             <span className="chat-session-title">{s.title || "Untitled session"}</span>
             <span className="chat-session-meta">
               <RunBadge run={{ state: s.state, sessionId: s.id, machine: "", person: "", updatedAt: s.updatedAt }} />
