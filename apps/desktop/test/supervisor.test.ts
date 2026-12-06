@@ -235,6 +235,14 @@ test("pauses while the board is offline and plays again when it's back", async (
   expect(supervisor.state("p1").status).toBe("paused");
 });
 
+test("pauses when the board needs a key again", async () => {
+  const { supervisor } = setup();
+  supervisor.play("p1");
+  supervisor.boardStatus("p1", "locked");
+  await settle();
+  expect(supervisor.state("p1")).toMatchObject({ status: "paused", reason: "The board needs a key again." });
+});
+
 test("play after stop carries on the last supervisor session", async () => {
   const { supervisor, calls } = setup();
   const first = supervisor.play("p1").sessionId;

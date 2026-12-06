@@ -335,6 +335,9 @@ export class ProjectRoom extends DurableObject<Env> {
     if (itemId === keyId) {
       return Response.json({ ok: false, error: "You can't revoke the key you're using. Use another key to revoke this one." }, { status: 409 });
     }
+    // The caller's key may have been revoked while its hash was checked; two keys revoking each
+    // other at once must not leave the project with none, which would open it to everyone.
+    if (keyId && !this.sql.exec(`SELECT 1 FROM keys WHERE id = ?`, keyId).toArray().length) return keyDenied("invalid");
     const removed = this.sql.exec(`DELETE FROM keys WHERE id = ? RETURNING id`, itemId).toArray().length > 0;
     if (!removed) return Response.json({ ok: false, error: `No key with id "${itemId}".` }, { status: 404 });
     this.closeSockets((s) => s.keyId !== itemId, "invalid");

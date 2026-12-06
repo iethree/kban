@@ -132,6 +132,8 @@ export function applyOp(doc: Doc, op: Op, now: number): Doc {
       if (op.title !== undefined) next.title = op.title;
       if (op.description !== undefined) next.description = op.description;
       if (op.color !== undefined) next.color = op.color;
+      // Nothing to change: keep the doc, so the server doesn't save, broadcast and bump the version.
+      if ((Object.keys(next) as (keyof Doc)[]).every((k) => next[k] === doc[k])) return doc;
       return touch(next);
     }
 

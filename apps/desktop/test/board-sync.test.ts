@@ -168,6 +168,8 @@ test("projectGet sends the key and only allows API paths", async () => {
     expect(await projectGet(registry, ID, "/activity?limit=50")).toEqual({ status: 200, body: '{"entries":[],"more":false}' });
     expect(seen).toEqual([{ url: `https://kban.test/api/p/${ID}/activity?limit=50`, key: KEY }]);
     expect((await projectGet(registry, ID, "/../../other")).status).toBe(400);
+    // fetch() would resolve encoded dot segments too, out of the project's API.
+    expect((await projectGet(registry, ID, "/%2e%2e/%2E%2e/other")).status).toBe(400);
     expect((await projectGet(registry, ID, "@evil.test/x")).status).toBe(400);
     expect((await projectGet(registry, "nope", "/activity")).status).toBe(404);
     expect(seen).toHaveLength(1);

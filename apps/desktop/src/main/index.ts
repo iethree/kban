@@ -45,11 +45,23 @@ protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
 
+/** Whether a URL is one of the app's own pages. An exact origin match: "app://kban.other" isn't. */
+function isAppUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    // Node gives custom schemes a "null" origin, so compare the parts.
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}` === APP_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
 /** Registers the handler for one renderer call. */
 function handle<C extends InvokeChannel>(channel: C, fn: (...args: Parameters<MainApi[C]>) => ReturnType<MainApi[C]> | Promise<ReturnType<MainApi[C]>>) {
   ipcMain.handle(channel, (event, ...args) => {
     // Only our own pages may call in.
-    if (!event.senderFrame?.url.startsWith(APP_ORIGIN)) throw new Error("Not allowed");
+    if (!isAppUrl(event.senderFrame?.url)) throw new Error("Not allowed");
     return fn(...(args as Parameters<MainApi[C]>));
   });
 }
@@ -69,7 +81,7 @@ function keepInApp(win: BrowserWindow) {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
-    if (url.startsWith(APP_ORIGIN)) return;
+    if (isAppUrl(url)) return;
     event.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   });
@@ -288,6 +300,9 @@ app.whenReady().then(async () => {
       const session = runtime.start({
         projectId: project.id,
         cardId: request.cardId ?? null,
+        // A new chat from the sessions pane isn't a card's worker, so it doesn't count toward the
+        // project's worker limit. Resumed and forked sessions keep the role they had.
+        ...(request.resume ? {} : { role: request.cardId ? ("worker" as const) : ("chat" as const) }),
         cwd: project.repoPath,
         settings: settings.project(project.id),
         ...(request.prompt ? { prompt: request.prompt } : {}),

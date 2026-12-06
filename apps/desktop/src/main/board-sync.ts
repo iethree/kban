@@ -148,7 +148,8 @@ export class BoardSync {
 export async function projectGet(registry: ProjectRegistry, projectId: string, path: string): Promise<{ status: number; body: string }> {
   const project = registry.get(projectId);
   if (!project) return { status: 404, body: JSON.stringify({ error: "No such project in the app." }) };
-  if (!/^\/[A-Za-z0-9/_\-?=&.%]*$/.test(path) || path.includes("..")) {
+  // fetch() resolves dot segments, encoded ones (%2e) too, which would reach API paths outside the project.
+  if (!/^\/[A-Za-z0-9/_\-?=&.%]*$/.test(path) || /\.\.|%2e/i.test(path)) {
     return { status: 400, body: JSON.stringify({ error: "Bad path." }) };
   }
   const key = registry.key(projectId);

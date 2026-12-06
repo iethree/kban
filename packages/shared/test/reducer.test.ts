@@ -23,6 +23,12 @@ describe("applyOp", () => {
     expect(again).toBe(base);
   });
 
+  test("updateProject that changes nothing keeps the doc", () => {
+    expect(applyOp(base, { type: "updateProject", title: "P" }, 0)).toBe(base);
+    expect(applyOp(base, { type: "updateProject" } as Op, 0)).toBe(base);
+    expect(applyOp(base, { type: "updateProject", title: "Q" }, 5).title).toBe("Q");
+  });
+
   test("ops before init are ignored", () => {
     const doc = emptyDoc();
     expect(applyOp(doc, { type: "addColumn", id: "x", name: "X" }, 0)).toBe(doc);

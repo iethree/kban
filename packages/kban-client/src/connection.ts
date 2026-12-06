@@ -200,11 +200,13 @@ export class ProjectConnection {
     this.socket = ws;
     this.set({ status: this.retries === 0 ? "connecting" : "offline" });
 
+    // This socket's own keepalive: an older socket closing late mustn't stop it.
+    let ping: ReturnType<typeof setInterval> | undefined;
     ws.onopen = () => {
       // A protected project sends nothing until it has the key, which never goes in the URL.
       ws.send(JSON.stringify({ t: "auth", key } satisfies ClientMessage));
       this.retries = 0;
-      this.pingTimer = setInterval(() => ws.readyState === this.WS.OPEN && ws.send("ping"), 25_000);
+      ping = this.pingTimer = setInterval(() => ws.readyState === this.WS.OPEN && ws.send("ping"), 25_000);
     };
     ws.onmessage = (e) => {
       if (e.data === "pong") return;
@@ -220,7 +222,7 @@ export class ProjectConnection {
       this.set({ doc: null, keyProblem: problem, status: "locked" });
     };
     ws.onclose = (e) => {
-      clearInterval(this.pingTimer);
+      clearInterval(ping);
       if (!this.running || this.socket !== ws) return;
       // A key saved since this socket connected (e.g. the first key, just created here) may work.
       const keyChanged = getKey() !== key;

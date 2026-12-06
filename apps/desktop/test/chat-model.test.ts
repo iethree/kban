@@ -66,6 +66,8 @@ test("tool labels and paths", () => {
   expect(toolLabel("Bash", { command: "ls" })).toBe("ls");
   expect(toolLabel("Edit", { file_path: "/r/a.ts" })).toBe("/r/a.ts");
   expect(toolLabel("Mystery", {})).toBe("");
+  expect(toolLabel("mcp__kban__request_human", { question: "Which port?" })).toBe("Which port?");
+  expect(toolLabel("mcp__kban__card_log", { text: "Found it" })).toBe("Found it");
   expect(toolPath({ file_path: "/r/a.ts" })).toBe("/r/a.ts");
   expect(toolPath({ command: "ls" })).toBeNull();
 });

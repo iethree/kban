@@ -190,7 +190,9 @@ export class Supervisor {
   boardStatus(projectId: string, status: string) {
     const p = this.projects.get(projectId);
     if (!p) return;
-    if (status === "offline" && p.status === "running") void this.pause(projectId, "The board went offline.", true);
+    if ((status === "offline" || status === "locked") && p.status === "running") {
+      void this.pause(projectId, status === "locked" ? "The board needs a key again." : "The board went offline.", true);
+    }
     else if (status === "open" && p.status === "paused" && p.autoPaused) {
       try {
         this.play(projectId);

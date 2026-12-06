@@ -175,6 +175,16 @@ export function toolLabel(name: string, input: Record<string, unknown>): string 
     case "Task":
     case "Agent":
       return s("description");
+    // The board tools: show what the agent asked or said, not an empty label.
+    case "mcp__kban__request_human":
+    case "mcp__kban__ask_supervisor":
+      return s("question");
+    case "mcp__kban__card_log":
+      return s("text");
+    case "mcp__kban__card_done":
+      return s("summary");
+    case "mcp__kban__card_follow_up":
+      return s("title");
     default:
       return "";
   }

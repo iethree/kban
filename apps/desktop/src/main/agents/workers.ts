@@ -106,11 +106,6 @@ export class CardWorkers {
     }
     const worktree = others.length ? await new Worktrees(project.repoPath).create(card.number, card.title) : null;
 
-    const progress = progressColumnOf(doc.columns);
-    deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
-    const inColumn = doc.columns.find((c) => c.cardIds.includes(cardId));
-    if (progress && inColumn?.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
-
     const wiring = this.wiring(project, cardId, worktree, settings, options.extraInstructions);
     let session: SessionRecord;
     try {
@@ -128,6 +123,11 @@ export class CardWorkers {
       if (worktree) await new Worktrees(project.repoPath).remove(worktree);
       throw err;
     }
+    // Claimed only once the worker has started: a start that fails (budget, no Claude Code) leaves the card as it was.
+    const progress = progressColumnOf(doc.columns);
+    deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
+    const inColumn = doc.columns.find((c) => c.cardIds.includes(cardId));
+    if (progress && inColumn?.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
     if (worktree) deps.sessions.setWorktree(session.id, worktree);
     wiring.bind(session.id);
     return session;

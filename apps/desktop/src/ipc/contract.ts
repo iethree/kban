@@ -24,7 +24,6 @@ export interface MainApi extends TerminalApi {
   /** Remembers the fields in `patch` for the next launch, and returns the result. */
   "app:setWorkspace": (patch: Partial<Workspace>) => Workspace;
   "projects:list": () => DesktopProject[];
-  /** Shows the folder picker; null if the user cancels. */
   /** The folders the user picked (several at once is fine); empty when they cancel. */
   "projects:chooseFolder": () => FolderInfo[];
   "projects:add": (request: AddProjectRequest) => AddProjectResult;
@@ -45,7 +44,6 @@ export interface MainApi extends TerminalApi {
   "settings:open": () => void;
   "settings:get": () => { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[] };
   "settings:setProject": (projectId: string, patch: Partial<ProjectSettings>) => ProjectSettings;
-  /** Checks and stores the key, or forgets it with null. */
   /** Looks for the Claude Code CLI again, e.g. after the user installs it. */
   "settings:checkClaude": () => AppSettingsView;
   /** The model and effort agents use unless their project or session picks one. */

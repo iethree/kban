@@ -513,6 +513,13 @@ export class AgentRuntime {
     } catch (err) {
       if (this.live.get(id) === live) this.setState(id, "failed", err instanceof Error ? err.message : String(err));
     } finally {
+      // Questions nobody can answer any more (e.g. Claude Code exited) mustn't stay listed. Cleared
+      // without `finish`, which would set the session running again over a failure.
+      for (const approvalId of live.approvals.keys()) {
+        this.pending.delete(approvalId);
+        this.emit({ type: "approval-done", approvalId, sessionId: id });
+      }
+      live.approvals.clear();
       if (this.live.get(id) === live) {
         this.live.delete(id);
         const state = this.deps.store.get(id)?.state;

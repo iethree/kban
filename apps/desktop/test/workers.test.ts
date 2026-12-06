@@ -122,6 +122,17 @@ test("refuses when offline, or when someone else claimed the card (unless forced
   await expect(b.workers.start("p1", "nope")).rejects.toThrow("isn't on the board");
 });
 
+test("a worker that fails to start leaves the card unclaimed, where it was", async () => {
+  const { workers, runtime, board } = setup();
+  runtime.start = () => {
+    throw new Error("No Claude Code");
+  };
+  await expect(workers.start("p1", "c1")).rejects.toThrow("No Claude Code");
+  expect(board.doc.cards.c1!.assignee ?? "").toBe("");
+  expect(board.doc.columns.find((c) => c.id === "todo")!.cardIds).toContain("c1");
+  expect(board.ops).toEqual([]);
+});
+
 test("card_done logs the summary and moves the card to done", async () => {
   const { workers, board } = setup({ name: "card_done", args: { summary: "Fixed in abc123" } });
   await workers.start("p1", "c1");
