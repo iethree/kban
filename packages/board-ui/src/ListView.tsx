@@ -9,7 +9,7 @@ import { newId } from "@kban/shared/validate";
 import { useReadOnly } from "./lib/readonly";
 import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { Composer } from "./Column";
-import { PRIORITY_LABEL, PriorityIcon, StatusIcon, timeAgo } from "./ui";
+import { PRIORITY_LABEL, PriorityIcon, RunBadge, StatusIcon, timeAgo } from "./ui";
 
 /** Every card as a row, grouped into collapsible sections by status (column). */
 export function ListView({
@@ -185,6 +185,7 @@ function ListRowContent({ card, ...props }: RowProps) {
       <span className="list-title">
         <span className={`list-title-text${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</span>
         {card.description && <AlignLeft size={13} className="list-has-desc" aria-label="Has description" />}
+        {card.run && <RunBadge run={card.run} />}
       </span>
       <span className="list-assignee">
         {card.assignee && (

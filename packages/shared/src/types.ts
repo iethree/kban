@@ -7,6 +7,30 @@ export const SIZES = ["none", "xs", "s", "m", "l", "xl"] as const;
 export type Priority = (typeof PRIORITIES)[number];
 export type Size = (typeof SIZES)[number];
 
+/** What an agent working on a card is doing. "needs-you" means it is waiting for a person. */
+export const RUN_STATES = ["running", "needs-you", "idle", "failed"] as const;
+export type RunState = (typeof RUN_STATES)[number];
+
+/**
+ * An agent session working on a card, as reported by the app running it. The app re-sends it every
+ * couple of minutes while the session lives, so a run not updated for RUN_STALE_MS was left behind
+ * by an app that quit or lost its connection.
+ */
+export interface CardRun {
+  state: RunState;
+  /** The agent session, meaningful only on the machine that runs it. */
+  sessionId: string;
+  /** A name for that machine, e.g. "Ryan's MacBook Pro". */
+  machine: string;
+  /** Who runs the app on that machine. */
+  person: string;
+  updatedAt: number;
+}
+
+export const RUN_STALE_MS = 5 * 60_000;
+
+export const isRunStale = (run: CardRun, now: number) => now - run.updatedAt > RUN_STALE_MS;
+
 export interface Card {
   id: string;
   /** Short per-project number shown as #12; assigned by the server, never reused. */
@@ -17,6 +41,8 @@ export interface Card {
   size: Size;
   /** Who is working on the card (an agent or person's name); "" when unassigned. */
   assignee: string;
+  /** Set while an agent session is attached to the card; see CardRun. */
+  run?: CardRun;
   createdAt: number;
   updatedAt: number;
 }
@@ -75,6 +101,8 @@ export type Op =
   | { type: "deleteCard"; id: string }
   /** Sets the assignee unless someone else already holds the card (pass force to take it over). */
   | { type: "claimCard"; id: string; assignee: string; force?: boolean }
+  /** Reports the agent session working on the card (null when there is none). Doesn't count as an edit. */
+  | { type: "setCardRun"; id: string; run: Omit<CardRun, "updatedAt"> | null }
   /** Adds text to the end of the description without touching what's there. */
   | { type: "appendToCard"; id: string; text: string }
   | { type: "addDocument"; document: { id: string } & DocumentFields }
@@ -105,6 +133,7 @@ export const LIMITS = {
   title: 200,
   name: 80,
   assignee: 60,
+  runField: 100,
   description: 20_000,
   columns: 50,
   cards: 5_000,

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import type { ColumnIcon } from "@kban/shared/column-icons";
-import type { Priority } from "@kban/shared/types";
+import { isRunStale, type CardRun, type Priority } from "@kban/shared/types";
 import { useReadOnly } from "./lib/readonly";
 import { useTheme, type ThemePref } from "./lib/theme";
 
@@ -386,4 +386,37 @@ export function timeAgo(ts: number): string {
   const d = Math.round(h / 24);
   if (d < 30) return `${d}d ago`;
   return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+const RUN_LABEL: Record<CardRun["state"], string> = {
+  running: "Agent working",
+  "needs-you": "Needs you",
+  idle: "Agent idle",
+  failed: "Agent failed",
+};
+
+/** Re-renders every `ms`, for labels that depend on the time. */
+function useNow(ms: number) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(timer);
+  }, [ms]);
+  return now;
+}
+
+/** A card's agent session: a dot, plus a label when someone needs to act. */
+export function RunBadge({ run }: { run: CardRun }) {
+  const now = useNow(30_000);
+  const stale = isRunStale(run, now);
+  const state = stale ? "stale" : run.state;
+  const label = stale ? "Agent stopped reporting" : RUN_LABEL[run.state];
+  const where = [run.person, run.machine].filter(Boolean).join(" on ");
+  return (
+    <span className={`run-badge run-${state}`} title={`${label}${where ? ` (${where})` : ""} · updated ${timeAgo(run.updatedAt)}`}>
+      <span className="run-dot" aria-hidden />
+      {state === "needs-you" && <span className="run-label">{label}</span>}
+      <span className="sr-only">{label}</span>
+    </span>
+  );
 }

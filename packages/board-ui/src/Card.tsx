@@ -3,7 +3,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AlignLeft } from "lucide-react";
 import type { Card } from "@kban/shared/types";
-import { PRIORITY_LABEL, PriorityIcon } from "./ui";
+import { PRIORITY_LABEL, PriorityIcon, RunBadge } from "./ui";
 
 export const CardBody = memo(function CardBody({ card }: { card: Card }) {
   return (
@@ -11,6 +11,7 @@ export const CardBody = memo(function CardBody({ card }: { card: Card }) {
       <div className={`card-title${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</div>
       <div className="card-meta">
         <span className="card-number">#{card.number}</span>
+        {card.run && <RunBadge run={card.run} />}
         {card.priority !== "none" && (
           <span
             className={`card-priority priority-${card.priority}`}

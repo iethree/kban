@@ -563,7 +563,7 @@ const actorOf = (request: Request): Actor =>
   (request.headers.get("X-Kban-Actor") ?? request.headers.get("X-Kanban-Actor")) === "user" ? "user" : "agent";
 
 /** Ops whose `id` is a card, which HTTP callers may give as a card number (12 or "#12"). */
-const CARD_OPS = new Set(["updateCard", "moveCard", "deleteCard", "claimCard", "appendToCard"]);
+const CARD_OPS = new Set(["updateCard", "moveCard", "deleteCard", "claimCard", "appendToCard", "setCardRun"]);
 
 const keyDenied = (reason: "required" | "invalid") =>
   Response.json(

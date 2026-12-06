@@ -3,7 +3,7 @@ import type { Card, CardFields, Column, Doc, DocumentFields, Op, Priority, Size,
 import { isColor } from "./colors";
 import { isColumnIcon } from "./column-icons";
 import { normalizeDoc } from "./reducer";
-import { LIMITS, PRIORITIES, SIZES } from "./types";
+import { LIMITS, PRIORITIES, RUN_STATES, SIZES, type RunState } from "./types";
 
 type Obj = Record<string, unknown>;
 
@@ -163,6 +163,23 @@ export function sanitizeOp(raw: unknown): Op | null {
       const assignee = str(raw.assignee, LIMITS.assignee)?.trim();
       if (!cardId || !assignee) return null;
       return { type: "claimCard", id: cardId, assignee, force: raw.force === true };
+    }
+    case "setCardRun": {
+      const cardId = id(raw.id);
+      if (!cardId) return null;
+      if (raw.run === null) return { type: "setCardRun", id: cardId, run: null };
+      if (!isObj(raw.run) || !RUN_STATES.includes(raw.run.state as RunState)) return null;
+      const field = (v: unknown) => str(v, LIMITS.runField)?.trim() ?? "";
+      return {
+        type: "setCardRun",
+        id: cardId,
+        run: {
+          state: raw.run.state as RunState,
+          sessionId: field(raw.run.sessionId),
+          machine: field(raw.run.machine),
+          person: field(raw.run.person),
+        },
+      };
     }
     case "appendToCard":
     case "appendToDocument": {

@@ -22,6 +22,11 @@ const { doc: base } = feed([
 ]);
 
 describe("describeOp", () => {
+  test("agent run status stays out of the feed", () => {
+    const run = { state: "running" as const, sessionId: "s", machine: "m", person: "p" };
+    expect(feed([{ type: "setCardRun", id: "c1", run }], base).events).toEqual([]);
+  });
+
   test("project and card creation", () => {
     const { events } = feed([
       { type: "init", title: "P", description: "", columns: [{ id: "a", name: "Backlog" }] },

@@ -196,6 +196,15 @@ export function applyOp(doc: Doc, op: Op, now: number): Doc {
       return touch({ cards: { ...doc.cards, [op.id]: { ...card, assignee: op.assignee, updatedAt: now } } });
     }
 
+    case "setCardRun": {
+      const card = doc.cards[op.id];
+      if (!card || (!op.run && !card.run)) return doc;
+      // Heartbeats would otherwise make every running card look freshly edited.
+      const { run: _, ...rest } = card;
+      const next = op.run ? { ...rest, run: { ...op.run, updatedAt: now } } : rest;
+      return touch({ cards: { ...doc.cards, [op.id]: next } });
+    }
+
     case "appendToCard": {
       const card = doc.cards[op.id];
       if (!card || !op.text.trim()) return doc;

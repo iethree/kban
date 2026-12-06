@@ -227,3 +227,35 @@ describe("resolveCardRef", () => {
     expect(resolveCardRef(doc, "c3")).toBe("c3");
   });
 });
+
+describe("card run status", () => {
+  const running = { state: "running" as const, sessionId: "s1", machine: "Mac", person: "ryan" };
+
+  test("setCardRun records the run without counting as an edit", () => {
+    const doc = applyOp(base, { type: "setCardRun", id: "c1", run: running }, 5000);
+    expect(doc.cards.c1!.run).toEqual({ ...running, updatedAt: 5000 });
+    expect(doc.cards.c1!.updatedAt).toBe(base.cards.c1!.updatedAt);
+  });
+
+  test("setCardRun with null clears it, and clearing nothing changes nothing", () => {
+    const doc = applyOp(base, { type: "setCardRun", id: "c1", run: running }, 5000);
+    expect(applyOp(doc, { type: "setCardRun", id: "c1", run: null }, 6000).cards.c1!.run).toBeUndefined();
+    expect(applyOp(base, { type: "setCardRun", id: "c1", run: null }, 6000)).toBe(base);
+  });
+
+  test("sanitizeOp accepts known states and trims fields", () => {
+    expect(sanitizeOp({ type: "setCardRun", id: "c1", run: { state: "needs-you", sessionId: " s ", machine: "M", person: "p" } })).toEqual({
+      type: "setCardRun",
+      id: "c1",
+      run: { state: "needs-you", sessionId: "s", machine: "M", person: "p" },
+    });
+    expect(sanitizeOp({ type: "setCardRun", id: "c1", run: null })).toEqual({ type: "setCardRun", id: "c1", run: null });
+    expect(sanitizeOp({ type: "setCardRun", id: "c1", run: { state: "dancing" } })).toBeNull();
+  });
+
+  test("imports drop runs, which only mean something to the app that reported them", () => {
+    const doc = applyOp(base, { type: "setCardRun", id: "c1", run: running }, 5000);
+    const imported = importDoc(exportDoc(doc));
+    expect(Object.values(imported.cards).some((c) => c.run)).toBe(false);
+  });
+});

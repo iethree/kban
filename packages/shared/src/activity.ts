@@ -63,7 +63,7 @@ const columnOf = (doc: Doc, cardId: string) => doc.columns.find((c) => c.cardIds
 /**
  * What an applied op means for the activity feed, worked out from the
  * documents before and after it. Returns nothing for ops that change only
- * presentation (column order, icons, colours, card order within a column).
+ * presentation (column order, icons, colours, card order within a column) or agent run status.
  */
 export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
   if (prev === next) return [];
@@ -159,6 +159,8 @@ export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
     case "moveColumn":
     case "setColumnIcon":
     case "guessColumnIcon":
+    // Run status changes every few minutes while an agent works; the card's own notes say what happened.
+    case "setCardRun":
       return [];
   }
 }

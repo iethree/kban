@@ -82,6 +82,7 @@ Fields marked optional may be left out.
 {"type": "moveCard", "id": 12, "column": "In progress", "index": 0}
 {"type": "updateCard", "id": 12, "patch": {"title": "...", "description": "...", "priority": "high", "size": "m", "assignee": ""}}
 {"type": "deleteCard", "id": 12}
+{"type": "setCardRun", "id": 12, "run": {"state": "running", "sessionId": "...", "machine": "...", "person": "..."}}
 \`\`\`
 
 - \`id\` for card ops can be the card's number (\`12\` or \`"#12"\`) or its string id.
@@ -92,6 +93,10 @@ Fields marked optional may be left out.
   \`updateCard\` for progress notes; it can't overwrite someone else's edits.
 - \`addCard\`: \`index\` optional (default: bottom), \`card.id\` optional (generated), other card fields optional.
 - \`moveCard\`: \`index\` is the card's final position in the target column (0 = top); omit it to move to the bottom.
+- \`setCardRun\` is for apps that run agent sessions (such as the kban desktop app): \`state\` is
+  \`running | needs-you | idle | failed\`, and \`"run": null\` clears it. Re-send it every couple of minutes while
+  the session lives; a run not updated for 5 minutes is shown as stale. It doesn't appear in the activity feed.
+  Agents working from a terminal don't need it.
 - \`updateCard\`: \`patch\` may contain any subset of fields. Text fields are **replaced** — read the current
   value first, or use \`appendToCard\`.
 
