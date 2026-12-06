@@ -33,10 +33,12 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14 # Apple silicon: the app is built for arm64
+    # Apple silicon: the app is built for arm64. macos-latest is an arm64 image and tracks GitHub's
+    # supported macOS versions; a pinned image (macos-14) stopped running once GitHub retired it.
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # tags (for the version) and history (for the notes)
 
