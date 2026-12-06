@@ -7,6 +7,7 @@ import { withPrivacyHeaders } from "./headers";
 import { serveMedia } from "./media";
 import { HANDOVER_PATH, fromMovedHost, receiveHandover } from "./moved";
 import { agentLinks, prefersMarkdown, rewriteHomePage, rewriteProjectPage } from "./pages";
+import { rateLimit } from "./rate-limit";
 import { statsRoom } from "./stats-room";
 
 export { ProjectRoom } from "./project-room";
@@ -84,6 +85,8 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   const match = url.pathname.match(ROUTE);
   if (match) {
+    const limited = await rateLimit(request, env.API_RATE_LIMIT);
+    if (limited) return limited;
     const [, projectId, action = ""] = match;
     const id = projectId ? toProjectUuid(projectId) : null;
     if (!id) {
@@ -117,6 +120,9 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (route && (request.method === "GET" || request.method === "HEAD")) {
     const links = agentLinks(url.origin, route, url.searchParams.get("card"));
     if (prefersMarkdown(request)) {
+      // Served by the project's Durable Object, like the API.
+      const limited = await rateLimit(request, env.API_RATE_LIMIT);
+      if (limited) return limited;
       const stub = env.PROJECTS.get(env.PROJECTS.idFromName(route.id));
       const target = links.document ?? links.llms;
       const res = await stub.fetch(new Request(new URL(new URL(target).pathname, url.origin), { headers: request.headers }));

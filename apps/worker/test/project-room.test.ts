@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { KEY_CLOSE_CODE } from "@kban/shared/keys";
 import { dayOf } from "@kban/shared/site-stats";
@@ -450,6 +450,112 @@ describe("usage stats", () => {
     p.evict();
     await p.room.alarm();
     expect(p.stats.reports.map((r) => r.days)).toEqual([{ [today()]: { user: 0, agent: 2, requests: 2 } }]);
+  });
+
+  test("requests for a project that doesn't exist store nothing and aren't counted", async () => {
+    const p = blank();
+    const asks: [string, string, string?, unknown?][] = [
+      ["GET", ""],
+      ["GET", "export"],
+      ["HEAD", "export"],
+      ["GET", "llms.txt"],
+      ["GET", "documents", "abc"],
+      ["GET", "activity"],
+      ["GET", "keys"],
+      ["POST", "keys"],
+      ["DELETE", "keys", "abc"],
+      ["GET", "access"],
+      ["PUT", "access", undefined, { publicAccess: "read" }],
+      ["GET", "backups"],
+      ["GET", "backups", "1"],
+      ["POST", "backups", "1"],
+      ["POST", "media", undefined, "x"],
+      ["POST", "ops", undefined, { type: "addColumn", name: "Later" }],
+      ["POST", "ops", undefined, { type: "init" }],
+      ["POST", "import", undefined, "not json"],
+    ];
+    const statuses: Record<string, number> = {};
+    for (const [i, [method, action, item, body]] of asks.entries()) {
+      statuses[`${i} ${method} ${action}${item ? `/${item}` : ""}`] = (await p.request(method, action, { item, body })).status;
+    }
+    expect(statuses).toEqual({
+      "0 GET ": 404,
+      "1 GET export": 404,
+      "2 HEAD export": 404,
+      "3 GET llms.txt": 200,
+      "4 GET documents/abc": 404,
+      "5 GET activity": 404,
+      "6 GET keys": 200,
+      "7 POST keys": 404,
+      "8 DELETE keys/abc": 404,
+      "9 GET access": 200,
+      "10 PUT access": 400,
+      "11 GET backups": 200,
+      "12 GET backups/1": 404,
+      "13 POST backups/1": 404,
+      "14 POST media": 404,
+      "15 POST ops": 404,
+      "16 POST ops": 400,
+      "17 POST import": 400,
+    });
+    expect((await p.get("keys")).body).toEqual({ keys: [] });
+    expect((await p.get("access")).body).toEqual({ protected: false, publicAccess: "none" });
+    expect((await p.get("backups")).body).toEqual({ backups: [] });
+
+    // A browser opening a new project gets an empty one, and an edit that isn't an init changes nothing.
+    const ws = await p.connect();
+    expect(ws.of("init")[0]!.doc.initialized).toBe(false);
+    await p.send(ws, { t: "op", opId: "early", op: { type: "addColumn", id: "c", name: "Later" } });
+    expect(ws.of("ack")).toEqual([{ t: "ack", opId: "early" }]);
+
+    p.evict();
+    await p.room.alarm();
+    expect(snapshot(p.db)).toEqual({});
+    expect(p.alarm).toBeNull();
+    expect(p.stats.reports).toEqual([]);
+  });
+
+  test("a browser can make a project over its socket", async () => {
+    const p = blank();
+    const ws = await p.connect();
+    await p.send(ws, { t: "op", opId: "make", op: { type: "init", title: "Fresh", description: "", columns: [{ id: "c", name: "Todo" }] } });
+    expect(ws.of("op").map((m) => m.opId)).toEqual(["make"]);
+    expect(p.meta("schema_version")).toBe(String(SCHEMA_VERSION));
+    expect((await exported(p)).title).toBe("Fresh");
+
+    // Its id was stored, so a resend after a reconnect isn't applied again.
+    p.evict();
+    await p.send(ws, { t: "op", opId: "make", op: { type: "init", title: "Fresh", description: "", columns: [{ id: "c", name: "Todo" }] } });
+    expect(ws.of("ack")).toEqual([{ t: "ack", opId: "make" }]);
+    await p.room.alarm();
+    expect(p.stats.reports[0]!.days).toEqual({ [today()]: { user: 1, agent: 0, requests: 2 } });
+  });
+
+  test("request counts are written to storage now and then, not on every request; edits write them at once", async () => {
+    const start = Date.now();
+    try {
+      const p = await project();
+      const saved = () => JSON.parse(p.meta("stats_pending")!)[today()];
+      expect(saved()).toEqual({ user: 0, agent: 2, requests: 1 });
+
+      for (let i = 0; i < 5; i++) await p.get("export");
+      expect(saved().requests).toBe(1);
+
+      // An edit saves the counts with it, its own request included.
+      await p.ops({ type: "updateProject", title: "Renamed" });
+      expect(saved()).toEqual({ user: 0, agent: 3, requests: 7 });
+
+      await p.get("export");
+      expect(saved().requests).toBe(7);
+      setSystemTime(start + 31_000);
+      await p.get("export");
+      expect(saved().requests).toBe(9);
+
+      await p.room.alarm();
+      expect(p.stats.reports.map((r) => r.days[today()])).toEqual([{ user: 0, agent: 3, requests: 9 }]);
+    } finally {
+      setSystemTime();
+    }
   });
 });
 

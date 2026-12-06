@@ -50,7 +50,12 @@ export class StatsStore {
     ) WITHOUT ROWID`);
   }
 
+  /**
+   * Records a project's latest size and adds its usage counts. Reports from rooms nobody made a
+   * project in are dropped: older builds sent them for any id that was requested.
+   */
   report(r: ProjectReport, now: number) {
+    if (!r.initialized) return;
     const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
     this.sql.exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('tracking_since', ?)`, String(now));
     this.sql.exec(

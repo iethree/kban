@@ -74,6 +74,19 @@
 			"remote": true
 		}
 	],
+	// Limits calls to the project API per client address (apps/worker/src/rate-limit.ts).
+	// Created on deploy; namespace_id is any number not used by another rate limiter in the account.
+	// Keep `period` equal to RATE_LIMIT_PERIOD_SECONDS.
+	"ratelimits": [
+		{
+			"name": "API_RATE_LIMIT",
+			"namespace_id": "8601",
+			"simple": {
+				"limit": 600,
+				"period": 60
+			}
+		}
+	],
 	"migrations": [
 		{
 			"tag": "v1",

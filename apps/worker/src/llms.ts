@@ -147,7 +147,10 @@ document bodies ${LIMITS.body.toLocaleString("en-US")} chars, ${LIMITS.columns} 
 ${LIMITS.documents} documents. Longer text is truncated. A whole project holds at most
 ${LIMITS.projectBytes / (1024 * 1024)} MB of text; an edit that would make it bigger is refused with HTTP 413 and
 \`"code": "project_full"\` (the whole batch is refused, nothing in it is applied). Deleting or shortening cards and
-documents makes room.`;
+documents makes room.
+
+Too many API requests from one network within a minute are refused with HTTP 429 and \`"code": "rate_limited"\`;
+wait the number of seconds in the \`Retry-After\` header, then try again. Send several edits as one batch rather than one call each.`;
 }
 
 const WORKING_AGREEMENT = `## Working agreement for agents
