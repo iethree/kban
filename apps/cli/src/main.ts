@@ -12,10 +12,9 @@ import { dirname, join, resolve } from "node:path";
 import { ORIGIN, currentUrl } from "@kban/shared/domains";
 import { toShortId } from "@kban/shared/ids";
 import { CLI_VERSION } from "@kban/shared/cli-version";
-import { KEY_HEADER, KEY_RE, type KeyInfo, type PublicAccess } from "@kban/shared/keys";
-import { DEFAULT_COLUMNS, LIMITS } from "@kban/shared/types";
-import type { ActivityEntry } from "@kban/shared/activity";
-import type { ExportedProject } from "@kban/shared/validate";
+import { KEY_RE, type PublicAccess } from "@kban/shared/keys";
+import { DEFAULT_COLUMNS, LIMITS, type Op } from "@kban/shared/types";
+import { ApiError, NetworkError, ProjectApi } from "@kban/client/api";
 import {
   CliError,
   cardRef,
@@ -64,12 +63,6 @@ interface Config {
   agent?: string;
   /** Key for a protected project. */
   key?: string;
-}
-
-interface OpsResult {
-  ok: true;
-  url: string;
-  results: { type: string; id?: string; number?: number; changed: boolean }[];
 }
 
 // -- config -------------------------------------------------------------------
@@ -180,77 +173,43 @@ const json = (value: unknown) => out(JSON.stringify(value, null, 2));
 /** The project needs a key, or the one given doesn't work. */
 class KeyError extends CliError {}
 
+/** The project API, with its errors reworded for the command line. */
 class Api {
-  constructor(readonly ref: ProjectRef) {}
+  private readonly api: ProjectApi;
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    let res: Response;
-    try {
-      res = await fetch(`${this.ref.origin}/api/p/${this.ref.id}${path}`, {
-        ...init,
-        headers: {
-          "User-Agent": `kban-cli/${VERSION}`,
-          ...(this.ref.key ? { [KEY_HEADER]: this.ref.key } : {}),
-          ...init?.headers,
-        },
-      });
-    } catch (err) {
-      throw new CliError(`Couldn't reach ${this.ref.origin}: ${err instanceof Error ? err.message : err}`);
-    }
-    const text = await res.text();
-    let body: unknown = text;
-    try {
-      body = JSON.parse(text);
-    } catch {}
-    if (!res.ok) {
-      const code = (body as { code?: string })?.code;
-      if (code === "key_required") {
-        throw new KeyError(
-          "This project is protected by a key. Link it with `kban init <project-url> --key <key>`, or set KBAN_KEY.",
-        );
-      }
-      if (code === "read_only") {
-        throw new KeyError(
-          "Without a key this project is read-only. Link it with `kban init <project-url> --key <key>`, or set KBAN_KEY.",
-        );
-      }
-      if (code === "key_invalid") {
-        throw new KeyError(
-          "The key for this project doesn't work. It may have been revoked. Get a new key, then run `kban init <project-url> --key <key>`.",
-        );
-      }
-      const message = (body as { error?: string })?.error ?? `HTTP ${res.status}`;
-      throw new CliError(message, res.status === 409 ? 3 : 1);
-    }
-    return body as T;
+  constructor(readonly ref: ProjectRef) {
+    this.api = new ProjectApi(ref, { userAgent: `kban-cli/${VERSION}` });
   }
 
-  board = () => this.request<ExportedProject>("");
+  board = () => cliErrors(this.api.board());
+  activity = (limit: number) => cliErrors(this.api.activity(limit));
+  keys = () => cliErrors(this.api.keys());
+  addKey = () => cliErrors(this.api.addKey());
+  access = () => cliErrors(this.api.access());
+  setAccess = (publicAccess: PublicAccess) => cliErrors(this.api.setAccess(publicAccess));
+  revokeKey = (id: string) => cliErrors(this.api.revokeKey(id));
+  ops = (ops: Parameters<ProjectApi["ops"]>[0]) => cliErrors(this.api.ops(ops));
+}
 
-  activity = (limit: number) =>
-    this.request<{ entries: ActivityEntry[]; more: boolean }>(`/activity?limit=${limit}`);
+const KEY_ERRORS: Record<string, string> = {
+  key_required: "This project is protected by a key. Link it with `kban init <project-url> --key <key>`, or set KBAN_KEY.",
+  read_only: "Without a key this project is read-only. Link it with `kban init <project-url> --key <key>`, or set KBAN_KEY.",
+  key_invalid:
+    "The key for this project doesn't work. It may have been revoked. Get a new key, then run `kban init <project-url> --key <key>`.",
+};
 
-  keys = () => this.request<{ keys: KeyInfo[] }>("/keys").then((b) => b.keys);
-
-  addKey = () => this.request<Omit<KeyInfo, "current"> & { key: string }>("/keys", { method: "POST" });
-
-  access = () => this.request<{ protected: boolean; publicAccess: PublicAccess }>("/access");
-
-  setAccess = (publicAccess: PublicAccess) =>
-    this.request<{ publicAccess: PublicAccess }>("/access", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ publicAccess }),
-    });
-
-  revokeKey = (id: string) => this.request<{ ok: true }>(`/keys/${id}`, { method: "DELETE" });
-
-  ops = (ops: unknown[]) =>
-    this.request<OpsResult>("/ops", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ops }),
-    });
+async function cliErrors<T>(request: Promise<T>): Promise<T> {
+  try {
+    return await request;
+  } catch (err) {
+    if (err instanceof ApiError) {
+      const keyMessage = err.code && KEY_ERRORS[err.code];
+      if (keyMessage) throw new KeyError(keyMessage);
+      throw new CliError(err.message, err.status === 409 ? 3 : 1);
+    }
+    if (err instanceof NetworkError) throw new CliError(err.message);
+    throw err;
+  }
 }
 
 /** Rewords the API's claim conflict (409) in CLI terms. */
@@ -401,7 +360,7 @@ const commands: Record<string, Command> = {
     const card = findCard(board, String(cardRef(rest[0])));
     const target = flag(args, "column") ? findColumn(board, flag(args, "column")!) : doneColumn(board);
     const summary = await optionalText(rest.slice(1));
-    const ops: unknown[] = [];
+    const ops: Op[] = [];
     if (summary.trim()) ops.push({ type: "appendToCard", id: card.id, text: logEntry(summary, agentName(args), Date.now(), "done") });
     ops.push({ type: "moveCard", id: card.id, columnId: target.id, index: 0 });
     await api.ops(ops);

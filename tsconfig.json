@@ -16,5 +16,5 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true
   },
-  "include": ["apps/web", "apps/cli", "apps/worker/test", "packages/shared"]
+  "include": ["apps/web", "apps/cli", "apps/worker/test", "packages"]
 }
