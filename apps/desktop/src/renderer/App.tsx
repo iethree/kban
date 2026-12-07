@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { FolderPlus } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
-import { parseProjectPath } from "@kban/shared/urls";
+import { parseProjectPath, projectPath } from "@kban/shared/urls";
+import { CommentNameContext } from "@kban/board-ui/lib/comment-name";
 import { MediaUploadContext, readUploadResponse, type MediaUploader } from "@kban/board-ui/lib/media";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
-import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo, type MenuCommand } from "../ipc/contract";
 import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
+import { useDesktopCommentName } from "./comment-name";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
 import { pickProject } from "./sidebar";
+import { PlanUsageMeter } from "./PlanUsageMeter";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
 import { Toasts } from "./Toasts";
+import { projectMenu } from "./menu-items";
+import { confirmAction, copyText, popupMenu } from "./menus";
 import { loadWorkspace, useRestoreWorkspace } from "./workspace";
 
 export function App() {
@@ -25,6 +30,7 @@ export function App() {
   useRestoreWorkspace(projects, selected, overview, setOverview);
   // Set when the all-projects board opens a project on a session that needs the user.
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
+  const commentName = useDesktopCommentName();
 
   const reload = useCallback(async () => {
     const [list, restored] = await Promise.all([kban.invoke("projects:list"), loadWorkspace()]);
@@ -84,24 +90,63 @@ export function App() {
         const { status, body } = await kban.invoke("board:get", projectId, path);
         return new Response(body, { status, headers: { "Content-Type": "application/json" } });
       },
+      confirm: (request) => confirmAction({ ...request, destructive: true }),
     }),
     [],
   );
 
   const remove = async (p: DesktopProject) => {
-    if (!confirm(`Remove ${p.title} from the app? The board and the repository stay as they are.`)) return;
+    const ok = await confirmAction({
+      message: `Remove “${p.title}” from kban?`,
+      detail: "The board and the repository stay as they are, and you can add the project again.",
+      confirm: "Remove",
+    });
+    if (!ok) return;
     await kban.invoke("projects:remove", p.id);
     await reload();
   };
-
-  useEffect(
-    () =>
-      kban.on("menu:command", (command) => {
-        if (command === "toggle-sidebar") toggleSidebar();
-        if (command === "add-project") void chooseFolder();
+  const openInVSCode = (p: DesktopProject) => void kban.invoke("app:openInVSCode", p.id);
+  const reveal = (p: DesktopProject) => void kban.invoke("app:openPath", p.id, ".");
+  const openOnWeb = (p: DesktopProject) => window.open(`${p.origin}${projectPath(p.id, p.title)}`);
+  const showProjectMenu = (p: DesktopProject, event: MouseEvent) =>
+    void popupMenu(
+      projectMenu(p, {
+        open: () => select(p.id),
+        openInVSCode: () => openInVSCode(p),
+        reveal: () => reveal(p),
+        openOnWeb: () => openOnWeb(p),
+        copyPath: () => copyText(p.repoPath),
+        remove: () => void remove(p),
       }),
-    [chooseFolder, toggleSidebar],
-  );
+      event,
+    );
+
+  const project = projects?.find((p) => p.id === selected) ?? null;
+  const showingProject = !!project && !(overview && projects?.length);
+  useEffect(() => {
+    void kban.invoke("app:setMenuState", {
+      project: showingProject,
+      projects: projects?.length ?? 0,
+      sidebarCollapsed: collapsed,
+      ...(showingProject ? {} : { section: null, panes: null, canReopenPane: false }),
+    });
+  }, [showingProject, projects, collapsed]);
+
+  // The menu bar's commands for the app; ProjectView handles those for the project on screen.
+  const onCommand = useRef<(command: MenuCommand) => void>(() => {});
+  onCommand.current = (command) => {
+    if (command === "toggle-sidebar") toggleSidebar();
+    else if (command === "add-project") void chooseFolder();
+    else if (command === "all-projects") setOverview(true);
+    else if (command === "close-pane" && !showingProject) void kban.invoke("app:closeWindow");
+    else if (project && showingProject) {
+      if (command === "open-in-vscode") openInVSCode(project);
+      else if (command === "reveal-project") reveal(project);
+      else if (command === "open-on-web") openOnWeb(project);
+      else if (command === "remove-project") void remove(project);
+    }
+  };
+  useEffect(() => kban.on("menu:command", (command) => onCommand.current(command)), []);
   // A click on a notification, a toast or in the menu bar: show that session.
   const showSession = useCallback(
     ({ projectId, sessionId }: { projectId: string; sessionId: string }) => {
@@ -113,7 +158,6 @@ export function App() {
     [select],
   );
   useEffect(() => kban.on("app:focusSession", showSession), [showSession]);
-  const project = projects?.find((p) => p.id === selected) ?? null;
   // Files dropped into a card go through the main process, which has the project's key.
   const upload = useMemo<MediaUploader | null>(
     () =>
@@ -138,11 +182,15 @@ export function App() {
         onSelect={select}
         onOverview={() => setOverview(true)}
         onAdd={() => void chooseFolder()}
-        onRemove={(p) => void remove(p)}
+        onContextMenu={showProjectMenu}
       />
       <main className="desk-main">
-        {/* A project draws its own title bar, with its name and status. */}
-        {!project && !overview && <div className="desk-titlebar" />}
+        {/* A project draws its own title bar, with its name, status and the plan's usage. */}
+        {!project && !overview && (
+          <div className="desk-titlebar desk-titlebar-usage">
+            <PlanUsageMeter />
+          </div>
+        )}
         {notice && (
           <div className="desk-notice" role="status">
             <span>{notice}</span>
@@ -156,7 +204,9 @@ export function App() {
         ) : project ? (
           <PlatformProvider value={platform}>
             <MediaUploadContext.Provider value={upload}>
-              <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+              <CommentNameContext.Provider value={commentName}>
+                <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+              </CommentNameContext.Provider>
             </MediaUploadContext.Provider>
           </PlatformProvider>
         ) : (

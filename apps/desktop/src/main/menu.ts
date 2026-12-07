@@ -1,50 +1,39 @@
-import { app, Menu, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
-import type { MenuCommand } from "../ipc/contract";
+import { app, BrowserWindow, Menu } from "electron";
+import type { MenuCommand, MenuState } from "../ipc/contract";
+import { INITIAL_MENU_STATE, menuTemplate } from "./menu-template";
 import { checkForUpdates } from "./updater";
 
-/** The macOS menu bar. Commands that belong to the UI are sent to the focused window. */
+/**
+ * The macOS menu bar. Commands that belong to the UI are sent to the main window, which reports
+ * what it shows (`update`) so the menu can check and enable its items.
+ */
 export function buildMenu(getWindow: () => BrowserWindow | null, openSettings: () => void) {
-  const send = (command: MenuCommand) => () => getWindow()?.webContents.send("menu:command", command);
-  const dev = !app.isPackaged;
-
-  const template: MenuItemConstructorOptions[] = [
-    {
-      label: app.name,
-      submenu: [
-        { role: "about" },
-        { label: "Check for Updates…", click: () => void checkForUpdates({ manual: true }) },
-        { type: "separator" },
-        { label: "Settings…", accelerator: "CmdOrCtrl+,", click: openSettings },
-        { type: "separator" },
-        { role: "services" },
-        { type: "separator" },
-        { role: "hide" },
-        { role: "hideOthers" },
-        { role: "unhide" },
-        { type: "separator" },
-        { role: "quit" },
-      ],
+  let state: MenuState = INITIAL_MENU_STATE;
+  const send = (command: MenuCommand) => {
+    const main = getWindow();
+    const focused = BrowserWindow.getFocusedWindow();
+    // ⌘W in another window, e.g. Settings, closes that window.
+    if (command === "close-pane" && focused && focused !== main) return focused.close();
+    main?.webContents.send("menu:command", command);
+  };
+  const render = () =>
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(
+        menuTemplate(state, { send, openSettings, checkForUpdates: () => void checkForUpdates({ manual: true }) }, { appName: app.name, dev: !app.isPackaged }),
+      ),
+    );
+  render();
+  return {
+    update(patch: Partial<MenuState>) {
+      const next = { ...state, ...patch };
+      if (JSON.stringify(next) === JSON.stringify(state)) return;
+      state = next;
+      render();
     },
-    {
-      label: "File",
-      submenu: [{ label: "Add Project…", accelerator: "CmdOrCtrl+O", click: send("add-project") }, { type: "separator" }, { role: "close" }],
+    /** The main window closed: nothing is on screen. */
+    reset() {
+      state = { ...INITIAL_MENU_STATE, projects: state.projects };
+      render();
     },
-    // The standard Edit menu is what makes copy, paste and undo shortcuts work in text fields.
-    { role: "editMenu" },
-    {
-      label: "View",
-      submenu: [
-        { label: "Toggle Sidebar", accelerator: "CmdOrCtrl+Shift+S", click: send("toggle-sidebar") },
-        { type: "separator" },
-        ...(dev ? ([{ role: "reload" }, { role: "toggleDevTools" }, { type: "separator" }] as MenuItemConstructorOptions[]) : []),
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
-        { type: "separator" },
-        { role: "togglefullscreen" },
-      ],
-    },
-    { role: "windowMenu" },
-  ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  };
 }

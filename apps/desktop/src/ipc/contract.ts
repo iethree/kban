@@ -12,6 +12,7 @@ import type { AgentState, AgentStatus, NeedsYou, StatusNotice } from "./status";
 import { TERMINAL_CHANNELS, TERMINAL_EVENTS, type TerminalApi, type TerminalEvents } from "./terminal";
 import { FILES_CHANNELS, type FilesApi } from "./files";
 import { GITHUB_CHANNELS, type GithubApi } from "./github";
+import { WORKTREES_CHANNELS, type WorktreesApi } from "./worktrees";
 
 export type { AgentState, AgentStatus, ConnectionState, EffortLevel, ModelChoice, NeedsYou, PlanUsage, StatusNotice };
 
@@ -21,7 +22,7 @@ export type { AgentState, AgentStatus, ConnectionState, EffortLevel, ModelChoice
  */
 
 /** Calls the renderer can make, as `channel: (args) => result`. Results arrive as promises. */
-export interface MainApi extends TerminalApi, FilesApi, GithubApi {
+export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi {
   "app:info": () => { version: string; platform: string };
   /** The newer release the last update check found, or null. Changes follow as `app:update`. */
   "app:update": () => AvailableUpdate | null;
@@ -59,6 +60,8 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi {
   "settings:setDefaults": (patch: Partial<ModelChoice>) => ModelChoice;
   /** Colours the dock icon (#rrggbb), or puts back the app's ink with null. Returns what's stored. */
   "settings:setIconColor": (color: string | null) => string | null;
+  /** Sets the name the user signs comments with, in every project. Returns what's stored. */
+  "settings:setUserName": (name: string) => string;
   "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
   /** Sessions' statuses (running, needs you, failed, idle; unseen), newest first. Changes follow as `agent:status`. */
   "agents:statuses": (filter: { projectId?: string }) => AgentStatus[];
@@ -98,10 +101,53 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi {
   "supervisor:pause": (projectId: string) => SupervisorState;
   /** Ends the supervisor and every worker on the project. */
   "supervisor:stop": (projectId: string) => SupervisorState;
-  /** Opens a file or folder in the repository with its default app. Paths outside the repository are refused. */
+  /**
+   * Opens a file or folder with its default app: an absolute path, or one relative to the repository.
+   * Only paths in the project, its worktrees or the OS's temporary folders are opened (see main/files.ts).
+   */
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
-  /** Opens the repository, or a file or folder in it (relative to it), in VS Code. Paths outside the repository are refused. */
+  /** Opens the repository, or a file or folder (as for "app:openPath"), in VS Code. */
   "app:openInVSCode": (projectId: string, path?: string) => { ok: true } | { ok: false; error: string };
+  /** Shows a native context menu at the pointer; returns the id of the item picked, or null. */
+  "app:contextMenu": (items: ContextMenuItem[]) => string | null;
+  /** Asks the user to confirm, in a sheet on the window; true if they did. */
+  "app:confirm": (request: ConfirmRequest) => boolean;
+  /** What the window shows, so the menu bar can check and enable its items. Fields left out stay as they were. */
+  "app:setMenuState": (patch: Partial<MenuState>) => void;
+  /** Closes the window that asked. */
+  "app:closeWindow": () => void;
+}
+
+/** An item in a context menu. Items with an `id` send it back when picked. */
+export type ContextMenuItem =
+  | { type: "separator" }
+  | { id?: string; label: string; enabled?: boolean; checked?: boolean; submenu?: ContextMenuItem[] };
+
+export interface ConfirmRequest {
+  message: string;
+  detail?: string;
+  /** The confirming button's label, e.g. "Delete". */
+  confirm: string;
+  /** Return doesn't confirm a destructive action; the user picks the button. */
+  destructive?: boolean;
+}
+
+/** A project's sections, as the View menu lists them. */
+export type ProjectSection = "board" | "list" | "docs" | "activity" | "stats";
+
+/** What the main window shows, for the menu bar. */
+export interface MenuState {
+  /** A project is on screen (not the all-projects board). */
+  project: boolean;
+  /** How many projects the app has. */
+  projects: number;
+  /** The project's section on screen; null without a project. */
+  section: ProjectSection | null;
+  /** The project's panes; null without a project. */
+  panes: WorkspacePanes | null;
+  sidebarCollapsed: boolean;
+  /** A pane was closed and can be opened again. */
+  canReopenPane: boolean;
 }
 
 export type { Approval, OverviewColumn, ProjectOverview, RuntimeEvent, SessionRecord, SupervisorState };
@@ -141,6 +187,11 @@ export interface ProjectSettings {
   /** The project's agents' model and reasoning effort; null for the app's default. */
   model: string | null;
   effort: EffortLevel | null;
+  /**
+   * The supervisor's conversation is compacted (summarised) when its context reaches this many
+   * tokens; null leaves it to Claude Code.
+   */
+  supervisorCompactTokens: number | null;
 }
 
 /** The panes a project shows side by side. */
@@ -171,6 +222,8 @@ export interface AppSettingsView {
   defaults: ModelChoice;
   /** The dock icon's colour as #rrggbb; null for the app's own ink. */
   iconColor: string | null;
+  /** The name the user signs comments with on every board; "" until they set one. A display name only: nothing checks it. */
+  userName: string;
 }
 
 /** Director sessions aren't in a project; they're stored, listed and started under this id. */
@@ -236,7 +289,25 @@ export interface MainEvents extends TerminalEvents {
 /** A newer release of the app than the one running. */
 export type AvailableUpdate = { version: string };
 
-export type MenuCommand = "add-project" | "toggle-sidebar";
+/** What the menu bar asks the main window to do. */
+export type MenuCommand =
+  | "add-project"
+  | "toggle-sidebar"
+  | "new-card"
+  | "new-chat"
+  | "find"
+  | "close-pane"
+  | "reopen-pane"
+  | "switch-project"
+  | "previous-project"
+  | "next-project"
+  | "all-projects"
+  | "open-in-vscode"
+  | "reveal-project"
+  | "open-on-web"
+  | "remove-project"
+  | `section:${ProjectSection}`
+  | `pane:${keyof WorkspacePanes}`;
 
 export type InvokeChannel = keyof MainApi;
 export type EventName = keyof MainEvents;
@@ -263,6 +334,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:checkClaude",
   "settings:setDefaults",
   "settings:setIconColor",
+  "settings:setUserName",
   "agents:list",
   "agents:statuses",
   "agents:seen",
@@ -286,9 +358,14 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "supervisor:stop",
   "app:openPath",
   "app:openInVSCode",
+  "app:contextMenu",
+  "app:confirm",
+  "app:setMenuState",
+  "app:closeWindow",
   ...TERMINAL_CHANNELS,
   ...FILES_CHANNELS,
   ...GITHUB_CHANNELS,
+  ...WORKTREES_CHANNELS,
 ] satisfies InvokeChannel[];
 export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "agent:status", "supervisor:state", "app:focusSession", "app:toast", "app:update", ...TERMINAL_EVENTS] satisfies EventName[];
 

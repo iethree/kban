@@ -1,8 +1,7 @@
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
-import { PRIORITIES, SIZES, type Card, type Priority, type Size } from "@kban/shared/types";
-import { newId } from "@kban/shared/validate";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type ProjectSettings } from "../../ipc/contract";
 import type { ModelChoice } from "../../ipc/models";
+import { addCard, cardByNumber, cardPatch, columnNamed } from "./card-ops";
 import type { ProjectOverview } from "../overview";
 import { RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord } from "./store";
@@ -96,14 +95,8 @@ export class Director {
       if (!deps.board.online(p.id) || !deps.board.doc(p.id)) return `${p.title}'s board is offline. Try again later.`;
       return fn(p);
     };
-    const cardOf = (p: DesktopProject, n: number): Card | undefined => Object.values(deps.board.doc(p.id)?.cards ?? {}).find((c) => c.number === n);
-    const columnOf = (p: DesktopProject, name: string) => {
-      const columns = deps.board.doc(p.id)?.columns ?? [];
-      const needle = name.trim().toLowerCase();
-      return columns.find((c) => c.name.toLowerCase() === needle) ?? columns.find((c) => c.name.toLowerCase().includes(needle));
-    };
-    const priority = (v?: string): Priority | undefined => (PRIORITIES.includes(v as Priority) ? (v as Priority) : undefined);
-    const size = (v?: string): Size | undefined => (SIZES.includes(v as Size) ? (v as Size) : undefined);
+    const cardOf = (p: DesktopProject, n: number) => cardByNumber(deps.board.doc(p.id), n);
+    const columnOf = (p: DesktopProject, name: string) => columnNamed(deps.board.doc(p.id)!, name);
 
     return {
       projects_list: async () => {
@@ -132,7 +125,8 @@ export class Director {
           return `${p.title}'s supervisor isn't running. Use resume_project to start it, then message it.`;
         }
         try {
-          deps.runtime.send(sessionId, `From the director: ${text}`);
+          // Counts as the user asking: the Director passes on what they asked for.
+          deps.supervisor.fromUser(sessionId, `From the director: ${text}`);
         } catch (err) {
           // e.g. the project reached its spending limit for today.
           return `Couldn't message ${p.title}'s supervisor: ${err instanceof Error ? err.message : err}`;
@@ -160,32 +154,14 @@ export class Director {
           const doc = deps.board.doc(p.id)!;
           const column = args.column ? columnOf(p, args.column) : doc.columns[0];
           if (!column) return `${p.title} has no column "${args.column}". Columns: ${doc.columns.map((c) => c.name).join(", ")}.`;
-          const id = newId();
-          deps.board.dispatch(p.id, {
-            type: "addCard",
-            columnId: column.id,
-            card: {
-              id,
-              title: args.title.trim(),
-              description: args.description ?? "",
-              priority: priority(args.priority) ?? "none",
-              size: size(args.size) ?? "none",
-              assignee: "",
-            },
-          });
-          const added = deps.board.doc(p.id)?.cards[id];
+          const added = addCard(deps.board, p.id, column, args);
           return `Added #${added?.number ?? "?"} ${args.title.trim()} to ${column.name} on ${p.title}.`;
         }),
       card_update: (args) =>
         withBoard(args.project, (p) => {
           const card = cardOf(p, args.card);
           if (!card) return `There's no card #${args.card} on ${p.title}.`;
-          const patch = {
-            ...(args.title?.trim() ? { title: args.title.trim() } : {}),
-            ...(args.description !== undefined ? { description: args.description } : {}),
-            ...(priority(args.priority) ? { priority: priority(args.priority) } : {}),
-            ...(size(args.size) ? { size: size(args.size) } : {}),
-          };
+          const patch = cardPatch(args);
           if (!Object.keys(patch).length) return "Nothing to change.";
           deps.board.dispatch(p.id, { type: "updateCard", id: card.id, patch });
           return `Updated #${card.number} on ${p.title}.`;

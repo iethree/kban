@@ -8,6 +8,7 @@ let createRoot: typeof import("react-dom/client").createRoot;
 let CardComments: typeof import("../src/Comments").CardComments;
 let CommentCount: typeof import("../src/Card").CommentCount;
 let ReadOnlyContext: typeof import("../src/lib/readonly").ReadOnlyContext;
+let CommentNameContext: typeof import("../src/lib/comment-name").CommentNameContext;
 
 beforeAll(async () => {
   GlobalRegistrator.register();
@@ -21,6 +22,7 @@ beforeAll(async () => {
   await import("../src/MarkdownEditor");
   ({ CommentCount } = await import("../src/Card"));
   ({ ReadOnlyContext } = await import("../src/lib/readonly"));
+  ({ CommentNameContext } = await import("../src/lib/comment-name"));
 });
 afterAll(() => GlobalRegistrator.unregister());
 
@@ -81,4 +83,59 @@ test("the card badge counts comments and flags agents' unread ones", () => {
   const unread = mount(<CommentCount card={card([c("k1", "agent", "x")])} />).firstElementChild!;
   expect(unread.classList.contains("is-unread")).toBe(true);
   expect(unread.getAttribute("title")).toBe("1 comment, 1 unread from agents");
+});
+
+const setValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string) =>
+  act(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+const post = (el: HTMLElement, text: string) => {
+  const input = el.querySelector("textarea")!;
+  setValue(input, text);
+  act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })));
+};
+
+test("the name field offers the project's assignees and commenters, and takes new names", () => {
+  localStorage.setItem("kban:comment-name", "");
+  const assigned = { ...card(), id: "c2", assignee: "Ana" } as Card;
+  const commented = card([{ id: "k1", author: "Sam", by: "user", text: "hi", createdAt: 0 }, c("k2", "agent", "On it")]);
+  const ops: Op[] = [];
+  const el = mount(<CardComments card={commented} cards={{ c1: commented, c2: assigned }} dispatch={(op) => ops.push(op)} />);
+  const name = el.querySelector<HTMLInputElement>('input[aria-label="Your name"]')!;
+  act(() => void name.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  // Agents' names ("claude") aren't offered.
+  expect([...el.querySelectorAll(".combobox-name")].map((o) => o.textContent)).toEqual(["Ana", "Sam"]);
+  act(() => void (el.querySelector<HTMLElement>('[role="option"]')!.click()));
+  expect(name.value).toBe("Ana");
+  post(el, "Looks good");
+  expect(ops.at(-1)).toMatchObject({ type: "addComment", comment: { author: "Ana", by: "user" } });
+  expect(localStorage.getItem("kban:comment-name")).toBe("Ana");
+
+  // A name nobody has used yet.
+  act(() => void name.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  setValue(name, "  Jo  ");
+  act(() => void name.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  post(el, "Me too");
+  expect(ops.at(-1)).toMatchObject({ type: "addComment", comment: { author: "Jo", by: "user", text: "Me too" } });
+});
+
+test("an app can keep the name itself, e.g. the desktop app's settings", () => {
+  localStorage.setItem("kban:comment-name", "Browser name");
+  const saved: string[] = [];
+  const ops: Op[] = [];
+  const el = mount(
+    <CommentNameContext.Provider value={{ name: "Ryan", setName: (n) => saved.push(n) }}>
+      <CardComments card={card()} dispatch={(op) => ops.push(op)} />
+    </CommentNameContext.Provider>,
+  );
+  const name = el.querySelector<HTMLInputElement>('input[aria-label="Your name"]')!;
+  expect(name.value).toBe("Ryan");
+  post(el, "Hi");
+  expect(ops.at(-1)).toMatchObject({ comment: { author: "Ryan" } });
+  act(() => void name.dispatchEvent(new FocusEvent("focusin", { bubbles: true })));
+  setValue(name, "Ryan L");
+  act(() => void name.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(saved).toEqual(["Ryan L"]);
+  expect(localStorage.getItem("kban:comment-name")).toBe("Browser name");
 });

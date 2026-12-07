@@ -32,3 +32,30 @@ export function resolveAsset(root: string, url: string): { path: string; type: s
   if (file !== root && !file.startsWith(root.endsWith(sep) ? root : root + sep)) return null;
   return { path: file, type: TYPES[extname(file)] ?? "application/octet-stream" };
 }
+
+/**
+ * The Content-Security-Policy for the app's pages. The renderer reaches the network only through the
+ * main process, so it connects nowhere; images come from the app, data: URLs and the boards' servers
+ * (`imageOrigins`), which store the pictures dropped into cards.
+ */
+export function rendererCsp(imageOrigins: Iterable<string>): string {
+  const images = new Set<string>();
+  for (const origin of imageOrigins) {
+    try {
+      const url = new URL(origin);
+      if (url.protocol === "https:" || url.protocol === "http:") images.add(url.origin);
+    } catch {}
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    ["img-src 'self' data:", ...images].join(" "),
+    "font-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+}

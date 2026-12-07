@@ -1,7 +1,11 @@
-import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import type { McpServerConfig, SDKMessage, Settings } from "@anthropic-ai/claude-agent-sdk";
 import type { Card, Doc } from "@kban/shared/types";
 import { todoColumnOf } from "@kban/shared/workflow";
+import { newId } from "@kban/shared/validate";
+import { addCard, cardByNumber, cardPatch, columnHolding, columnNamed, isClosedColumn } from "./card-ops";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
+import { applyContext, type ContextUsage } from "../../ipc/usage";
+import { supervisorBashHook } from "./gh-policy";
 import { RuntimeError, type AgentRuntime, type RuntimeEvent } from "./runtime";
 import type { SessionStore } from "./store";
 import type { BoardAccess, CardWorkers } from "./workers";
@@ -25,6 +29,10 @@ export interface SupervisorToolHandlers {
   message_worker(args: { card: number; text: string }): Promise<string>;
   stop_worker(args: { card: number }): Promise<string>;
   answer_worker(args: { card: number; answer: string }): Promise<string>;
+  retry_landing(args: { card: number }): Promise<string>;
+  card_create(args: { title: string; description?: string; column?: string; priority?: string; size?: string }): Promise<string>;
+  card_update(args: { card: number; title?: string; description?: string; priority?: string; size?: string; column?: string }): Promise<string>;
+  card_comment(args: { card: number; text: string }): Promise<string>;
 }
 
 export const SUPERVISOR_TOOL_NAMES = [
@@ -35,14 +43,24 @@ export const SUPERVISOR_TOOL_NAMES = [
   "message_worker",
   "stop_worker",
   "answer_worker",
+  "retry_landing",
+  "card_create",
+  "card_update",
+  "card_comment",
 ].map((t) => `mcp__kban_supervisor__${t}`);
 
 /** spawn_worker's refusal on a board the app has no key for. */
 export const untrustedBoard = (card: number) =>
   `Refused: #${card} was not started. This board has no key in the app, so anyone with its link can add cards, and the supervisor may not start them. The user must start #${card} in the app, or the app must protect the board with a key first. Tell the user, start no other cards, and end your turn.`;
 
+/** spawn_worker's refusal for a card the supervisor created without the user asking for that work. */
+export const notAskedFor = (card: number) =>
+  `Refused: #${card} was not started. You created it, and the user didn't ask for that work in a message, so you may not start it. It waits until the user starts it in the app or tells you to start it. Don't start other cards you created without being asked.`;
+
 /** The supervisor reads the repository but never changes it: workers do that. */
 export const SUPERVISOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
+/** Its other tools: Bash, which may run only a read-only gh command (see gh-policy.ts). */
+export const SUPERVISOR_TOOLS = [...SUPERVISOR_BUILTIN_TOOLS, "Bash"];
 
 export interface SupervisorDeps {
   runtime: AgentRuntime;
@@ -73,6 +91,15 @@ interface ProjectSupervisor {
   questions: Map<string, { resolve: (answer: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>;
   feed: string[];
   feedTimer: ReturnType<typeof setTimeout> | null;
+  /** What its session's context holds, from the messages seen since it started. */
+  context: ContextUsage | null;
+  /** The context's size when the app last asked it to compact, until a compaction happens. */
+  compactAskedAt: number | null;
+  /**
+   * Who sent each message its session hasn't finished a turn for, oldest first: the user (in the app
+   * or through the Director) or the app (news, questions, compaction). The first is the current turn.
+   */
+  turns: ("user" | "app")[];
 }
 
 /**
@@ -86,10 +113,16 @@ export class Supervisor {
   private listeners = new Set<(state: SupervisorState) => void>();
   /** Each project's cards in the to-do column when the board last changed, to see which arrive. */
   private todo = new Map<string, Set<string>>();
+  /** Cards the supervisor itself put in the to-do column, so it isn't told they arrived. */
+  private placed = new Map<string, Set<string>>();
 
   constructor(private readonly deps: SupervisorDeps) {
     deps.runtime.on((event) => this.onRuntimeEvent(event));
     deps.workers.askSupervisor = (projectId, cardId, question) => this.ask(projectId, cardId, question);
+    deps.workers.landingNews = (projectId, cardId, news) => {
+      const card = this.deps.board.doc(projectId)?.cards[cardId];
+      this.notify(projectId, `- #${card?.number ?? "?"} ${card?.title ?? ""}: ${news}`);
+    };
   }
 
   onChange(listener: (state: SupervisorState) => void) {
@@ -115,7 +148,8 @@ export class Supervisor {
     if (p.sessionId && deps.runtime.isLive(p.sessionId)) {
       if (p.status !== "running") {
         // Sent first: at a spending limit it's refused, and the supervisor stays paused.
-        deps.runtime.send(
+        this.send(
+          projectId,
           p.sessionId,
           ["You're running again. Check workers_status and the board, then carry on.", ...(p.feed.length ? ["", "While you were paused:", ...p.feed] : [])].join(
             "\n",
@@ -143,11 +177,16 @@ export class Supervisor {
       appendSystemPrompt: supervisorRules(settings),
       autoApprove: [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES],
       extra: {
-        tools: SUPERVISOR_BUILTIN_TOOLS,
+        tools: SUPERVISOR_TOOLS,
+        hooks: { PreToolUse: [{ matcher: "Bash", hooks: [supervisorBashHook] }] },
         mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId)) },
+        ...(settings.supervisorCompactTokens !== null && { settings: compactSettings(settings.supervisorCompactTokens) }),
       },
     });
     p.feed = [];
+    p.context = null;
+    p.compactAskedAt = null;
+    p.turns = ["app"];
     // It reads the board as it starts, so only cards added from now on are news.
     const doc = deps.board.doc(projectId);
     if (doc?.initialized) this.todo.set(projectId, todoCardIds(doc));
@@ -191,9 +230,24 @@ export class Supervisor {
       p.questions.clear();
       if (p.feedTimer) clearTimeout(p.feedTimer);
       p.feed = [];
+      p.turns = [];
     }
     this.set(projectId, { status: "stopped", sessionId: null, reason, autoPaused: false });
     return this.state(projectId);
+  }
+
+  /**
+   * The project's settings changed: a running supervisor compacts at the new point from now on.
+   * Turned off, it's left to Claude Code's own settings again.
+   */
+  settingsChanged(projectId: string) {
+    const p = this.projects.get(projectId);
+    if (!p?.sessionId || !this.deps.runtime.isLive(p.sessionId)) return;
+    const tokens = this.deps.settings(projectId).supervisorCompactTokens;
+    p.compactAskedAt = null;
+    this.deps.runtime
+      .applySettings(p.sessionId, tokens === null ? { autoCompactEnabled: null, autoCompactWindow: null } : compactSettings(tokens))
+      .catch((err) => console.warn("Couldn't change when the supervisor compacts", err));
   }
 
   /** The board's connection changed: pause while offline, and play again when it's back. */
@@ -222,11 +276,34 @@ export class Supervisor {
     this.todo.set(projectId, now);
     const p = this.projects.get(projectId);
     if (!before || !p || p.status === "stopped") return;
+    const placed = this.placed.get(projectId);
     for (const id of now) {
       const c = doc.cards[id];
-      if (before.has(id) || !c || (c.assignee && c.assignee !== this.deps.agentName)) continue;
+      if (placed?.delete(id) || before.has(id) || !c || (c.assignee && c.assignee !== this.deps.agentName)) continue;
       this.notify(projectId, `- #${c.number} ${c.title}: added to the to-do column`);
     }
+  }
+
+  /**
+   * Sends the user's message to the supervisor's session, typed in the app or passed on by the
+   * Director. Cards it creates while working on it count as work the user asked for.
+   */
+  fromUser(sessionId: string, text: string) {
+    const found = [...this.projects].find(([, p]) => p.sessionId === sessionId);
+    if (!found) return this.deps.runtime.send(sessionId, text);
+    this.send(found[0], sessionId, text, "user");
+  }
+
+  /** Sends a message to the project's supervisor session, noting who it's from. Throws like `runtime.send`. */
+  private send(projectId: string, sessionId: string, text: string, from: "user" | "app" = "app") {
+    this.deps.runtime.send(sessionId, text);
+    const p = this.projects.get(projectId);
+    if (p?.sessionId === sessionId) p.turns.push(from);
+  }
+
+  /** Whether the supervisor's current turn answers a message from the user. */
+  private userTurn(projectId: string) {
+    return this.projects.get(projectId)?.turns[0] === "user";
   }
 
   /** A worker asked a question: the supervisor answers with answer_worker. Rejects if it can't. */
@@ -244,11 +321,12 @@ export class Supervisor {
       }, this.deps.answerTimeoutMs ?? 10 * 60_000);
       p.questions.get(cardId)?.reject(new Error("Asked again."));
       p.questions.set(cardId, { resolve, reject, timer });
-      this.deps.runtime.send(sessionId, `The worker on #${card?.number ?? "?"} asks:\n\n${question}\n\nReply with answer_worker.`);
+      this.send(projectId, sessionId, `The worker on #${card?.number ?? "?"} asks:\n\n${question}\n\nReply with answer_worker.`);
     });
   }
 
   private onRuntimeEvent(event: RuntimeEvent) {
+    if (event.type === "message") return this.onMessage(event.sessionId, event.message);
     // A spending limit stopped the project's work: start nothing more until the user plays again.
     if (event.type === "budget") return void this.pause(event.projectId, event.reason);
     if (event.type !== "state") return;
@@ -268,6 +346,32 @@ export class Supervisor {
     this.notify(s.projectId, `- #${card?.number ?? "?"} ${card?.title ?? ""}: ${what} ($${s.costUsd.toFixed(2)} so far)`);
   }
 
+  /**
+   * Follows the supervisor's context. When a turn ends with it past the project's point, the app
+   * sends /compact, whose instructions keep what the supervisor needs to carry on. Claude Code's own
+   * compaction, a little later (see `compactSettings`), catches a turn that grows past it midway.
+   */
+  private onMessage(sessionId: string, message: SDKMessage) {
+    const found = [...this.projects].find(([, p]) => p.sessionId === sessionId);
+    if (!found) return;
+    const [projectId, p] = found;
+    p.context = applyContext(p.context, message);
+    if (message.type === "result") p.turns.shift();
+    if (message.type === "system" && message.subtype === "compact_boundary") p.compactAskedAt = null;
+    if (message.type !== "result" || p.status !== "running") return;
+    if (!shouldCompact(p.context, this.deps.settings(projectId).supervisorCompactTokens, p.compactAskedAt)) return;
+    p.compactAskedAt = p.context!.used;
+    // After the runtime has ended this turn, so the compaction runs as a turn of its own.
+    queueMicrotask(() => {
+      if (p.sessionId !== sessionId || p.status !== "running" || !this.deps.runtime.isLive(sessionId)) return;
+      try {
+        this.send(projectId, sessionId, COMPACT_COMMAND);
+      } catch {
+        // Refused at a spending limit, which pauses the supervisor.
+      }
+    });
+  }
+
   /** Queues a line of news. Lines gather briefly and go to the supervisor as one message; while it's paused they wait for play. */
   private notify(projectId: string, line: string) {
     const p = this.projects.get(projectId);
@@ -278,7 +382,7 @@ export class Supervisor {
       p.feedTimer = null;
       if (p.status !== "running" || !p.sessionId || !this.deps.runtime.isLive(p.sessionId) || !p.feed.length) return;
       try {
-        this.deps.runtime.send(p.sessionId, ["Updates:", ...p.feed, "", "Check the board and decide what's next."].join("\n"));
+        this.send(projectId, p.sessionId, ["Updates:", ...p.feed, "", "Check the board and decide what's next."].join("\n"));
         p.feed = [];
       } catch {
         // Refused at a spending limit, which pauses the supervisor: the news waits for play.
@@ -293,6 +397,9 @@ export class Supervisor {
     const byNumber = (n: number): Card | undefined => Object.values(doc()?.cards ?? {}).find((c) => c.number === n);
     const offline = "The board is offline. Wait for it to come back.";
     const running = () => this.projects.get(projectId)?.status === "running";
+    /** A comment from the supervisor, under the agent's name, so its edits show who made them. */
+    const comment = (cardId: string, text: string) =>
+      deps.board.dispatch(projectId, { type: "addComment", id: cardId, comment: { id: newId(), author: deps.agentName, by: "agent", text } });
 
     return {
       board_read: async () => {
@@ -311,6 +418,9 @@ export class Supervisor {
         const c = byNumber(card);
         if (!c) return `There's no card #${card}.`;
         if (!deps.hasKey(projectId)) return untrustedBoard(card);
+        // Its own cards start only for work the user asked for, then or now.
+        const made = deps.sessions.supervisorCard(projectId, c.id);
+        if (made && !made.asked && !this.userTurn(projectId)) return notAskedFor(card);
         try {
           const session = await deps.workers.start(projectId, c.id, { extraInstructions: instructions ? `- From the supervisor: ${instructions}` : undefined });
           return `Started a worker on #${card} (session ${session.id}). You'll hear when it finishes.`;
@@ -363,23 +473,117 @@ export class Supervisor {
         q.resolve(answer);
         return `Answered the worker on #${card}.`;
       },
+      retry_landing: async ({ card }) => {
+        if (!running()) return "The supervisor is paused, so no landing is retried now.";
+        const c = byNumber(card);
+        if (!c) return `There's no card #${card}.`;
+        return deps.workers.retryLanding(projectId, c.id);
+      },
+      card_create: async (args) => {
+        const d = doc();
+        if (!d || !deps.board.online(projectId)) return offline;
+        const column = args.column ? columnNamed(d, args.column) : todoColumnOf(d.columns);
+        if (!column) return `There's no column "${args.column}". Columns: ${d.columns.map((c) => c.name).join(", ")}.`;
+        if (isClosedColumn(d, column)) return `Refused: you can't add cards to ${column.name}. Use the to-do column or the backlog.`;
+        const asked = this.userTurn(projectId);
+        const added = addCard(deps.board, projectId, column, args);
+        if (!added) return "The card couldn't be added (the board may be full).";
+        deps.sessions.addSupervisorCard(projectId, added.id, asked);
+        if (column.id === todoColumnOf(d.columns)?.id) this.placedIn(projectId).add(added.id);
+        comment(added.id, asked ? "Created by the supervisor, for work the user asked for." : "Created by the supervisor.");
+        return `Added #${added.number} ${added.title} to ${column.name}.${asked ? "" : " You may not start it until the user tells you to, or starts it in the app."}`;
+      },
+      card_update: async ({ card, column: columnName, ...fields }) => {
+        const d = doc();
+        if (!d || !deps.board.online(projectId)) return offline;
+        const c = cardByNumber(d, card);
+        if (!c) return `There's no card #${card}.`;
+        if (c.assignee && c.assignee !== deps.agentName) return `Refused: #${card} is claimed by ${c.assignee}. Leave it.`;
+        const from = columnHolding(d, c.id);
+        const to = columnName ? columnNamed(d, columnName) : undefined;
+        if (columnName && !to) return `There's no column "${columnName}". Columns: ${d.columns.map((x) => x.name).join(", ")}.`;
+        if (to && isClosedColumn(d, to)) return `Refused: you can't move cards to ${to.name}. Workers finish their cards, and the user closes the rest.`;
+        if (from && isClosedColumn(d, from)) return `Refused: #${card} is in ${from.name}. Only the user reopens or changes it.`;
+        const patch = cardPatch(fields);
+        const move = to && to.id !== from?.id ? to : undefined;
+        if (!Object.keys(patch).length && !move) return "Nothing to change.";
+        if (Object.keys(patch).length) deps.board.dispatch(projectId, { type: "updateCard", id: c.id, patch });
+        if (move) {
+          if (move.id === todoColumnOf(d.columns)?.id) this.placedIn(projectId).add(c.id);
+          deps.board.dispatch(projectId, { type: "moveCard", id: c.id, columnId: move.id, index: 0 });
+        }
+        const changed = Object.keys(patch).join(", ");
+        const what = [changed && `changed its ${changed}`, move && `moved it from ${from?.name ?? "?"} to ${move.name}`].filter(Boolean).join(" and ");
+        comment(c.id, `The supervisor ${what}.`);
+        return `Updated #${card}: ${what}.`;
+      },
+      card_comment: async ({ card, text }) => {
+        if (!doc() || !deps.board.online(projectId)) return offline;
+        const c = byNumber(card);
+        if (!c) return `There's no card #${card}.`;
+        comment(c.id, text.trim());
+        return `Commented on #${card}.`;
+      },
     };
+  }
+
+  private placedIn(projectId: string): Set<string> {
+    let set = this.placed.get(projectId);
+    if (!set) this.placed.set(projectId, (set = new Set()));
+    return set;
   }
 
   private entry(projectId: string): ProjectSupervisor {
     let p = this.projects.get(projectId);
     if (!p) {
-      p = { status: "stopped", sessionId: null, reason: null, autoPaused: false, questions: new Map(), feed: [], feedTimer: null };
+      p = {
+        status: "stopped",
+        sessionId: null,
+        reason: null,
+        autoPaused: false,
+        questions: new Map(),
+        feed: [],
+        feedTimer: null,
+        context: null,
+        compactAskedAt: null,
+        turns: [],
+      };
       this.projects.set(projectId, p);
     }
     return p;
   }
 
-  private set(projectId: string, patch: Partial<Omit<ProjectSupervisor, "questions" | "feed" | "feedTimer">>) {
+  private set(projectId: string, patch: Partial<Omit<ProjectSupervisor, "questions" | "feed" | "feedTimer" | "turns">>) {
     Object.assign(this.entry(projectId), patch);
     const state = this.state(projectId);
     for (const listener of this.listeners) listener(state);
   }
+}
+
+/**
+ * What the app sends the supervisor to compact its conversation: what it needs to carry on stays,
+ * and the rest is summarised away.
+ */
+export const COMPACT_COMMAND =
+  "/compact Keep what you need to carry on supervising: the workers running and their cards, the cards you're holding back and why, workers' questions still waiting for an answer, and what the user asked for or decided. Drop old board listings and the details of finished workers.";
+
+/**
+ * Claude Code settings for a supervisor that compacts at `tokens`: its own automatic compaction is
+ * on, 10% further along, so the app's /compact (with the supervisor's instructions) normally comes
+ * first, and Claude Code's only stops a turn that grows past the point before it ends.
+ */
+export function compactSettings(tokens: number): Pick<Settings, "autoCompactEnabled" | "autoCompactWindow"> {
+  return { autoCompactEnabled: true, autoCompactWindow: Math.round(tokens * 1.1) };
+}
+
+/**
+ * Whether to ask the supervisor to compact: its context reached `limit` (null: never). Once asked,
+ * it isn't asked again unless a compaction happened, or the context grew by another quarter of the
+ * limit (the last one didn't work), so a failing /compact doesn't repeat every turn.
+ */
+export function shouldCompact(context: ContextUsage | null, limit: number | null, askedAt: number | null): boolean {
+  if (limit === null || !context || context.used < limit) return false;
+  return askedAt === null || context.used >= askedAt + limit / 4;
 }
 
 /** The ids of the cards in the board's to-do column. */
@@ -415,10 +619,16 @@ export function supervisorRules(settings: ProjectSettings): string {
     "- Read the board with board_read. Pick cards that are ready (in the to-do column, unclaimed), most important first, and start a worker on each with spawn_worker.",
     `- At most ${settings.maxWorkers} workers run at once; spawn_worker refuses beyond that. Cards that touch the same files are better run one after another.`,
     "- You can read the repository (Read, Grep, Glob) to judge a card, but you can't change it.",
+    "- You can look at GitHub yourself with Bash, which runs one read-only gh command at a time: CI runs and their logs (gh run list, gh run view --log-failed), pull requests (gh pr list/view/diff/checks), issues, workflows, releases, and gh api with GET. Nothing else runs in Bash: no other programs, pipes or chaining (use gh's --jq to filter). Anything that changes GitHub (comments, reruns, merges, pushes) is refused: ask the user, or hand it to a worker.",
     "- When a card is added to the to-do column you'll get a message. Decide what to do with it: start it now if a worker slot is free and it's ready, wait for a running worker it would clash with, or leave it if it's blocked or unclear.",
     "- When workers finish or fail you'll get a message. Check workers_status, then start the next card or help the stuck one with message_worker.",
+    "- Work lands on the branch the project had checked out by rebasing: when a worker calls card_done, the app rebases its commit, runs the tests and fast-forwards the branch. If the rebase conflicts or the tests break, the app gives the commit back to the worker to rebase and fix itself (it knows the change), and tells you. When a worker's commit didn't land and it has stopped (say the user sorted out what blocked it, or the branch has moved on), have it rebase and land again with retry_landing. Each card gets a few tries; after that it's the user's call, so tell them and leave it. You never rebase, merge or push anything yourself.",
     "- Answer workers' questions with answer_worker when the board, the docs or the code settle them. Anything that needs the user's judgement: say so in your answer, and they'll ask the user.",
     "- Don't start cards that are blocked, unclear or claimed by someone else. When nothing is left to start and no workers run, say what's done and what's left, then end your turn.",
+    "- You can file and tidy cards: card_create adds one (to the to-do column unless you name another), card_update changes a card's title, description, priority or size or moves it to another column, and card_comment leaves a note on a card. Each change is signed with your name on the card.",
+    "- Use them for work the user asks for in a message: give it its own card (never borrow an unrelated card), or split a big request into cards of one change each, then start them. Use them too for follow-ups that come out of the work, such as a failure a worker reports. Don't invent work: no cards for ideas nobody asked for.",
+    "- You may start a card you created only if the user asked for that work in a message; spawn_worker refuses the rest. Those wait until the user starts them in the app or tells you to. Say which cards you made and why.",
+    "- You can't move cards to the done or cancelled columns, change cards that are there, delete cards, or change cards claimed by someone else.",
   ].join("\n");
 }
 

@@ -6,7 +6,9 @@ import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { BudgetError, RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord, SessionStore } from "./store";
-import { LandingQueue, Worktrees, type LandResult, type Worktree } from "./worktrees";
+import { ARCHIVE_DAYS, type CleanUpResult, type DeleteWorktreeResult, type ProjectWorktrees, type WorktreeView } from "../../ipc/worktrees";
+import { describeWorktree, keptBecause, worktreeId } from "./worktree-views";
+import { hasWork, LandingQueue, samePath, Worktrees, type Found, type LandResult, type Worktree } from "./worktrees";
 
 /** What a worker can do on the board, as MCP tools. Each returns the text the agent sees. */
 export interface BoardToolHandlers {
@@ -41,6 +43,24 @@ export interface WorkerDeps {
   askSupervisor?: (projectId: string, cardId: string, question: string) => Promise<string>;
   /** Lands a parallel worker's commit; one queue per repository. */
   land?: (repo: string, worktree: Worktree, settings: ProjectSettings) => Promise<LandResult>;
+  /** Set by the supervisor, when one runs: hears when a card's commit didn't land, and what happens next. */
+  landingNews?: (projectId: string, cardId: string, news: string) => void;
+}
+
+/** A landing that didn't happen. */
+export type LandFailure = Extract<LandResult, { ok: false }>;
+
+/**
+ * How many times a card's landing goes back to its worker to fix (a conflict to rebase, tests that
+ * broke after the rebase), by card_done or the supervisor's retry_landing, before the user is asked.
+ */
+export const MAX_LANDING_RETRIES = 3;
+
+/** A landing given back to the worker: which try this is, and what the worker is told. */
+export interface LandingRetry {
+  attempt: number;
+  max: number;
+  text: string;
 }
 
 export interface StartOptions {
@@ -72,6 +92,8 @@ export class CardWorkers {
   private pendingResumes = new Map<string, Map<string, string>>();
   /** Per project, by card: starts under way (see `start`). */
   private starting = new Map<string, Map<string, Promise<SessionRecord>>>();
+  /** By repository and card branch: landings given back to the worker so far, and the last failure. */
+  private retries = new Map<string, { used: number; last: LandFailure | null }>();
 
   constructor(private readonly deps: WorkerDeps) {
     deps.land ??= (repo, worktree, settings) =>
@@ -159,6 +181,81 @@ export class CardWorkers {
   /** Where workers' ask_supervisor questions go; the supervisor sets this. */
   set askSupervisor(fn: WorkerDeps["askSupervisor"]) {
     this.deps.askSupervisor = fn;
+  }
+
+  /** Who hears about landings that didn't happen; the supervisor sets this. */
+  set landingNews(fn: WorkerDeps["landingNews"]) {
+    this.deps.landingNews = fn;
+  }
+
+  private retryKey = (repo: string, branch: string) => `${repo}\0${branch}`;
+
+  /**
+   * A card's commit didn't land. If the worker can put it right (see LandResult's forWorker) and has
+   * tries left, it's given back to the worker, with what to do; otherwise null: the user is asked.
+   * Either way the supervisor hears.
+   */
+  private landingFailed(project: DesktopProject, cardId: string, worktree: Worktree, result: LandFailure): LandingRetry | null {
+    const key = this.retryKey(project.repoPath, worktree.branch);
+    const entry = this.retries.get(key) ?? { used: 0, last: null };
+    entry.last = result;
+    this.retries.set(key, entry);
+    const what = result.reason === "conflict" ? `rebasing onto ${worktree.target} conflicts${result.files?.length ? ` in ${result.files.join(", ")}` : ""}` : result.message.split("\n")[0]!;
+    if (!result.forWorker || entry.used >= MAX_LANDING_RETRIES) {
+      const after = result.forWorker ? ` after ${entry.used} ${entry.used === 1 ? "try" : "tries"} by its worker` : "";
+      this.deps.landingNews?.(project.id, cardId, `its commit didn't land${after} (${what}); it's waiting for the user`);
+      return null;
+    }
+    entry.used++;
+    this.deps.landingNews?.(project.id, cardId, `its commit didn't land (${what}); given back to its worker to fix (attempt ${entry.used} of ${MAX_LANDING_RETRIES})`);
+    return { attempt: entry.used, max: MAX_LANDING_RETRIES, text: landingRetryMessage(result, worktree.target, entry.used, MAX_LANDING_RETRIES) };
+  }
+
+  /**
+   * For the supervisor: has the card's worker rebase its commit onto the branch it lands on and try
+   * landing again, with the conflicting files if the last try conflicted. The worker does it (it knows
+   * the change); the app still does the landing, when the worker calls card_done. Counts toward
+   * MAX_LANDING_RETRIES; beyond that it's the user's call. Returns what the supervisor is told.
+   */
+  async retryLanding(projectId: string, cardId: string): Promise<string> {
+    const { deps } = this;
+    const project = deps.project(projectId);
+    if (!project) return "That project isn't in the app.";
+    const number = deps.board.doc(projectId)?.cards[cardId]?.number ?? "?";
+    const session = deps.sessions.list({ cardId }).find((s) => s.role === "worker" && deps.sessions.worktree(s.id));
+    const worktree = session ? deps.sessions.worktree(session.id) : null;
+    if (!session || !worktree) return `#${number} has no worker commit waiting to land.`;
+    if (deps.runtime.isLive(session.id) && session.state === "running") {
+      return `The worker on #${number} is still working. It lands its commit with card_done, and you'll hear if that fails.`;
+    }
+    if (!existsSync(worktree.path)) return `#${number}'s worktree has been cleaned up, so there's nothing to land. Start the card again.`;
+    const key = this.retryKey(project.repoPath, worktree.branch);
+    const entry = this.retries.get(key) ?? { used: 0, last: null };
+    if (entry.used >= MAX_LANDING_RETRIES) {
+      return `#${number}'s landing has gone back to its worker ${entry.used} times already. The user decides now: tell them, and leave the card.`;
+    }
+    const attempt = entry.used + 1;
+    const last = entry.last;
+    const text = last?.forWorker
+      ? landingRetryMessage(last, worktree.target, attempt, MAX_LANDING_RETRIES)
+      : `Your commit hasn't landed on ${worktree.target} yet${last ? ` (last time: ${last.message})` : ""}. Call card_done again: the app rebases your commit onto ${worktree.target}, ${deps.settings(projectId).testCommand ? "runs the tests, " : ""}and lands it. If that conflicts, card_done tells you how to rebase it yourself. (Attempt ${attempt} of ${MAX_LANDING_RETRIES}.)`;
+    const message = `From the supervisor: ${text}`;
+    try {
+      if (deps.runtime.isLive(session.id)) deps.runtime.send(session.id, message);
+      else this.resume(session, message);
+    } catch (err) {
+      return `Couldn't reach the worker on #${number}: ${err instanceof Error ? err.message : err}`;
+    }
+    entry.used = attempt;
+    this.retries.set(key, entry);
+    if (deps.board.online(projectId) && deps.board.doc(projectId)?.cards[cardId]) {
+      deps.board.dispatch(projectId, {
+        type: "appendToCard",
+        id: cardId,
+        text: logEntry(`Landing retried: the worker rebases onto ${worktree.target} and lands again (attempt ${attempt} of ${MAX_LANDING_RETRIES}).`, deps.agentName, Date.now()),
+      });
+    }
+    return `Asked the worker on #${number} to rebase onto ${worktree.target} and land again (attempt ${attempt} of ${MAX_LANDING_RETRIES}). You'll hear how it goes.`;
   }
 
   /** The session working on the card on this Mac, if one is running. */
@@ -284,6 +381,7 @@ export class CardWorkers {
       const inColumn = deps.board.doc(projectId)?.columns.find((c) => c.cardIds.includes(cardId));
       if (progress && inColumn && inColumn.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
       deps.sessions.setWorktree(session.id, worktree);
+      deps.sessions.trackWorktree({ repo: project.repoPath, projectId, cardId, cardNumber: card.number, path: worktree.path, branch: worktree.branch, target: worktree.target });
       wiring.bind(session.id);
       return session;
     } finally {
@@ -306,6 +404,10 @@ export class CardWorkers {
     if (failed && failed.id !== session.id) this.deps.runtime.stop(failed.id);
     const settings = this.deps.settings(session.projectId);
     const worktree = this.deps.sessions.worktree(session.id);
+    if (worktree && !existsSync(worktree.path)) {
+      throw new RuntimeError("This worker's worktree has been cleaned up. Start the card again for a new one.");
+    }
+    if (worktree) this.deps.sessions.touchWorktree(project.repoPath, worktree.branch);
     const wiring = this.wiring(project, session.cardId, worktree, settings);
     wiring.bind(session.id);
     return this.deps.runtime.start({
@@ -343,22 +445,137 @@ export class CardWorkers {
     const { deps } = this;
     const project = deps.project(projectId);
     if (!project || !deps.board.online(projectId) || !deps.board.doc(projectId)?.initialized) return;
+    const trees = new Worktrees(project.repoPath);
     // Worked out for each worktree as it comes, so a card started meanwhile keeps its worktree.
-    const keep = (cardNumber: number) => {
+    const keep = (cardNumber: number | null, found: Found) => {
       const doc = deps.board.doc(projectId);
-      if (!doc) return true;
+      if (!doc || this.inUse(projectId, found)) return true;
+      if (cardNumber === null) return false;
       const done = doneColumnOf(doc.columns);
       const card = Object.values(doc.cards).find((c) => c.number === cardNumber);
-      if (card && !done?.cardIds.includes(card.id)) return true;
-      return this.liveWorkers(projectId).some((s) => {
-        const branch = deps.sessions.worktree(s.id)?.branch;
-        return (card && s.cardId === card.id) || (branch && cardNumberOf(branch) === cardNumber);
-      });
+      return !!card && !done?.cardIds.includes(card.id);
     };
-    await new Worktrees(project.repoPath).sweep(keep);
+    await trees.sweep(keep);
+    await this.forgetGone(projectId, trees);
+  }
+
+  /**
+   * After worktrees were removed: forgets the sessions' and the app's records of ones that are gone
+   * (known but missing on disk, with no branch left), and drops archived work past its time.
+   */
+  private async forgetGone(projectId: string, trees: Worktrees) {
+    const { deps } = this;
+    const repo = deps.project(projectId)?.repoPath;
+    if (!repo) return;
     for (const row of deps.sessions.worktreesOf(projectId)) {
       if (!existsSync(row.path) && !deps.runtime.isLive(row.sessionId)) deps.sessions.setWorktree(row.sessionId, null);
     }
+    const branches = new Set((await trees.leftovers()).map((l) => l.branch));
+    for (const t of deps.sessions.trackedWorktrees(repo)) {
+      if (!branches.has(t.branch) && !existsSync(t.path)) deps.sessions.forgetWorktree(repo, t.branch);
+    }
+    await trees.pruneArchives(ARCHIVE_DAYS * 24 * 60 * 60_000);
+  }
+
+  /** Whether a worker is running in `f`, or starting on its card: then nothing removes it. */
+  private inUse(projectId: string, f: Pick<Found, "path" | "branch" | "cardNumber">): boolean {
+    const { deps } = this;
+    const doc = deps.board.doc(projectId);
+    const card = f.cardNumber === null ? undefined : Object.values(doc?.cards ?? {}).find((c) => c.number === f.cardNumber);
+    if (card && this.isStarting(projectId, card.id)) return true;
+    return this.liveWorkers(projectId).some((s) => {
+      const w = deps.sessions.worktree(s.id);
+      if (card && s.cardId === card.id) return true;
+      if (w && (samePath(w.path, f.path) || w.branch === f.branch)) return true;
+      return f.cardNumber !== null && !!w && cardNumberOf(w.branch) === f.cardNumber;
+    });
+  }
+
+  /**
+   * The worktrees and branches the app made for the project's cards, and strays and folders in its
+   * worktrees folder, each with what it holds and whether cleaning up would remove it.
+   */
+  async worktrees(projectId: string): Promise<ProjectWorktrees> {
+    const project = this.deps.project(projectId);
+    if (!project) throw new RuntimeError("That project isn't in the app.");
+    const base = { projectId, title: project.title, repoPath: project.repoPath };
+    if (!existsSync(project.repoPath)) return { ...base, worktrees: [], archived: [], error: "The repository isn't where it was." };
+    const trees = new Worktrees(project.repoPath);
+    try {
+      const found = await this.serially(projectId, () => trees.inventory());
+      const doc = this.deps.board.doc(projectId);
+      const tracked = this.deps.sessions.trackedWorktrees(project.repoPath);
+      const worktrees = found.map((f) => describeWorktree(f, { doc, tracked, inUse: this.inUse(projectId, f) }));
+      return { ...base, worktrees, archived: await trees.archives() };
+    } catch (err) {
+      return { ...base, worktrees: [], archived: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * Removes the project's worktrees named by `ids` (every one when null) that hold nothing that
+   * hasn't landed and that no worker uses, whatever their card's state; the rest are kept, with why.
+   */
+  cleanUp(projectId: string, ids: string[] | null): Promise<CleanUpResult> {
+    const project = this.deps.project(projectId);
+    if (!project) return Promise.reject(new RuntimeError("That project isn't in the app."));
+    const trees = new Worktrees(project.repoPath);
+    return this.serially(projectId, async () => {
+      const result: CleanUpResult = { removed: [], kept: [] };
+      const found = await trees.inventory();
+      for (const f of found) {
+        const id = worktreeId(f);
+        if (ids && !ids.includes(id)) continue;
+        // In use, checked out by the user elsewhere, or holding work that hasn't landed: not touched.
+        const why = keptBecause(f, this.inUse(projectId, f));
+        if (why) {
+          result.kept.push({ id, reason: why });
+          continue;
+        }
+        const kept = await trees.tidy(f);
+        if (hasWork(kept)) result.kept.push({ id, reason: keptBecause({ ...f, ...kept }, false)! });
+        else result.removed.push(id);
+      }
+      for (const id of ids ?? []) if (!found.some((f) => worktreeId(f) === id)) result.kept.push({ id, reason: "It isn't there any more." });
+      await this.forgetGone(projectId, trees);
+      return result;
+    });
+  }
+
+  /**
+   * Deletes one worktree (and a card's branch) even though it holds work that hasn't landed, once
+   * `confirm` says yes. The work is kept under refs/kban/archive/ for ARCHIVE_DAYS days. Refused
+   * while a worker uses it.
+   */
+  async deleteWorktree(
+    projectId: string,
+    id: string,
+    confirm: (view: WorktreeView) => Promise<boolean>,
+    trash?: (path: string) => Promise<void>,
+  ): Promise<DeleteWorktreeResult> {
+    const project = this.deps.project(projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    const trees = new Worktrees(project.repoPath);
+    const find = async () => (await trees.inventory()).find((f) => worktreeId(f) === id);
+    const before = await this.serially(projectId, find);
+    if (!before) return { ok: false, error: "That worktree isn't there any more." };
+    if (this.inUse(projectId, before)) return { ok: false, error: "A worker is using it. Stop the worker first." };
+    const doc = this.deps.board.doc(projectId);
+    const view = describeWorktree(before, { doc, tracked: this.deps.sessions.trackedWorktrees(project.repoPath), inUse: false });
+    if (!(await confirm(view))) return { ok: false, cancelled: true };
+    return this.serially(projectId, async () => {
+      // Checked again: a worker may have started on it while the user was deciding.
+      const f = await find();
+      if (!f) return { ok: false, error: "That worktree isn't there any more." };
+      if (this.inUse(projectId, f)) return { ok: false, error: "A worker started using it. Stop the worker first." };
+      try {
+        const archivedAs = await trees.deleteArchived(f, Date.now(), trash);
+        await this.forgetGone(projectId, trees);
+        return { ok: true, archivedAs };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
   }
 
   private serially<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
@@ -379,10 +596,17 @@ export class CardWorkers {
       land: worktree
         ? async () => {
             const result = await deps.land!(project.repoPath, worktree, deps.settings(project.id));
-            if (result.ok) deps.sessions.setWorktree(sessionId, null);
+            if (result.ok) {
+              this.retries.delete(this.retryKey(project.repoPath, worktree.branch));
+              deps.sessions.setWorktree(sessionId, null);
+              deps.sessions.worktreeLanded(project.repoPath, worktree.branch, result.commit);
+              // Whatever the landing couldn't remove, and the record of it, goes now.
+              void this.sweep(project.id);
+            }
             return result;
           }
         : undefined,
+      landingFailed: worktree ? (result) => this.landingFailed(project, cardId, worktree, result) : undefined,
     });
     return {
       options: {
@@ -417,6 +641,8 @@ export function boardTools(
     sessionId: () => string;
     /** For a worker in a worktree: lands its commit. */
     land?: () => Promise<LandResult>;
+    /** A landing failed: the try given back to the worker, or null (or unset) to ask the user. */
+    landingFailed?: (result: LandFailure) => LandingRetry | null;
   },
 ): BoardToolHandlers {
   const { board, projectId, cardId, agentName } = ctx;
@@ -448,6 +674,12 @@ export function boardTools(
         // The app is quitting; the landing is finished or undone when it opens again, and this worker resumed.
         if (!landed.ok && landed.reason === "interrupted") return landed.message;
         if (!landed.ok) {
+          const retry = ctx.landingFailed?.(landed) ?? null;
+          if (retry) {
+            const why = landed.reason === "conflict" ? "rebase and resolve" : "fix";
+            append(`**Landing failed:** ${landed.message}\nGiven back to the worker to ${why} (attempt ${retry.attempt} of ${retry.max}).`);
+            return retry.text;
+          }
           append(`**Landing failed:** ${landed.message}`);
           ctx.runtime.holdForUser(ctx.sessionId(), `The commit didn't land: ${landed.message}`);
           return `Your commit didn't land: ${landed.message}\nThe user has been told. End your turn; they'll reply with what to do.`;
@@ -497,6 +729,30 @@ export function boardTools(
   };
 }
 
+/**
+ * What a worker is told when its commit didn't land and it's to put it right: for a conflict, how to
+ * rebase its own branch and resolve it; for tests that broke after the rebase, to fix them.
+ */
+export function landingRetryMessage(result: LandFailure, target: string, attempt: number, max: number): string {
+  const tries = `(attempt ${attempt} of ${max}; after that the user is asked)`;
+  if (result.reason === "conflict") {
+    const files = result.files ?? [];
+    return [
+      `Your commit didn't land: ${result.message} Work that landed on ${target} since you started changes the same lines. The app put your branch back as it was. Rebase it yourself, here in your worktree ${tries}:`,
+      `1. See what landed and why: git log -p HEAD..${target}${files.length ? ` -- ${files.join(" ")}` : ""}`,
+      `2. Run git rebase ${target}. Resolve each conflict so both changes work: keep what landed on ${target} and redo your card's change on top of it. Don't drop either side just to end the conflict.`,
+      "3. git add the resolved files, then git rebase --continue (git rebase --abort starts over).",
+      "4. Run the tests and type checks, fix what broke, and keep one commit for the card.",
+      "5. Call card_done again.",
+      `Change only your own branch: never check out, reset or push ${target}. If you can't tell how the two changes fit together, ask with ask_supervisor.`,
+    ].join("\n");
+  }
+  if (result.reason === "tests") {
+    return `Your commit didn't land: ${result.message}\nYour branch is now rebased onto ${target}. Fix what broke here in your worktree (amend your commit, so the card stays one commit), run the tests and type checks, then call card_done again ${tries}.`;
+  }
+  return `Your commit didn't land: ${result.message}\nPut it right here in your worktree, then call card_done again ${tries}.`;
+}
+
 /** The first message: the card itself. */
 export function workerPrompt(card: Card, boardTitle: string): string {
   return [
@@ -524,7 +780,7 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
     "- Run the project's tests and type checks before you finish.",
     "- Finish with exactly one git commit for this card: stage only your changes, and don't combine it with other work.",
     worktree
-      ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge, rebase or push: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it.`
+      ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge or push, and don't rebase unless card_done or the supervisor asks you to: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it. If that conflicts, card_done gives it back to you with the files to resolve: rebase your own branch then, never ${worktree.target}.`
       : "- Commit on the branch that's checked out. Don't push, merge or rebase.",
     worktree?.reused ? reusedNote(worktree) : "",
     "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash) when you've finished.",

@@ -81,7 +81,7 @@ export function CardModal({
               maxLength={LIMITS.description}
               className="card-modal-desc"
             />
-            <CardComments card={card} dispatch={dispatch} />
+            <CardComments card={card} cards={cards} dispatch={dispatch} />
           </div>
 
           <aside className="card-modal-side">

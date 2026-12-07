@@ -1,13 +1,18 @@
 import { expect, test } from "bun:test";
 import type { NeedsYou } from "../src/ipc/status";
 import {
+  activeThinking,
   addUserMessage,
   applyMessage,
   composerPlaceholder,
   EMPTY_CHAT,
+  imageRefs,
+  inlineImages,
+  isImagePath,
   sessionTitle,
   supervisorFirst,
   toolLabel,
+  toolImagePaths,
   toolPath,
   waitingFor,
   type ChatState,
@@ -136,4 +141,89 @@ test("the composer asks for an answer while the agent waits on a question", () =
   expect(composerPlaceholder(false, question)).toBe("Answer…");
   expect(composerPlaceholder(true, approvals)).toBe("Queue a message for after this turn…");
   expect(composerPlaceholder(false, [])).toBe("Reply…");
+});
+
+test("the latest thinking shows as active only while the agent runs and nothing follows it", () => {
+  const thinking = apply(
+    EMPTY_CHAT,
+    stream({ type: "message_start", message: { id: "m1" } }),
+    stream({ type: "content_block_start", index: 0, content_block: { type: "thinking" } }),
+    stream({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Hmm" } }),
+  );
+  expect(activeThinking(thinking.items, true)).toBe("stream:m1:0");
+  // Not while it isn't running, e.g. waiting on the user or interrupted.
+  expect(activeThinking(thinking.items, false)).toBeNull();
+
+  // Once it writes text after it, the thinking is done.
+  const writing = apply(thinking, stream({ type: "content_block_start", index: 1, content_block: { type: "text" } }));
+  expect(activeThinking(writing.items, true)).toBeNull();
+
+  // The finished message: its thinking is still the latest item, so still active.
+  const finished = apply(thinking, {
+    type: "assistant",
+    uuid: "u1",
+    parent_tool_use_id: null,
+    message: { id: "m1", content: [{ type: "thinking", thinking: "Hmm" }] },
+  });
+  expect(activeThinking(finished.items, true)).toBe("m1:0");
+
+  // The turn ending stops it.
+  const ended = apply(finished, { type: "result", subtype: "success", uuid: "r1", total_cost_usd: 0 });
+  expect(activeThinking(ended.items, true)).toBeNull();
+  expect(activeThinking([], true)).toBeNull();
+});
+
+test("a Read of an image keeps the image its result carries, for the chat to show", () => {
+  let state = EMPTY_CHAT;
+  state = applyMessage(state, {
+    type: "assistant",
+    message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/tmp/shot.png" } }] },
+  });
+  state = applyMessage(state, {
+    type: "user",
+    message: {
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "t1",
+          content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }],
+        },
+      ],
+    },
+  });
+  const tool = state.items[0];
+  expect(tool?.kind === "tool" && tool.result).toEqual({ text: "", isError: false, images: [{ type: "image/png", url: "data:image/png;base64,iVBORw0KGgo=" }] });
+});
+
+test("only base64 images of the usual types come through from a result", () => {
+  expect(inlineImages("text")).toEqual([]);
+  expect(
+    inlineImages([
+      { type: "text", text: "hi" },
+      { type: "image", source: { type: "url", url: "https://x/a.png" } },
+      { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "PHN2Zz4=" } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "abc\"><script>" } },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/\n4AA=" } },
+    ]),
+  ).toEqual([{ type: "image/jpeg", url: "data:image/jpeg;base64,/9j/4AA=" }]);
+});
+
+test("a message's local images: Markdown images and links, and absolute paths in the text", () => {
+  expect(
+    imageRefs(
+      'Saved a screenshot to /tmp/shot.png. Before: ![before](docs/before.PNG "old"), after: [after](file:///tmp/a%20b.jpg), ' +
+        "on the web: ![web](https://example.com/a.png), and `/var/folders/x/T/s.webp`.",
+    ),
+  ).toEqual(["docs/before.PNG", "/tmp/a b.jpg", "/tmp/shot.png", "/var/folders/x/T/s.webp"]);
+  expect(imageRefs("see https://example.com/a.png or file:///tmp/x.png or src/a.ts")).toEqual([]);
+  expect(imageRefs("ls /tmp/*.png && cp a.png /tmp/b.png")).toEqual(["/tmp/b.png"]);
+});
+
+test("images a tool call read, wrote or named", () => {
+  expect(toolImagePaths("Read", { file_path: "/w/out.jpeg" })).toEqual(["/w/out.jpeg"]);
+  expect(toolImagePaths("Write", { file_path: "/w/a.ts" })).toEqual([]);
+  expect(toolImagePaths("Bash", { command: "screencapture -x /tmp/shot.png && electron . --smoke=/tmp/k.png" })).toEqual(["/tmp/shot.png", "/tmp/k.png"]);
+  expect(toolImagePaths("Grep", { pattern: "/tmp/x.png" })).toEqual([]);
+  expect(isImagePath("a/B.GIF")).toBe(true);
+  expect(isImagePath("a/b.png.ts")).toBe(false);
 });

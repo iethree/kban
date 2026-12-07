@@ -6,6 +6,7 @@ import {
   formatReset,
   formatTokens,
   planFromUsageResponse,
+  planHeadline,
   usageLevel,
   type ContextUsage,
 } from "../src/ipc/usage";
@@ -108,4 +109,11 @@ test("formatting", () => {
   expect(usageLevel(79)).toBe("normal");
   expect(usageLevel(80)).toBe("warning");
   expect(usageLevel(95)).toBe("critical");
+});
+
+test("the title bar's headline is the more used of the plan's limits", () => {
+  expect(planHeadline(null)).toBeNull();
+  expect(planHeadline({ available: true, fiveHour: null, weekly: null, updatedAt: 0 })).toBeNull();
+  expect(planHeadline({ available: true, fiveHour: { percent: 12, resetsAt: null }, weekly: null, updatedAt: 0 })).toBe(12);
+  expect(planHeadline({ available: true, fiveHour: { percent: 12, resetsAt: null }, weekly: { percent: 64, resetsAt: null }, updatedAt: 0 })).toBe(64);
 });

@@ -181,6 +181,61 @@ export class SessionStore implements LandingJournal {
       .all(projectId) as (StoredWorktree & { sessionId: string })[];
   }
 
+  /**
+   * Records a worktree the app made (or picked up again) for a card, or that a worker in it was
+   * started or resumed just now: its creation time is kept, its last use moves on.
+   */
+  trackWorktree(w: Omit<TrackedWorktree, "createdAt" | "lastUsedAt" | "landedAt" | "landedCommit">) {
+    const at = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO tracked_worktrees (repo, branch, project_id, card_id, card_number, path, target, created_at, last_used_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (repo, branch) DO UPDATE SET project_id = excluded.project_id, card_id = excluded.card_id,
+           card_number = excluded.card_number, path = excluded.path, target = excluded.target,
+           last_used_at = excluded.last_used_at, landed_at = NULL, landed_commit = NULL`,
+      )
+      .run(w.repo, w.branch, w.projectId, w.cardId, w.cardNumber, w.path, w.target, at, at);
+  }
+
+  /** A worker used the worktree on `branch` just now. */
+  touchWorktree(repo: string, branch: string) {
+    this.db.prepare("UPDATE tracked_worktrees SET last_used_at = ? WHERE repo = ? AND branch = ?").run(this.now(), repo, branch);
+  }
+
+  /** The work on `branch` landed as `commit`. */
+  worktreeLanded(repo: string, branch: string, commit: string) {
+    const at = this.now();
+    this.db.prepare("UPDATE tracked_worktrees SET landed_at = ?, landed_commit = ?, last_used_at = ? WHERE repo = ? AND branch = ?").run(at, commit, at, repo, branch);
+  }
+
+  /** The worktrees the app made, in `repo` if given. */
+  trackedWorktrees(repo?: string): TrackedWorktree[] {
+    const rows = (
+      repo
+        ? this.db.prepare("SELECT * FROM tracked_worktrees WHERE repo = ? ORDER BY created_at").all(repo)
+        : this.db.prepare("SELECT * FROM tracked_worktrees ORDER BY created_at").all()
+    ) as TrackedRow[];
+    return rows.map((r) => ({
+      repo: r.repo,
+      branch: r.branch,
+      projectId: r.project_id,
+      cardId: r.card_id,
+      cardNumber: r.card_number,
+      path: r.path,
+      target: r.target,
+      createdAt: r.created_at,
+      lastUsedAt: r.last_used_at,
+      landedAt: r.landed_at,
+      landedCommit: r.landed_commit,
+    }));
+  }
+
+  /** Forgets a worktree once it and its branch are gone. */
+  forgetWorktree(repo: string, branch: string) {
+    this.db.prepare("DELETE FROM tracked_worktrees WHERE repo = ? AND branch = ?").run(repo, branch);
+  }
+
   /** Landings under way (see LandingQueue), in `repo` if given. */
   landings(repo?: string): LandingRecord[] {
     const rows = (
@@ -210,6 +265,19 @@ export class SessionStore implements LandingJournal {
     this.db.prepare("DELETE FROM landings WHERE repo = ? AND branch = ?").run(repo, branch);
   }
 
+  /** Records a card the project's supervisor created; `asked`: the user asked for that work in a message. */
+  addSupervisorCard(projectId: string, cardId: string, asked: boolean) {
+    this.db
+      .prepare("INSERT OR REPLACE INTO supervisor_cards (project_id, card_id, asked, created_at) VALUES (?, ?, ?, ?)")
+      .run(projectId, cardId, asked ? 1 : 0, this.now());
+  }
+
+  /** A card the project's supervisor created, or null if a person (or another agent) made it. */
+  supervisorCard(projectId: string, cardId: string): { asked: boolean } | null {
+    const row = this.db.prepare("SELECT asked FROM supervisor_cards WHERE project_id = ? AND card_id = ?").get(projectId, cardId) as { asked: number } | undefined;
+    return row ? { asked: !!row.asked } : null;
+  }
+
   logToolCall(call: { sessionId: string; toolUseId: string; tool: string; summary: string; ok: boolean; durationMs?: number }) {
     this.db
       .prepare(
@@ -228,6 +296,36 @@ export class SessionStore implements LandingJournal {
       }[]
     ).map((r) => ({ ...r, ok: !!r.ok }));
   }
+}
+
+/** A worktree the app made for a card (see SessionStore.trackWorktree). */
+export interface TrackedWorktree {
+  repo: string;
+  branch: string;
+  projectId: string;
+  cardId: string | null;
+  cardNumber: number;
+  path: string;
+  target: string;
+  createdAt: number;
+  /** When a worker last started or resumed in it, or its work landed. */
+  lastUsedAt: number;
+  landedAt: number | null;
+  landedCommit: string | null;
+}
+
+interface TrackedRow {
+  repo: string;
+  branch: string;
+  project_id: string;
+  card_id: string | null;
+  card_number: number;
+  path: string;
+  target: string;
+  created_at: number;
+  last_used_at: number;
+  landed_at: number | null;
+  landed_commit: string | null;
 }
 
 export interface StoredWorktree {

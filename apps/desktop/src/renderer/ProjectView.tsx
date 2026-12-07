@@ -5,9 +5,10 @@ import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { CodePanel } from "./code/CodePanel";
 import { GithubPanel } from "./github/GithubPanel";
-import { loadPanes, setPane, type Pane, type Panes } from "./panes";
+import { loadPanes, PANES, setPane, type Pane, type Panes } from "./panes";
 import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneSplit, type SplitPane } from "./PaneSplit";
+import { PlanUsageMeter } from "./PlanUsageMeter";
 import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
 import { OpenInVSCode } from "./OpenInVSCode";
@@ -24,8 +25,9 @@ import { StatsView } from "@kban/board-ui/StatsView";
 import { SyncStatus } from "@kban/board-ui/SyncStatus";
 import { ReadOnlyContext } from "@kban/board-ui/lib/readonly";
 import { EditableText } from "@kban/board-ui/ui";
-import type { DesktopProject } from "../ipc/contract";
+import type { DesktopProject, MenuCommand } from "../ipc/contract";
 import { kban } from "./bridge";
+import { boardContextMenu } from "./board-menu";
 import { attachedSession } from "./card-session";
 import { useBoard } from "./useBoard";
 
@@ -56,6 +58,9 @@ const PANE_SIZES: Record<Pane, Omit<SplitPane, "node">> = {
   github: { id: "github", label: "pull requests", min: 280, width: 400 },
 };
 
+/** Runs `fn` once React has drawn what the current changes show. */
+const afterRender = (fn: () => void) => requestAnimationFrame(() => requestAnimationFrame(fn));
+
 /** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal, code and pull request panes. */
 export function ProjectView({
   project,
@@ -74,13 +79,19 @@ export function ProjectView({
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
   // The app's workspace has loaded by now; panes saved only in localStorage are from before it kept them.
   const [panes, setPanes] = useState<Panes>(() => savedWorkspace().panes ?? loadPanes(localStorage));
+  // Panes the user closed, most recent last, for File > Reopen Closed Pane.
+  const [closedPanes, setClosedPanes] = useState<Pane[]>([]);
   const showPane = useCallback((pane: Pane, open: boolean) => {
     setPanes((current) => {
       const next = setPane(current, pane, open);
       saveWorkspace({ panes: next });
       return next;
     });
+    setClosedPanes((list) => [...list.filter((p) => p !== pane), ...(open ? [] : [pane])]);
   }, []);
+  const reopenable = [...closedPanes].reverse().find((p) => !panes[p]) ?? null;
+  // A new object opens the card search (Edit > Find Cards…).
+  const [searchRequest, setSearchRequest] = useState<object | null>(null);
   const toggleChat = (open: boolean) => showPane("chat", open);
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
   useEffect(() => {
@@ -124,6 +135,54 @@ export function ProjectView({
     return card && column ? { card, column } : null;
   }, [doc, openCardId]);
 
+  useEffect(() => {
+    void kban.invoke("app:setMenuState", { section: view.kind, panes, canReopenPane: !!reopenable });
+  }, [view.kind, panes, reopenable]);
+
+  // The menu bar's commands for the project on screen; the app handles the others.
+  const onCommand = useRef<(command: MenuCommand) => void>(() => {});
+  onCommand.current = (command) => {
+    if (command.startsWith("section:")) {
+      showPane("board", true);
+      onView({ kind: command.slice("section:".length) as ProjectViewKind["kind"] } as ProjectViewKind);
+    } else if (command.startsWith("pane:")) {
+      const pane = command.slice("pane:".length) as Pane;
+      showPane(pane, !panes[pane]);
+    } else if (command === "reopen-pane") {
+      if (reopenable) showPane(reopenable, true);
+    } else if (command === "close-pane") {
+      // The pane with focus closes; an open card closes first. With no pane focused, or only one shown, the window closes.
+      const pane = document.activeElement?.closest<HTMLElement>("[data-pane]")?.dataset.pane as Pane | undefined;
+      if (pane === "board" && openCardId) setOpenCardId(null);
+      else if (pane && panes[pane] && PANES.filter((p) => panes[p]).length > 1) showPane(pane, false);
+      else void kban.invoke("app:closeWindow");
+    } else if (command === "find") {
+      showPane("board", true);
+      setOpenCardId(null);
+      if (view.kind === "docs") onView({ kind: "board" });
+      setSearchRequest({});
+      // Only this once: the search mounting again later (back from Documents) shouldn't open it.
+      afterRender(() => setSearchRequest(null));
+    } else if (command === "new-card") {
+      showPane("board", true);
+      setOpenCardId(null);
+      const list = view.kind === "list";
+      if (!list) onView({ kind: "board" });
+      // Once the board is drawn, the first open column's "Add card" opens its composer.
+      afterRender(() =>
+        document
+          .querySelector<HTMLElement>(list ? ".desk-board-pane .list-section-add" : ".desk-board-pane .column:not(.is-collapsed) .add-card")
+          ?.click(),
+      );
+    } else if (command === "new-chat") {
+      showPane("chat", true);
+      // An id no session has shows the sessions list, with the composer for a new chat.
+      setFocusSession({ id: "" });
+      afterRender(() => document.querySelector<HTMLElement>('[data-pane="chat"] textarea')?.focus());
+    }
+  };
+  useEffect(() => kban.on("menu:command", (command) => onCommand.current(command)), []);
+
   const cardModal = doc && view.kind !== "docs" && openCardEntry && (
     <CardModal
       key={openCardEntry.card.id}
@@ -155,10 +214,40 @@ export function ProjectView({
     <ReadOnlyContext.Provider value={readOnly}>
       <div className="desk-workspace">
         <header className="desk-titlebar desk-project-bar">
-          <span className="desk-project-name">{doc?.initialized ? doc.title || "Untitled project" : project.title}</span>
+          {/* The project's title, and its description beneath it like a window subtitle. The board pane doesn't repeat them. */}
+          {doc?.initialized ? (
+            <div className="desk-project-heading">
+              {readOnly && !doc.title ? (
+                <span className="desk-project-name">Untitled project</span>
+              ) : (
+                <EditableText
+                  value={doc.title}
+                  placeholder="Untitled project"
+                  ariaLabel="Project title"
+                  className="desk-project-name"
+                  maxLength={LIMITS.title}
+                  onCommit={(title) => dispatch({ type: "updateProject", title })}
+                />
+              )}
+              <EditableText
+                value={doc.description}
+                placeholder="Add a description…"
+                ariaLabel="Project description"
+                className="desk-project-subtitle"
+                multiline
+                maxLength={LIMITS.description}
+                onCommit={(description) => dispatch({ type: "updateProject", description })}
+              />
+            </div>
+          ) : (
+            <div className="desk-project-heading">
+              <span className="desk-project-name">{project.title}</span>
+            </div>
+          )}
           <div className="desk-project-actions">
             <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
             <SpendLabel projectId={project.id} />
+            <PlanUsageMeter />
             <SupervisorControls
               projectId={project.id}
               disabled={status !== "open" || readOnly}
@@ -210,7 +299,24 @@ export function ProjectView({
           node: (
         // The card dialog covers only this pane: the board behind it is inert, the other panes stay usable.
         <div className="desk-board-pane">
-        <div className="desk-project-view" inert={!!cardModal}>
+        <div
+          className="desk-project-view"
+          inert={!!cardModal}
+          onContextMenu={(e) =>
+            doc &&
+            boardContextMenu(e, {
+              projectId: project.id,
+              doc,
+              readOnly,
+              dispatch,
+              openCard,
+              showSession: (id) => {
+                toggleChat(true);
+                setFocusSession({ id });
+              },
+            })
+          }
+        >
         {status === "locked" ? (
           <KeyPrompt problem={keyProblem} onKey={setKey} />
         ) : !doc ? (
@@ -222,34 +328,13 @@ export function ProjectView({
           </div>
         ) : (
           <>
-            <div className="project-header">
-              <div className="project-heading">
-                <EditableText
-                  value={doc.title}
-                  placeholder="Untitled project"
-                  ariaLabel="Project title"
-                  className="project-title"
-                  maxLength={LIMITS.title}
-                  onCommit={(title) => dispatch({ type: "updateProject", title })}
-                />
-                <EditableText
-                  value={doc.description}
-                  placeholder="Add a description…"
-                  ariaLabel="Project description"
-                  className="project-description"
-                  multiline
-                  maxLength={LIMITS.description}
-                  onCommit={(description) => dispatch({ type: "updateProject", description })}
-                />
-              </div>
-              <div className="project-tools">
-              {view.kind !== "docs" && <CardSearch contained doc={doc} onOpenCard={openCard} />}
-              <nav className="tabs" aria-label="Project sections">
+            <div className="desk-board-toolbar">
+              <nav className="desk-view-switcher" aria-label="Project sections">
                 {TABS.map((tab) => (
                   <button
                     key={tab.kind}
                     type="button"
-                    className={`tab${view.kind === tab.kind ? " is-active" : ""}`}
+                    className={`desk-view-switcher-item${view.kind === tab.kind ? " is-active" : ""}`}
                     aria-current={view.kind === tab.kind ? "page" : undefined}
                     onClick={() => onView({ kind: tab.kind })}
                   >
@@ -258,7 +343,7 @@ export function ProjectView({
                   </button>
                 ))}
               </nav>
-              </div>
+              {view.kind !== "docs" && <CardSearch contained doc={doc} onOpenCard={openCard} openRequest={searchRequest} />}
             </div>
 
             <div className="desk-view">

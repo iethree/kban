@@ -48,6 +48,8 @@ export function boardMcpServer(sdk: typeof Sdk, handlers: BoardToolHandlers) {
 export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHandlers) {
   const { createSdkMcpServer, tool } = sdk;
   const card = z.number().int().positive();
+  const priority = z.enum(["none", "low", "medium", "high"]).optional();
+  const size = z.enum(["none", "xs", "s", "m", "l", "xl"]).optional();
   return createSdkMcpServer({
     name: "kban_supervisor",
     version: "1.0.0",
@@ -72,6 +74,27 @@ export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHan
         "Answer a question a worker asked you with ask_supervisor.",
         { card, answer: z.string().min(1).max(4000) },
         async (args) => text(await handlers.answer_worker(args)),
+      ),
+      tool(
+        "retry_landing",
+        "Have the worker on a card rebase its commit onto the branch work lands on, resolve any conflicts, and land it again. For a commit that didn't land (a conflict, tests that broke, or the branch moved). The app does the landing; each card gets a few tries before the user is asked.",
+        { card },
+        async (args) => text(await handlers.retry_landing(args)),
+      ),
+      tool(
+        "card_create",
+        "Add a card to the board, in the to-do column unless you name another (not done or cancelled). For work the user asked for, or a follow-up from the work; not for ideas of your own. You may start it only if the user asked for that work in a message. Returns the card's number.",
+        { title: z.string().min(1).max(200), description: z.string().max(20000).optional(), column: z.string().optional(), priority, size },
+        async (args) => text(await handlers.card_create(args)),
+      ),
+      tool(
+        "card_update",
+        "Change a card's title, description, priority or size, or move it to another column, named as on the board. The description replaces the old one. Refused for cards claimed by someone else, and for moves to done or cancelled.",
+        { card, title: z.string().max(200).optional(), description: z.string().max(20000).optional(), priority, size, column: z.string().min(1).optional() },
+        async (args) => text(await handlers.card_update(args)),
+      ),
+      tool("card_comment", "Leave a comment on a card, under your name.", { card, text: z.string().min(1).max(10000) }, async (args) =>
+        text(await handlers.card_comment(args)),
       ),
     ],
   });

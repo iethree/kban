@@ -1,15 +1,29 @@
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
 import { Bot, ChevronRight, CircleStop, ExternalLink, GitFork, Maximize2, Plus, Radar, SendHorizontal, X } from "lucide-react";
-import { Markdown } from "@kban/board-ui/Markdown";
-import { RunBadge, timeAgo } from "@kban/board-ui/ui";
+import { RunBadge, RunVisualizer, timeAgo } from "@kban/board-ui/ui";
 import type { AgentStatus, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { isAgentTool, trackSubagents, usageLabel, type Subagent, type Subagents, type SubagentStatus } from "../../ipc/subagents";
 import { kban } from "../bridge";
+import { showSessionMenu } from "./session-menu";
 import { useAgentStatuses, useMarkSeen } from "../statuses";
-import { composerPlaceholder, sessionTitle, supervisorFirst, toolLabel, toolPath, waitingFor, type ChatItem, type ChatState } from "./model";
+import { ImageSource, Thumbnails } from "../images";
+import { ChatMarkdown } from "./ChatMarkdown";
+import {
+  activeThinking,
+  composerPlaceholder,
+  imageRefs,
+  sessionTitle,
+  supervisorFirst,
+  toolImagePaths,
+  toolLabel,
+  toolPath,
+  waitingFor,
+  type ChatItem,
+  type ChatState,
+} from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
-import { UsageMeter } from "./UsageMeter";
+import { ContextMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
 import { WaitingForYou } from "./WaitingForYou";
 
@@ -142,8 +156,6 @@ export function ChatPanel({
           <SessionList sessions={sessions} subagents={subagents} onOpen={openSession} />
           <div className="chat-controls">
             <ModelPicker value={choice} inherited={defaults} onChange={(patch) => setChoice((c) => ({ ...c, ...patch }))} />
-            <span className="chat-header-fill" />
-            <UsageMeter context={null} />
           </div>
           <Composer placeholder={placeholder} busy={false} onSend={(text) => void start(text)} />
         </>
@@ -174,7 +186,7 @@ function SessionList({
         const status = statuses.get(s.id);
         return (
           <li key={s.id} className={[s.role === "supervisor" && "is-supervisor", status?.unseen && "is-unseen"].filter(Boolean).join(" ") || undefined}>
-            <button type="button" onClick={() => onOpen(s.id)}>
+            <button type="button" onClick={() => onOpen(s.id)} onContextMenu={(e) => showSessionMenu(e, s, statuses, () => onOpen(s.id))}>
               {s.role === "supervisor" && (
                 <span className="chat-session-role">
                   <Radar size={12} aria-hidden />
@@ -237,8 +249,11 @@ function backFrom(subagents: Subagents, toolUseId: string, session: string): { l
   return spawner ? { label: spawner.description, to: spawner.toolUseId } : { label: session, to: null };
 }
 
-/** What the chat's items need to show a subagent: the session's chat, and a way to open one. */
-const ThreadContext = createContext<{ chat: ChatState; openAgent: (toolUseId: string) => void } | null>(null);
+/**
+ * What the chat's items need to show a subagent: the session's chat, whether the session is running
+ * (so a subagent's thinking can show as working), and a way to open one.
+ */
+const ThreadContext = createContext<{ chat: ChatState; running: boolean; openAgent: (toolUseId: string) => void } | null>(null);
 
 function SessionChat({
   project,
@@ -263,6 +278,8 @@ function SessionChat({
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
   const busy = record?.state === "running" || record?.state === "needs-you";
+  // Working on a turn now, from its status (see ipc/status.ts), else its record until that arrives.
+  const running = (status?.state ?? current.state) === "running";
   // The subagent being looked at, in place of the session's own chat.
   const [agentView, setAgentView] = useState<string | null>(initialAgent ?? null);
   // What the agent waits on the user for, from its status; ones just answered hide until that catches up.
@@ -284,6 +301,9 @@ function SessionChat({
     setAgentView(toolUseId);
   }, []);
 
+  // Images the chat shows load from the project; relative paths start in the session's folder.
+  const imageSource = useMemo(() => ({ projectId: project.id, base: current.cwd }), [project.id, current.cwd]);
+
   const open = async (path: string) => {
     const result = await kban.invoke("app:openPath", project.id, path);
     if (!result.ok) setError(result.error);
@@ -299,18 +319,20 @@ function SessionChat({
           stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
-        <ThreadContext.Provider value={{ chat, openAgent }}>
-          {agentView ? (
-            <SubagentView
-              toolUseId={agentView}
-              back={backFrom(chat.subagents, agentView, sessionTitle(current))}
-              onBack={setAgentView}
-              onOpen={open}
-            />
-          ) : (
-            chat.items.map((item) => <Item key={item.id} item={item} onOpen={open} onFork={onFork} />)
-          )}
-        </ThreadContext.Provider>
+        <ImageSource.Provider value={imageSource}>
+          <ThreadContext.Provider value={{ chat, running, openAgent }}>
+            {agentView ? (
+              <SubagentView
+                toolUseId={agentView}
+                back={backFrom(chat.subagents, agentView, sessionTitle(current))}
+                onBack={setAgentView}
+                onOpen={open}
+              />
+            ) : (
+              <ItemList items={chat.items} running={running} onOpen={open} onFork={onFork} />
+            )}
+          </ThreadContext.Provider>
+        </ImageSource.Provider>
         {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p className="chat-failed">{record.error}</p>}
       </div>
       {error && <p className="form-error chat-error">{error}</p>}
@@ -321,7 +343,7 @@ function SessionChat({
           onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
         />
         <span className="chat-header-fill" />
-        <UsageMeter context={context} />
+        <ContextMeter context={context} />
         {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void open(".")} title="Open the repository">
           <ExternalLink size={13} />
@@ -362,19 +384,50 @@ function SessionChat({
   );
 }
 
-function Item({ item, onOpen, onFork }: { item: ChatItem; onOpen: (path: string) => void; onFork: (at?: string) => void }) {
+/** A list of items, the session's or a subagent's; `running` while it works, to show its thinking as working. */
+function ItemList({
+  items,
+  running,
+  onOpen,
+  onFork,
+}: {
+  items: ChatItem[];
+  running: boolean;
+  onOpen: (path: string) => void;
+  onFork: (at?: string) => void;
+}) {
+  const active = activeThinking(items, running);
+  return items.map((item) => <Item key={item.id} item={item} active={item.id === active} onOpen={onOpen} onFork={onFork} />);
+}
+
+function Item({
+  item,
+  active = false,
+  onOpen,
+  onFork,
+}: {
+  item: ChatItem;
+  /** A thinking item the agent is in now. */
+  active?: boolean;
+  onOpen: (path: string) => void;
+  onFork: (at?: string) => void;
+}) {
   switch (item.kind) {
     case "user":
       return (
-        <div className={`chat-user${item.queued ? " is-queued" : ""}`}>
-          {item.text}
-          {item.queued && <span className="chat-queued">Queued</span>}
-        </div>
+        <>
+          <div className={`chat-user${item.queued ? " is-queued" : ""}`}>
+            {item.text}
+            {item.queued && <span className="chat-queued">Queued</span>}
+          </div>
+          <Thumbnails paths={imageRefs(item.text)} />
+        </>
       );
     case "text":
       return (
         <div className="chat-text">
-          <Markdown source={item.text} />
+          {/* No thumbnails while it streams: a path half written isn't one to load yet. */}
+          <ChatMarkdown source={item.text} thumbnails={!item.streaming} />
           {item.uuid && (
             <button type="button" className="chat-fork" onClick={() => onFork(item.uuid)} title="Fork the session from here">
               <GitFork size={12} />
@@ -384,8 +437,11 @@ function Item({ item, onOpen, onFork }: { item: ChatItem; onOpen: (path: string)
       );
     case "thinking":
       return (
-        <details className="chat-thinking" open={item.streaming}>
-          <summary>Thinking</summary>
+        <details className={`chat-thinking${active ? " is-active" : ""}`} open={item.streaming}>
+          <summary>
+            {active && <RunVisualizer />}
+            <span className="chat-thinking-label">Thinking</span>
+          </summary>
           <p>{item.text}</p>
         </details>
       );
@@ -406,43 +462,50 @@ function ToolCard({ item, onOpen }: { item: Extract<ChatItem, { kind: "tool" }>;
   const isEdit = item.name === "Edit" && typeof item.input.old_string === "string";
   // Reads and searches are noise once done; edits and commands are what the user wants to see.
   const openByDefault = isEdit || item.name === "Write" || (item.name === "Bash" && !!failed);
+  // Images it read or made, outside the card so they show while it's closed: the ones its result
+  // carries (a Read of an image), else files it named, once it has finished with them.
+  const inline = item.result?.images ?? [];
+  const images = inline.length || !item.result || failed ? [] : toolImagePaths(item.name, item.input);
   return (
-    <details className={`chat-tool${failed ? " is-failed" : ""}${pending ? " is-pending" : ""}`} open={openByDefault}>
-      <summary>
-        <span className="chat-tool-name">{item.name}</span>
-        <span className="chat-tool-label">{label}</span>
-        {path && (
-          <button
-            type="button"
-            className="chat-tool-open"
-            onClick={(e) => {
-              e.preventDefault();
-              onOpen(path);
-            }}
-            title="Open in editor"
-          >
-            <ExternalLink size={11} />
-          </button>
-        )}
-      </summary>
-      {isEdit ? (
-        <pre className="chat-diff">
-          {String(item.input.old_string)
-            .split("\n")
-            .map((line, i) => (
-              <span key={`o${i}`} className="del">{`- ${line}\n`}</span>
-            ))}
-          {String(item.input.new_string ?? "")
-            .split("\n")
-            .map((line, i) => (
-              <span key={`n${i}`} className="add">{`+ ${line}\n`}</span>
-            ))}
-        </pre>
-      ) : item.name === "Write" && typeof item.input.content === "string" ? (
-        <pre className="chat-output">{clip(item.input.content)}</pre>
-      ) : null}
-      {item.result && item.result.text && !isEdit && <pre className="chat-output">{clip(item.result.text)}</pre>}
-    </details>
+    <>
+      <details className={`chat-tool${failed ? " is-failed" : ""}${pending ? " is-pending" : ""}`} open={openByDefault}>
+        <summary>
+          <span className="chat-tool-name">{item.name}</span>
+          <span className="chat-tool-label">{label}</span>
+          {path && (
+            <button
+              type="button"
+              className="chat-tool-open"
+              onClick={(e) => {
+                e.preventDefault();
+                onOpen(path);
+              }}
+              title="Open in editor"
+            >
+              <ExternalLink size={11} />
+            </button>
+          )}
+        </summary>
+        {isEdit ? (
+          <pre className="chat-diff">
+            {String(item.input.old_string)
+              .split("\n")
+              .map((line, i) => (
+                <span key={`o${i}`} className="del">{`- ${line}\n`}</span>
+              ))}
+            {String(item.input.new_string ?? "")
+              .split("\n")
+              .map((line, i) => (
+                <span key={`n${i}`} className="add">{`+ ${line}\n`}</span>
+              ))}
+          </pre>
+        ) : item.name === "Write" && typeof item.input.content === "string" ? (
+          <pre className="chat-output">{clip(item.input.content)}</pre>
+        ) : null}
+        {item.result && item.result.text && !isEdit && <pre className="chat-output">{clip(item.result.text)}</pre>}
+      </details>
+      <Thumbnails inline={inline} paths={images} />
+    </>
   );
 }
 
@@ -492,14 +555,12 @@ function SubagentCard({ item, onOpen, onFork }: { item: Extract<ChatItem, { kind
         <>
           <SubagentMeta agent={agent} />
           <div className="chat-agent-thread">
-            {items.map((i) => (
-              <Item key={i.id} item={i} onOpen={onOpen} onFork={onFork} />
-            ))}
+            <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={onFork} />
             {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
           </div>
           {agent.report && (
             <div className="chat-text chat-agent-report">
-              <Markdown source={agent.report} />
+              <ChatMarkdown source={agent.report} />
             </div>
           )}
         </>
@@ -545,14 +606,12 @@ function SubagentView({
       ) : (
         <>
           {agent.prompt && <div className="chat-user chat-agent-prompt">{agent.prompt}</div>}
-          {items.map((i) => (
-            // A subagent's messages can't be forked from: it isn't a session of its own.
-            <Item key={i.id} item={i} onOpen={onOpen} onFork={() => {}} />
-          ))}
+          {/* A subagent's messages can't be forked from: it isn't a session of its own. */}
+          <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={() => {}} />
           {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
           {agent.report && (
             <div className="chat-text chat-agent-report">
-              <Markdown source={agent.report} />
+              <ChatMarkdown source={agent.report} />
             </div>
           )}
         </>

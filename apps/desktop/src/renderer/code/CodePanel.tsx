@@ -3,7 +3,10 @@ import { ChevronRight, ExternalLink, FileCode, Folder, FolderOpen, RefreshCw, X 
 import type { DesktopProject } from "../../ipc/contract";
 import type { FileEntry, FilePreview } from "../../ipc/files";
 import { kban } from "../bridge";
+import { isImagePath } from "../chat/model";
+import { Lightbox, useFileImage } from "../images";
 import { formatSize, lineNumbers } from "./code";
+import { highlight, isLoaded, languageFor, languageLabel, loadLanguage } from "./highlight";
 
 /** A folder's listing, as loaded. */
 type Listing = { status: "loading" } | { status: "error"; error: string } | { status: "ready"; entries: FileEntry[]; more: boolean };
@@ -141,6 +144,9 @@ function FileView({ shown, projectId }: { shown: Shown; projectId: string }) {
   useEffect(() => setOpenError(null), [path]);
   const text = shown.status === "ready" ? shown.file.text : null;
   const gutter = useMemo(() => (text === null ? "" : lineNumbers(text)), [text]);
+  const language = useMemo(() => (text === null ? null : languageFor(path, text)), [path, text]);
+  const loaded = useLanguage(language);
+  const html = useMemo(() => (text !== null && language && loaded ? highlight(text, language) : null), [text, language, loaded]);
   const openInApp = async () => {
     const result = await kban.invoke("app:openPath", projectId, path);
     setOpenError(result.ok ? null : result.error);
@@ -152,6 +158,7 @@ function FileView({ shown, projectId }: { shown: Shown; projectId: string }) {
         <span className="code-view-path" title={path}>
           {path}
         </span>
+        {language && loaded && <span className="code-view-language">{languageLabel(language)}</span>}
         {shown.status === "ready" && <span className="code-view-size">{formatSize(shown.file.size)}</span>}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void openInApp()} title="Open with its default app">
           <ExternalLink size={14} />
@@ -162,6 +169,8 @@ function FileView({ shown, projectId }: { shown: Shown; projectId: string }) {
         <p className="code-view-note">Loading…</p>
       ) : shown.status === "error" ? (
         <p className="form-error code-view-note">{shown.error}</p>
+      ) : shown.file.text === null && isImagePath(shown.file.path) ? (
+        <ImageView projectId={projectId} path={shown.file.path} />
       ) : shown.file.text === null ? (
         <p className="code-view-note">This is a binary file, so it isn't shown.</p>
       ) : (
@@ -172,11 +181,48 @@ function FileView({ shown, projectId }: { shown: Shown; projectId: string }) {
               {gutter}
             </pre>
             <pre className="code-text">
-              <code>{shown.file.text}</code>
+              {html === null ? (
+                <code>{shown.file.text}</code>
+              ) : (
+                // Sanitised in highlight(): only <span class="hljs-…"> around the file's escaped text.
+                <code className={`hljs language-${language}`} dangerouslySetInnerHTML={{ __html: html }} />
+              )}
             </pre>
           </div>
         </>
       )}
     </>
+  );
+}
+
+/** Whether `language` is loaded, loading it if it isn't; false for plain text. */
+function useLanguage(language: string | null): boolean {
+  const [, setLoads] = useState(0);
+  useEffect(() => {
+    if (!language || isLoaded(language)) return;
+    let live = true;
+    void loadLanguage(language).then((ok) => {
+      if (ok && live) setLoads((n) => n + 1);
+    });
+    return () => {
+      live = false;
+    };
+  }, [language]);
+  return language !== null && isLoaded(language);
+}
+
+/** An image in the repository, fitted to the pane; a click shows it at full size. */
+function ImageView({ projectId, path }: { projectId: string; path: string }) {
+  const loaded = useFileImage(projectId, path);
+  const [big, setBig] = useState(false);
+  if (loaded.status === "loading") return <p className="code-view-note">Loading…</p>;
+  if (loaded.status === "error") return <p className="form-error code-view-note">{loaded.error}</p>;
+  return (
+    <div className="code-image">
+      <button type="button" onClick={() => setBig(true)} title="Click to enlarge">
+        <img src={loaded.image.url} alt={path} draggable={false} />
+      </button>
+      {big && <Lightbox url={loaded.image.url} label={path} open={{ projectId, path: loaded.image.path }} onClose={() => setBig(false)} />}
+    </div>
   );
 }

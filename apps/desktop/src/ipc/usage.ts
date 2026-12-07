@@ -150,3 +150,9 @@ export function usageLevel(percent: number | null): "normal" | "warning" | "crit
   if (percent === null || percent < 80) return "normal";
   return percent < 95 ? "warning" : "critical";
 }
+
+/** The title bar's one number: the more used of the plan's limits, or null when neither is known. */
+export function planHeadline(plan: PlanUsage | null): number | null {
+  const percents = [plan?.fiveHour?.percent, plan?.weekly?.percent].filter((p): p is number => typeof p === "number");
+  return percents.length ? Math.max(...percents) : null;
+}

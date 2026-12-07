@@ -1,15 +1,17 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
-import { writeFile } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
+import { stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ORIGIN } from "@kban/shared/domains";
 import { pathToFileURL } from "node:url";
 import type { DesktopProject, EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
 import type { Op } from "@kban/shared/types";
-import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
+import { APP_ORIGIN, APP_SCHEME, rendererCsp, resolveAsset } from "./assets";
 import { BoardSync, projectGet, projectUpload } from "./board-sync";
 import { migrate } from "./db";
 import { buildMenu } from "./menu";
+import { contextMenuTemplate, textMenuTemplate } from "./context-menu";
+import { shouldReveal } from "./open-path";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { SettingsStore } from "./settings";
 import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
@@ -22,15 +24,16 @@ import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents
 import { Supervisor } from "./agents/supervisor";
 import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
 import { projectOverview } from "./overview";
-import { spendLabel, staleRunOps } from "./attention";
+import { inputNeededOps, spendLabel, staleInputNeededOps, staleRunOps } from "./attention";
 import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { availableUpdate, checkForUpdates, startUpdateChecks } from "./updater";
 import { registerTerminals } from "./terminal-ipc";
-import { pathInside, vscodeUrl } from "./editor";
-import { registerFiles } from "./files";
+import { vscodeUrl } from "./editor";
+import { FilesError, registerFiles, resolveOpenable, tempRoots } from "./files";
 import { subagentsOf } from "../ipc/subagents";
 import { registerGithub } from "./github";
+import { registerWorktrees } from "./worktrees-ipc";
 import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -78,6 +81,7 @@ function broadcast<E extends EventName>(event: E, payload: MainEvents[E]) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let onMainWindowClosed = () => {};
 let settingsWindow: BrowserWindow | null = null;
 
 /** Links to the web open in the browser; the app never opens other windows or leaves its origin. */
@@ -90,6 +94,16 @@ function keepInApp(win: BrowserWindow) {
     if (isAppUrl(url)) return;
     event.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+  });
+  // Right-clicks the page leaves alone: the text menu, in fields, on selections and on links.
+  win.webContents.on("context-menu", (_event, params) => {
+    const contents = win.webContents;
+    const template = textMenuTemplate(params, {
+      replaceMisspelling: (word) => contents.replaceMisspelling(word),
+      learnSpelling: (word) => contents.session.addWordToSpellCheckerDictionary(word),
+      copyLink: (url) => clipboard.writeText(url),
+    });
+    if (template.length) Menu.buildFromTemplate(template).popup({ window: win });
   });
 }
 
@@ -144,7 +158,9 @@ function createWindow() {
   });
   mainWindow = win;
   win.on("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow !== win) return;
+    mainWindow = null;
+    onMainWindowClosed();
   });
 
   keepInApp(win);
@@ -165,17 +181,47 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // The boards' servers, which pages may show images from; set once the projects are loaded.
+  let imageOrigins: () => string[] = () => [];
   protocol.handle(APP_SCHEME, (request) => {
     const asset = resolveAsset(RENDERER, request.url);
     if (!asset) return new Response("Not found", { status: 404 });
-    return net.fetch(pathToFileURL(asset.path).toString()).then(
-      (res) => new Response(res.body, { status: res.status, headers: { "Content-Type": asset.type } }),
-    );
+    const headers: Record<string, string> = { "Content-Type": asset.type };
+    if (asset.type.startsWith("text/html")) headers["Content-Security-Policy"] = rendererCsp(imageOrigins());
+    return net.fetch(pathToFileURL(asset.path).toString()).then((res) => new Response(res.body, { status: res.status, headers }));
   });
 
   handle("app:info", () => ({ version: app.getVersion(), platform: process.platform }));
   handle("app:update", () => availableUpdate());
   handle("app:checkForUpdates", () => void checkForUpdates({ manual: true }));
+  // The window the user is working in: the one a renderer's menu or question belongs to.
+  const activeWindow = () => BrowserWindow.getFocusedWindow() ?? mainWindow;
+  handle("app:contextMenu", (items) => {
+    const win = activeWindow();
+    if (!win) return null;
+    return new Promise<string | null>((done) => {
+      let picked: string | null = null;
+      const menu = Menu.buildFromTemplate(contextMenuTemplate(items, (id) => ((picked = id), done(id))));
+      // Electron calls the item's click before the close callback, but leave a moment to be sure.
+      menu.popup({ window: win, callback: () => setTimeout(() => done(picked), 0) });
+    });
+  });
+  handle("app:confirm", async (request) => {
+    const win = activeWindow();
+    const options: Electron.MessageBoxOptions = {
+      type: "warning",
+      message: String(request.message),
+      ...(request.detail ? { detail: String(request.detail) } : {}),
+      buttons: [String(request.confirm), "Cancel"],
+      // Return shouldn't confirm something that can't be taken back.
+      defaultId: request.destructive ? 1 : 0,
+      cancelId: 1,
+      noLink: true,
+    };
+    const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return response === 0;
+  });
+  handle("app:closeWindow", () => activeWindow()?.close());
 
   const db = new DatabaseSync(join(app.getPath("userData"), "kban.db"));
   migrate(db);
@@ -186,6 +232,7 @@ app.whenReady().then(async () => {
   };
   const registry = new ProjectRegistry(db, sealer, process.env.KBAN_ORIGIN || ORIGIN);
   await registry.unsealKeys();
+  imageOrigins = () => [process.env.KBAN_ORIGIN || ORIGIN, ...registry.list().map((p) => p.origin)];
   handle("projects:list", () => registry.list());
   handle("projects:chooseFolder", async () => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
@@ -200,7 +247,6 @@ app.whenReady().then(async () => {
     repoPath: (id) => registry.get(id)?.repoPath ?? null,
     initDir: join(app.getPath("userData"), "shell-init"),
   });
-  registerFiles({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
   registerGithub({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
 
   // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
@@ -257,7 +303,7 @@ app.whenReady().then(async () => {
   const shellPath = await loginShellPath();
   if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
-  const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor() });
+  const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor(), userName: settings.userName() });
   handle("app:workspace", () => settings.workspace());
   handle("app:setWorkspace", (patch) => settings.setWorkspace(patch));
   handle("settings:open", () => openSettings());
@@ -282,8 +328,16 @@ app.whenReady().then(async () => {
     broadcast("settings:changed", null);
     return next;
   });
+  handle("settings:setUserName", (name) => {
+    const next = settings.setUserName(name);
+    broadcast("settings:changed", null);
+    return next;
+  });
+  /** Main-process code that follows a project's settings, e.g. its running supervisor. */
+  const projectSettingsListeners = new Set<(projectId: string) => void>();
   handle("settings:setProject", (id, patch) => {
     const next = settings.setProject(id, patch);
+    for (const listener of projectSettingsListeners) listener(id);
     broadcast("settings:changed", null);
     return next;
   });
@@ -305,6 +359,12 @@ app.whenReady().then(async () => {
   runtime.on((event) => broadcast("agent:event", event));
   const statuses = new AgentStatuses({ runtime, sessions });
   statuses.on((status) => broadcast("agent:status", status));
+  // A card whose worker waits on a question for the user carries the input-needed label until it's answered.
+  statuses.on((next, prev) => {
+    if (!next.cardId || boards.status(next.projectId) !== "open") return;
+    const doc = boards.open(next.projectId).doc;
+    if (doc) for (const op of inputNeededOps(doc, next, prev)) boards.dispatch(next.projectId, op);
+  });
   const failure = (err: unknown) => {
     if (err instanceof RuntimeError) return { ok: false as const, error: err.message };
     console.error(err);
@@ -349,8 +409,11 @@ app.whenReady().then(async () => {
   });
   handle("agents:send", (id, text) => {
     try {
-      if (runtime.isLive(id)) runtime.send(id, text);
-      else {
+      // The supervisor notes that this message is the user's: it may start cards made for it.
+      if (runtime.isLive(id)) {
+        if (sessions.get(id)?.role === "supervisor") supervisor.fromUser(id, text);
+        else runtime.send(id, text);
+      } else {
         // A finished or stopped session: pick it up again with this message.
         const session = sessions.get(id);
         if (session?.role === "director") {
@@ -361,7 +424,7 @@ app.whenReady().then(async () => {
         if (session.role === "supervisor") {
           // The supervisor only runs with its tools: start it again, then pass the message on.
           const state = supervisor.play(session.projectId);
-          if (state.sessionId) runtime.send(state.sessionId, text);
+          if (state.sessionId) supervisor.fromUser(state.sessionId, text);
         } else if (session.cardId && session.role === "worker") workers.resume(session, text);
         else runtime.start({ projectId: session.projectId, cwd: session.cwd, settings: settings.project(session.projectId), resume: id, prompt: text });
       }
@@ -408,9 +471,22 @@ app.whenReady().then(async () => {
     agentName: "claude",
     mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
   });
+  registerWorktrees({
+    handle,
+    workers,
+    projectIds: () => registry.list().map((p) => p.id),
+    confirm: async ({ message, detail }) => {
+      const options = { type: "warning" as const, message, detail, buttons: ["Delete", "Cancel"], defaultId: 1, cancelId: 1 };
+      const win = BrowserWindow.getFocusedWindow();
+      return (await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options))).response === 0;
+    },
+    trash: (path) => shell.trashItem(path),
+  });
   // Landings a crash or quit cut short are finished or undone before anything else lands.
   void workers.recoverLandings().catch((err) => console.warn("kban: recovering landings failed:", err));
   supervisor.onChange((state) => broadcast("supervisor:state", state));
+  // A new compaction point applies to a running supervisor straight away.
+  projectSettingsListeners.add((projectId) => supervisor.settingsChanged(projectId));
   // Offline boards pause their supervisor; it plays again when the board is back.
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
   // Cards added to the to-do column go to a running supervisor, which decides what to start.
@@ -496,23 +572,43 @@ app.whenReady().then(async () => {
   });
   handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
   handle("agents:planUsage", () => runtime.planUsage());
-  handle("app:openPath", async (projectId, path) => {
+  /**
+   * Where files may be opened from, or shown in the chat: the project's repository (its worktrees
+   * live in its .git folder), worktrees the app made elsewhere, and the OS's temporary folders,
+   * where agents leave screenshots. Nothing else, e.g. not ~/.ssh.
+   */
+  const openRoots = (projectId: string): string[] => {
     const project = registry.get(projectId);
-    if (!project) return { ok: false, error: "That project isn't in the app." };
-    const full = resolve(project.repoPath, path);
-    if (full !== project.repoPath && !full.startsWith(project.repoPath + sep)) {
-      return { ok: false, error: "Only files in the project's repository can be opened." };
+    if (!project) return tempRoots();
+    return [project.repoPath, ...sessions.worktreesOf(projectId).map((w) => w.path), ...tempRoots()];
+  };
+  /** The real path to open, or why it can't be. Relative paths are from the repository. */
+  const openable = async (projectId: string, path: string): Promise<{ ok: true; full: string } | { ok: false; error: string }> => {
+    try {
+      return { ok: true, full: await resolveOpenable(path, openRoots(projectId), registry.get(projectId)?.repoPath) };
+    } catch (err) {
+      return { ok: false, error: err instanceof FilesError ? err.message : String(err) };
     }
-    const error = await shell.openPath(full);
+  };
+  registerFiles({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null, openRoots });
+  handle("app:openPath", async (projectId, path) => {
+    const found = await openable(projectId, path);
+    if (!found.ok) return found;
+    // Paths come from agents' tool calls: anything macOS would run is shown in the Finder instead.
+    const info = await stat(found.full).catch(() => null);
+    if (!info) return { ok: false, error: "That file isn't there any more." };
+    if (shouldReveal(found.full, { isDirectory: info.isDirectory(), mode: info.mode })) {
+      shell.showItemInFolder(found.full);
+      return { ok: true };
+    }
+    const error = await shell.openPath(found.full);
     return error ? { ok: false, error } : { ok: true };
   });
   handle("app:openInVSCode", async (projectId, path) => {
-    const project = registry.get(projectId);
-    if (!project) return { ok: false, error: "That project isn't in the app." };
-    const full = pathInside(project.repoPath, typeof path === "string" ? path : ".");
-    if (!full) return { ok: false, error: "Only files in the project's repository can be opened." };
+    const found = await openable(projectId, typeof path === "string" ? path : ".");
+    if (!found.ok) return found;
     try {
-      await shell.openExternal(vscodeUrl(full));
+      await shell.openExternal(vscodeUrl(found.full));
       return { ok: true };
     } catch {
       return { ok: false, error: "Couldn't open VS Code. Is it installed?" };
@@ -537,7 +633,11 @@ app.whenReady().then(async () => {
     if (!doc) return;
     // Workers that were working when the app quit, waiting for the board (before the badges are put right).
     workers.boardOnline(projectId);
-    for (const op of staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id))) boards.dispatch(projectId, op);
+    const stale = [
+      ...staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id)),
+      ...staleInputNeededOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id)),
+    ];
+    for (const op of stale) boards.dispatch(projectId, op);
     // Worktrees left by cards finished or deleted while the app wasn't watching.
     void workers.sweep(projectId);
   };
@@ -587,7 +687,9 @@ app.whenReady().then(async () => {
     void children.stopAll().then(() => app.quit());
   });
 
-  buildMenu(() => mainWindow, openSettings);
+  const menu = buildMenu(() => mainWindow, openSettings);
+  onMainWindowClosed = () => menu.reset();
+  handle("app:setMenuState", (patch) => menu.update(patch));
   createWindow();
 
   app.on("activate", () => {

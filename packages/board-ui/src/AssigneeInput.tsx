@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { LIMITS, type Card } from "@kban/shared/types";
-import { assigneeSuggestions } from "./lib/assignees";
+import { assigneeSuggestions, type AssigneeSuggestion } from "./lib/assignees";
 
 /**
  * The assignee field: free text with a dropdown of everyone already assigned
@@ -14,11 +14,23 @@ export function AssigneeInput({
   value,
   cards,
   onCommit,
+  suggest = assigneeSuggestions,
+  placeholder = "Unassigned",
+  clearLabel = "Unassign",
+  ariaLabel,
+  className,
 }: {
-  id: string;
+  id?: string;
   value: string;
   cards: Record<string, Card>;
   onCommit: (value: string) => void;
+  /** The names to offer; everyone assigned in the project by default. */
+  suggest?: (cards: Record<string, Card>, query: string) => AssigneeSuggestion[];
+  placeholder?: string;
+  clearLabel?: string;
+  ariaLabel?: string;
+  /** Extra classes on the wrapper. */
+  className?: string;
 }) {
   const [draft, setDraft] = useState(value);
   const [open, setOpen] = useState(false);
@@ -45,7 +57,7 @@ export function AssigneeInput({
 
   // While the field still shows the saved name, list everyone; once the user types, filter.
   const query = draft === value ? "" : draft;
-  const options = useMemo(() => assigneeSuggestions(cards, query), [cards, query]);
+  const options = useMemo(() => suggest(cards, query), [suggest, cards, query]);
   const showList = open && options.length > 0;
 
   const commit = (next: string) => {
@@ -61,12 +73,13 @@ export function AssigneeInput({
   };
 
   return (
-    <div className="combobox">
+    <div className={className ? `combobox ${className}` : "combobox"}>
       <input
         ref={inputRef}
         id={id}
         className="text-input"
-        placeholder="Unassigned"
+        placeholder={placeholder}
+        aria-label={ariaLabel}
         maxLength={LIMITS.assignee}
         autoComplete="off"
         spellCheck={false}
@@ -115,8 +128,8 @@ export function AssigneeInput({
         <button
           type="button"
           className="combobox-clear"
-          aria-label="Unassign"
-          title="Unassign"
+          aria-label={clearLabel}
+          title={clearLabel}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => choose("")}
         >

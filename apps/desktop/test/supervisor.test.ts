@@ -9,8 +9,20 @@ import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
-import { autoApproved } from "./auto-approve";
-import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
+import { autoApproved, preToolUse } from "./auto-approve";
+import {
+  COMPACT_COMMAND,
+  describeBoard,
+  notAskedFor,
+  shouldCompact,
+  Supervisor,
+  SUPERVISOR_BUILTIN_TOOLS,
+  SUPERVISOR_TOOL_NAMES,
+  SUPERVISOR_TOOLS,
+  supervisorRules,
+  untrustedBoard,
+  type SupervisorToolHandlers,
+} from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { makeRepo, sh } from "./git-repo";
 
@@ -43,25 +55,45 @@ function board() {
 
 /**
  * A fake Claude Code: each user message is one turn that ends at once, unless the session is held
- * open with `hold`. Records every query's options and the messages each session received.
+ * open with `hold`. Records every query's options and the messages each session received. With
+ * `context.tokens` set, each turn reports that much context, and /compact brings it down to 20k.
  */
 function fakeQuery() {
-  const calls: { options: Options; messages: string[] }[] = [];
+  const calls: { options: Options; messages: string[]; flagSettings: unknown[] }[] = [];
+  const context = { tokens: 0 };
+  /** Runs inside each turn, before it ends: tool calls made here happen during that turn. */
+  const hooks: { during?: (text: string) => Promise<void> } = {};
   const query: QueryFn = ({ prompt, options }) => {
-    const call = { options: options!, messages: [] as string[] };
+    const call = { options: options!, messages: [] as string[], flagSettings: [] as unknown[] };
     calls.push(call);
     async function* run(): AsyncGenerator<SDKMessage, void> {
       for await (const m of prompt as AsyncIterable<SDKUserMessage>) {
-        call.messages.push(m.message.content as string);
+        const text = m.message.content as string;
+        call.messages.push(text);
+        if (text.startsWith("/compact")) {
+          context.tokens = 20_000;
+          yield { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 0, post_tokens: 20_000 } } as unknown as SDKMessage;
+        } else if (context.tokens) {
+          const usage = { input_tokens: context.tokens, output_tokens: 0 };
+          yield { type: "assistant", parent_tool_use_id: null, message: { model: "claude-opus-5-5", usage, content: [] } } as unknown as SDKMessage;
+        }
+        await hooks.during?.(text);
         yield { type: "result", subtype: "success", total_cost_usd: 0.01, is_error: false } as unknown as SDKMessage;
       }
     }
-    return Object.assign(run(), { interrupt: async () => {}, setPermissionMode: async () => {}, setModel: async () => {}, close: () => {} }) as unknown as Query;
+    return Object.assign(run(), {
+      interrupt: async () => {},
+      setPermissionMode: async () => {},
+      setModel: async () => {},
+      applyFlagSettings: async (s: unknown) => void call.flagSettings.push(s),
+      close: () => {},
+    }) as unknown as Query;
   };
-  return { query, calls };
+  return { query, calls, context, hooks };
 }
 
-function setup(settings = DEFAULT_PROJECT_SETTINGS, keyed = true) {
+function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
+  let settings = initial;
   const db = new Database(":memory:");
   migrate(db);
   const sessions = new SessionStore(db);
@@ -103,7 +135,8 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS, keyed = true) {
     answerTimeoutMs: 50,
   });
   const supervisorCall = () => fake.calls.find((c) => Object.keys(c.options.mcpServers ?? {}).includes("kban_supervisor"))!;
-  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, repo, ...fake };
+  const setSettings = (patch: Partial<typeof settings>) => (settings = { ...settings, ...patch });
+  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, setSettings, repo, ...fake };
 }
 
 test("play starts a read-only supervisor with its board tools", async () => {
@@ -113,8 +146,13 @@ test("play starts a read-only supervisor with its board tools", async () => {
   expect(state.status).toBe("running");
   expect(sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", title: "Supervisor", cwd: repo, cardId: null });
   const opts = supervisorCall().options;
-  expect(opts.tools).toEqual(SUPERVISOR_BUILTIN_TOOLS);
-  expect(await autoApproved(opts, [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES, "Bash"])).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
+  expect(opts.tools).toEqual(SUPERVISOR_TOOLS);
+  expect(await autoApproved(opts, [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES, "Bash", "Write"])).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
+  // Bash runs a read-only gh command without asking, and nothing else.
+  expect(await preToolUse(opts, "Bash", { command: "gh run view 12 --log-failed" }, repo)).toEqual({ decision: "allow" });
+  expect(await preToolUse(opts, "Bash", { command: "gh pr merge 3" }, repo)).toMatchObject({ decision: "deny", reason: expect.stringContaining("Blocked by the kban app") });
+  expect(await preToolUse(opts, "Bash", { command: "ls" }, repo)).toMatchObject({ decision: "deny" });
+  expect((opts.systemPrompt as { append: string }).append).toContain("read-only gh command");
   expect((opts.systemPrompt as { append: string }).append).toContain("At most 5 workers");
 });
 
@@ -322,4 +360,241 @@ test("describeBoard lists columns and cards with who's on them", () => {
   const text = describeBoard(board.doc);
   expect(text).toContain("## Todo (3)");
   expect(text).toContain("#2 Add export [claimed by alex]");
+});
+
+test("the supervisor compacts at the project's point after a turn, with Claude Code's own compaction just beyond it", async () => {
+  const { supervisor, supervisorCall, context, runtime } = setup({ ...DEFAULT_PROJECT_SETTINGS, supervisorCompactTokens: 250_000 });
+  const { sessionId } = supervisor.play("p1");
+  await settle();
+  // Claude Code compacts by itself a little later, for a turn that grows past the point midway.
+  expect(supervisorCall().options.settings).toEqual({ autoCompactEnabled: true, autoCompactWindow: 275_000 });
+
+  // Below it, nothing more happens.
+  context.tokens = 120_000;
+  runtime.send(sessionId!, "Updates: none");
+  await settle();
+  expect(supervisorCall().messages).not.toContain(COMPACT_COMMAND);
+
+  // A turn that ends past it is followed by /compact, once.
+  context.tokens = 260_000;
+  runtime.send(sessionId!, "Updates: #1 finished");
+  await settle();
+  expect(supervisorCall().messages.filter((m) => m === COMPACT_COMMAND)).toHaveLength(1);
+  expect(supervisorCall().messages.at(-1)).toBe(COMPACT_COMMAND);
+  expect(runtime.isLive(sessionId!)).toBe(true);
+
+  // After it the context is small again, so the next turns carry on as usual.
+  runtime.send(sessionId!, "Updates: #2 finished");
+  await settle();
+  expect(supervisorCall().messages.filter((m) => m === COMPACT_COMMAND)).toHaveLength(1);
+});
+
+test("a paused supervisor isn't compacted, and turned off it's left to Claude Code", async () => {
+  const paused = setup({ ...DEFAULT_PROJECT_SETTINGS, supervisorCompactTokens: 100_000 });
+  const { sessionId } = paused.supervisor.play("p1");
+  await settle();
+  await paused.supervisor.pause("p1");
+  paused.context.tokens = 150_000;
+  paused.runtime.send(sessionId!, "Hello");
+  await settle();
+  expect(paused.supervisorCall().messages).not.toContain(COMPACT_COMMAND);
+
+  const off = setup({ ...DEFAULT_PROJECT_SETTINGS, supervisorCompactTokens: null });
+  const state = off.supervisor.play("p1");
+  await settle();
+  expect(off.supervisorCall().options.settings).toBeUndefined();
+  off.context.tokens = 900_000;
+  off.runtime.send(state.sessionId!, "Hello");
+  await settle();
+  expect(off.supervisorCall().messages).not.toContain(COMPACT_COMMAND);
+});
+
+test("a new compaction point reaches the running supervisor", async () => {
+  const { supervisor, supervisorCall, setSettings } = setup();
+  supervisor.play("p1");
+  await settle();
+  setSettings({ supervisorCompactTokens: 400_000 });
+  supervisor.settingsChanged("p1");
+  setSettings({ supervisorCompactTokens: null });
+  supervisor.settingsChanged("p1");
+  await settle();
+  expect(supervisorCall().flagSettings).toEqual([
+    { autoCompactEnabled: true, autoCompactWindow: 440_000 },
+    { autoCompactEnabled: null, autoCompactWindow: null },
+  ]);
+});
+
+test("shouldCompact asks once past the point, and again only after a compaction or more growth", () => {
+  const ctx = (used: number) => ({ used, max: 1_000_000, model: "m" });
+  expect(shouldCompact(ctx(299_999), 300_000, null)).toBe(false);
+  expect(shouldCompact(ctx(300_000), 300_000, null)).toBe(true);
+  expect(shouldCompact(ctx(320_000), 300_000, 300_000)).toBe(false);
+  expect(shouldCompact(ctx(375_000), 300_000, 300_000)).toBe(true);
+  expect(shouldCompact(ctx(900_000), null, null)).toBe(false);
+  expect(shouldCompact(null, 300_000, null)).toBe(false);
+});
+
+test("a landing that conflicts reaches the supervisor, which can have the worker rebase and land again with retry_landing", async () => {
+  const { supervisor, tools, sessions, workers, workerHandlers, supervisorCall, calls, repo } = setup();
+  supervisor.play("p1");
+  expect(await tools().spawn_worker({ card: 1 })).toContain("Started a worker on #1");
+  const [one] = workers.liveWorkers("p1");
+  const wt = sessions.worktree(one!.id)!;
+  writeFileSync(join(wt.path, "a.txt"), "mine\n");
+  sh(wt.path, "add", ".");
+  sh(wt.path, "commit", "-qm", "card work");
+  writeFileSync(join(repo, "a.txt"), "theirs\n");
+  sh(repo, "commit", "-qam", "other work");
+
+  expect(await workerHandlers[0]!.card_done({ summary: "Done" })).toContain("git rebase main");
+  await settle(20);
+  const update = supervisorCall().messages.find((m) => m.includes("didn't land"));
+  expect(update).toContain("#1 Fix login: its commit didn't land (rebasing onto main conflicts in a.txt); given back to its worker to fix (attempt 1 of 3)");
+
+  expect(await tools().retry_landing({ card: 1 })).toContain("Asked the worker on #1 to rebase onto main and land again (attempt 2 of 3)");
+  const worker = calls.find((c) => c.options.mcpServers?.kban)!;
+  expect(worker.messages.at(-1)).toContain("From the supervisor: Your commit didn't land: Rebasing onto main conflicts in a.txt.");
+  expect(await tools().retry_landing({ card: 9 })).toContain("no card #9");
+  expect((supervisorCall().options.systemPrompt as { append: string }).append).toContain("retry_landing");
+
+  await supervisor.pause("p1");
+  expect(await tools().retry_landing({ card: 1 })).toContain("paused");
+});
+
+/** Resolves with what `fn` returns, run inside the session's next turn (before it ends). */
+function inTurn<T>(hooks: { during?: (text: string) => Promise<void> }, fn: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    hooks.during = async () => {
+      hooks.during = undefined;
+      try {
+        resolve(await fn());
+      } catch (err) {
+        reject(err);
+      }
+    };
+  });
+}
+
+const addColumns = (b: ReturnType<typeof board>) => {
+  b.access.dispatch("p1", { type: "addColumn", id: "backlog", name: "Backlog", index: 0 });
+  b.access.dispatch("p1", { type: "addColumn", id: "cancelled", name: "Cancelled" });
+};
+
+test("card_create adds a card signed by the supervisor, in the to-do column unless told otherwise", async () => {
+  const { supervisor, board, tools, supervisorCall } = setup();
+  addColumns(board);
+  supervisor.play("p1");
+  supervisor.boardChanged("p1", board.doc);
+  await settle();
+  const before = supervisorCall().messages.length;
+
+  expect(await tools().card_create({ title: " Fix CI ", description: "The lint job fails.", priority: "high", size: "s" })).toBe(
+    "Added #4 Fix CI to Todo. You may not start it until the user tells you to, or starts it in the app.",
+  );
+  const card = Object.values(board.doc.cards).find((c) => c.number === 4)!;
+  expect(card).toMatchObject({ title: "Fix CI", description: "The lint job fails.", priority: "high", size: "s", assignee: "" });
+  expect(board.doc.columns.find((c) => c.id === "todo")!.cardIds).toContain(card.id);
+  expect(card.comments).toMatchObject([{ author: "claude", by: "agent", text: "Created by the supervisor." }]);
+
+  expect(await tools().card_create({ title: "Later", column: "backlog" })).toStartWith("Added #5 Later to Backlog.");
+  expect(await tools().card_create({ title: "x", column: "Nowhere" })).toBe('There\'s no column "Nowhere". Columns: Backlog, Todo, In progress, Done, Cancelled.');
+  expect(await tools().card_create({ title: "x", column: "Done" })).toStartWith("Refused: you can't add cards to Done.");
+  expect(await tools().card_create({ title: "x", column: "cancelled" })).toStartWith("Refused: you can't add cards to Cancelled.");
+  expect(Object.keys(board.doc.cards)).toHaveLength(5);
+
+  // Its own card arriving in the to-do column isn't news to it; a person's is.
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c9", title: "Search", description: "" } } as Op);
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  const sent = supervisorCall().messages.slice(before).join("\n");
+  expect(sent).toContain("Search: added to the to-do column");
+  expect(sent).not.toContain("Fix CI");
+
+  board.setOnline(false);
+  expect(await tools().card_create({ title: "x" })).toContain("offline");
+});
+
+test("card_update changes and moves cards, signed, but not someone else's or into done or cancelled", async () => {
+  const { supervisor, board, tools } = setup();
+  addColumns(board);
+  supervisor.play("p1");
+  await settle();
+
+  expect(await tools().card_update({ card: 1, title: "Fix login on Safari", priority: "high", column: "progress" })).toBe(
+    "Updated #1: changed its title, priority and moved it from Todo to In progress.",
+  );
+  expect(board.doc.cards.c1).toMatchObject({ title: "Fix login on Safari", priority: "high" });
+  expect(board.doc.columns.find((c) => c.id === "doing")!.cardIds).toContain("c1");
+  expect(board.doc.cards.c1!.comments!.at(-1)).toMatchObject({ author: "claude", by: "agent", text: "The supervisor changed its title, priority and moved it from Todo to In progress." });
+  expect(await tools().card_update({ card: 2, description: "Export as CSV." })).toBe("Updated #2: changed its description.");
+  expect(board.doc.cards.c2!.description).toBe("Export as CSV.");
+
+  expect(await tools().card_update({ card: 2, column: "Nowhere" })).toStartWith('There\'s no column "Nowhere".');
+  expect(await tools().card_update({ card: 2, column: "Done" })).toStartWith("Refused: you can't move cards to Done.");
+  expect(await tools().card_update({ card: 2, column: "Cancelled" })).toStartWith("Refused: you can't move cards to Cancelled.");
+  expect(await tools().card_update({ card: 2, column: "Todo" })).toBe("Nothing to change.");
+  expect(await tools().card_update({ card: 2 })).toBe("Nothing to change.");
+  expect(await tools().card_update({ card: 9, title: "x" })).toBe("There's no card #9.");
+
+  board.access.dispatch("p1", { type: "claimCard", id: "c2", assignee: "alex" });
+  expect(await tools().card_update({ card: 2, title: "Mine now" })).toBe("Refused: #2 is claimed by alex. Leave it.");
+  expect(board.doc.cards.c2!.title).toBe("Add export");
+  // Its own claim is fine.
+  board.access.dispatch("p1", { type: "claimCard", id: "c3", assignee: "claude" });
+  expect(await tools().card_update({ card: 3, size: "xs" })).toBe("Updated #3: changed its size.");
+
+  board.access.dispatch("p1", { type: "moveCard", id: "c3", columnId: "done", index: 0 });
+  expect(await tools().card_update({ card: 3, column: "Todo" })).toBe("Refused: #3 is in Done. Only the user reopens or changes it.");
+  expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c3");
+});
+
+test("card_comment leaves a comment under the agent's name", async () => {
+  const { supervisor, board, tools } = setup();
+  supervisor.play("p1");
+  await settle();
+  expect(await tools().card_comment({ card: 1, text: " Blocked on #2. " })).toBe("Commented on #1.");
+  expect(board.doc.cards.c1!.comments).toMatchObject([{ author: "claude", by: "agent", text: "Blocked on #2." }]);
+  expect(await tools().card_comment({ card: 9, text: "x" })).toBe("There's no card #9.");
+});
+
+test("the supervisor starts cards it created only for work the user asked for in a message", async () => {
+  const { supervisor, board, tools, hooks, sessions } = setup();
+  const number = (reply: string) => Number(/#(\d+)/.exec(reply)![1]);
+
+  // A turn the app started (here, the first prompt; likewise news and workers' questions).
+  const ownIdea = inTurn(hooks, () => tools().card_create({ title: "Refactor everything" }));
+  const { sessionId } = supervisor.play("p1");
+  const idea = number(await ownIdea);
+  await settle();
+  expect(await tools().spawn_worker({ card: idea })).toBe(notAskedFor(idea));
+  const ideaCard = Object.values(board.doc.cards).find((c) => c.number === idea)!;
+  // Kept in the app's database, so a restart doesn't make it look like a person's card.
+  expect(sessions.supervisorCard("p1", ideaCard.id)).toEqual({ asked: false });
+  expect(sessions.supervisorCard("p1", "c1")).toBeNull();
+
+  // A turn the user's message started: cards made in it may start then or later.
+  const asked = inTurn(hooks, () => tools().card_create({ title: "Fix the CI failure" }));
+  supervisor.fromUser(sessionId!, "Fix the CI failure");
+  const ci = number(await asked);
+  expect(board.doc.cards[Object.values(board.doc.cards).find((c) => c.number === ci)!.id]!.comments![0]!.text).toBe(
+    "Created by the supervisor, for work the user asked for.",
+  );
+  await settle();
+  expect(await tools().spawn_worker({ card: ci })).toContain(`Started a worker on #${ci}`);
+
+  // The user saying go starts one it made earlier.
+  const go = inTurn(hooks, () => tools().spawn_worker({ card: idea }));
+  supervisor.fromUser(sessionId!, `Go ahead with #${idea}`);
+  expect(await go).toContain(`Started a worker on #${idea}`);
+
+  // People's cards start as before.
+  expect(await tools().spawn_worker({ card: 1 })).toContain("Started a worker on #1");
+});
+
+test("the supervisor's prompt describes its card tools and their limits", () => {
+  const rules = supervisorRules(DEFAULT_PROJECT_SETTINGS);
+  expect(rules).toContain("card_create");
+  expect(rules).toContain("Don't invent work");
+  expect(rules).toContain("only if the user asked for that work in a message");
+  expect(SUPERVISOR_TOOL_NAMES).toEqual(expect.arrayContaining(["mcp__kban_supervisor__card_create", "mcp__kban_supervisor__card_update", "mcp__kban_supervisor__card_comment"]));
 });

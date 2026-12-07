@@ -23,13 +23,19 @@ export function CardSearch({
   doc,
   onOpenCard,
   contained = false,
+  openRequest = null,
 }: {
   doc: Pick<Doc, "columns" | "cards" | "labelColors">;
   onOpenCard: (id: string) => void;
   /** See Modal: keep the dialog to the nearest positioned ancestor. */
   contained?: boolean;
+  /** A new object opens the search, e.g. from the desktop app's Find menu item. */
+  openRequest?: object | null;
 }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (openRequest) setOpen(true);
+  }, [openRequest]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

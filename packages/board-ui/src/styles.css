@@ -4120,3 +4120,14 @@ div.md-source.is-static:hover {
   width: 160px;
   height: 28px;
 }
+
+.comment-name .text-input {
+  height: 28px;
+}
+
+/* The composer sits at the bottom of the card, so its name list opens upwards. */
+.comment-name .combobox-list {
+  top: auto;
+  bottom: calc(100% + 4px);
+  min-width: 200px;
+}

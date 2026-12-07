@@ -91,6 +91,7 @@ const ListSection = memo(function ListSection({
       ref={setNodeRef}
       className={`list-section${isOver ? " is-over" : ""}${collapsed ? " is-collapsed" : ""}`}
       aria-label={column.name}
+      data-column-id={column.id}
     >
       <header className="list-section-header">
         <button
@@ -167,6 +168,7 @@ function SortableListRow({ card, labelColors, onOpen }: { card: Card; labelColor
       {...listeners}
       aria-roledescription="Draggable card"
       aria-label={`#${card.number} ${card.title || "Untitled"}`}
+      data-card-id={card.id}
       onClick={() => onOpen(card.id)}
       onKeyDown={(e) => {
         if (e.key === "Enter") {

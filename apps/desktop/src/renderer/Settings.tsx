@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Compass, FolderGit2, Palette, SquareTerminal, TriangleAlert } from "lucide-react";
+import { Compass, FolderGit2, GitBranch, Palette, SquareTerminal, TriangleAlert, UserRound } from "lucide-react";
 import { PROJECT_COLORS, faviconUrl } from "@kban/shared/colors";
 import { DIRECTOR_PROJECT_ID, type AppSettingsView, type DesktopProject, type PermissionMode, type ProjectSettings } from "../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../ipc/models";
 import { kban } from "./bridge";
 import { ModelPicker } from "./chat/ModelPicker";
+import { WorktreesList } from "./WorktreesPane";
 
 type Loaded = { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[]; director: ProjectSettings };
 
@@ -48,6 +49,14 @@ export function SettingsApp() {
           </button>
           <button
             type="button"
+            className={`desk-project${section === "you" ? " is-active" : ""}`}
+            onClick={() => setSection("you")}
+          >
+            <UserRound size={15} strokeWidth={1.75} />
+            <span>You</span>
+          </button>
+          <button
+            type="button"
             className={`desk-project${section === "appearance" ? " is-active" : ""}`}
             onClick={() => setSection("appearance")}
           >
@@ -61,6 +70,14 @@ export function SettingsApp() {
           >
             <Compass size={15} strokeWidth={1.75} />
             <span>Director</span>
+          </button>
+          <button
+            type="button"
+            className={`desk-project${section === "worktrees" ? " is-active" : ""}`}
+            onClick={() => setSection("worktrees")}
+          >
+            <GitBranch size={15} strokeWidth={1.75} />
+            <span>Worktrees</span>
           </button>
         </nav>
         <div className="desk-section">Projects</div>
@@ -86,6 +103,14 @@ export function SettingsApp() {
             <ProjectSettingsForm key={current.project.id} project={current.project} settings={current.settings} appDefaults={data.app.defaults} />
           ) : section === DIRECTOR_PROJECT_ID ? (
             <DirectorSettingsForm settings={data.director} appDefaults={data.app.defaults} />
+          ) : section === "worktrees" ? (
+            <section className="settings-pane">
+              <h1>Worktrees</h1>
+              <p className="settings-intro">Every project's worktrees and branches that agents worked in.</p>
+              <WorktreesList projectId={null} />
+            </section>
+          ) : section === "you" ? (
+            <YouSettings userName={data.app.userName} />
           ) : section === "appearance" ? (
             <Appearance iconColor={data.app.iconColor} />
           ) : (
@@ -151,6 +176,21 @@ function SignIn({ app }: { app: AppSettingsView }) {
         inherited={NO_CHOICE}
         inheritName="Claude Code default"
         onChange={(patch) => void kban.invoke("settings:setDefaults", patch)}
+      />
+    </section>
+  );
+}
+
+function YouSettings({ userName }: { userName: string }) {
+  return (
+    <section className="settings-pane">
+      <h1>You</h1>
+      <TextRow
+        label="Your name"
+        detail="Signs the comments you write on cards, in every project. It's only a display name: nothing checks it, and anyone who can comment on a board can type any name."
+        value={userName}
+        placeholder="Your name"
+        onCommit={(name) => void kban.invoke("settings:setUserName", name)}
       />
     </section>
   );
@@ -331,6 +371,16 @@ function ProjectSettingsForm({
         prefix="$"
         onCommit={(dailyBudgetUsd) => void update({ dailyBudgetUsd })}
       />
+      <NumberRow
+        label="Supervisor compacts at"
+        detail="Summarises the supervisor's conversation when its context reaches this many thousand tokens, so it stays quick and cheap. 100 to 1000; empty leaves it to Claude Code."
+        value={settings.supervisorCompactTokens === null ? null : settings.supervisorCompactTokens / 1000}
+        min={100}
+        max={1000}
+        step={50}
+        suffix="k tokens"
+        onCommit={(k) => void update({ supervisorCompactTokens: k === null ? null : k * 1000 })}
+      />
 
       <h2>Landing</h2>
       <label className="settings-row settings-check">
@@ -347,6 +397,9 @@ function ProjectSettingsForm({
         placeholder="bun test"
         onCommit={(testCommand) => void update({ testCommand })}
       />
+
+      <h2>Worktrees</h2>
+      <WorktreesList projectId={project.id} />
     </section>
   );
 }
@@ -421,6 +474,7 @@ function NumberRow({
   max,
   step,
   prefix,
+  suffix,
   onCommit,
 }: {
   label: string;
@@ -430,6 +484,7 @@ function NumberRow({
   max?: number;
   step: number;
   prefix?: string;
+  suffix?: string;
   onCommit: (value: number | null) => void;
 }) {
   const [text, setText] = useState(value === null ? "" : String(value));
@@ -460,6 +515,7 @@ function NumberRow({
             if (e.key === "Enter") e.currentTarget.blur();
           }}
         />
+        {suffix && <span>{suffix}</span>}
       </span>
     </label>
   );
