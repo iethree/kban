@@ -141,6 +141,11 @@ export interface ProjectSettings {
   /** The project's agents' model and reasoning effort; null for the app's default. */
   model: string | null;
   effort: EffortLevel | null;
+  /**
+   * The supervisor's conversation is compacted (summarised) when its context reaches this many
+   * tokens; null leaves it to Claude Code.
+   */
+  supervisorCompactTokens: number | null;
 }
 
 /** The panes a project shows side by side. */

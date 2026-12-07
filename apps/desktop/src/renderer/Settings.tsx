@@ -331,6 +331,16 @@ function ProjectSettingsForm({
         prefix="$"
         onCommit={(dailyBudgetUsd) => void update({ dailyBudgetUsd })}
       />
+      <NumberRow
+        label="Supervisor compacts at"
+        detail="Summarises the supervisor's conversation when its context reaches this many thousand tokens, so it stays quick and cheap. 100 to 1000; empty leaves it to Claude Code."
+        value={settings.supervisorCompactTokens === null ? null : settings.supervisorCompactTokens / 1000}
+        min={100}
+        max={1000}
+        step={50}
+        suffix="k tokens"
+        onCommit={(k) => void update({ supervisorCompactTokens: k === null ? null : k * 1000 })}
+      />
 
       <h2>Landing</h2>
       <label className="settings-row settings-check">
@@ -421,6 +431,7 @@ function NumberRow({
   max,
   step,
   prefix,
+  suffix,
   onCommit,
 }: {
   label: string;
@@ -430,6 +441,7 @@ function NumberRow({
   max?: number;
   step: number;
   prefix?: string;
+  suffix?: string;
   onCommit: (value: number | null) => void;
 }) {
   const [text, setText] = useState(value === null ? "" : String(value));
@@ -460,6 +472,7 @@ function NumberRow({
             if (e.key === "Enter") e.currentTarget.blur();
           }}
         />
+        {suffix && <span>{suffix}</span>}
       </span>
     </label>
   );

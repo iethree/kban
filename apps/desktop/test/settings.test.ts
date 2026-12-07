@@ -20,6 +20,7 @@ test("new projects start in auto mode with 5 workers and no limits", () => {
     testCommand: "",
     model: null,
     effort: null,
+    supervisorCompactTokens: 300_000,
   });
 });
 
@@ -27,7 +28,7 @@ test("patches are merged, clamped and stored", () => {
   const { settings } = store();
   settings.setProject("p1", { permissionMode: "acceptEdits", sessionBudgetUsd: 2.555 });
   const next = settings.setProject("p1", { maxWorkers: 99, pushAfterLanding: true });
-  expect(next).toEqual({ permissionMode: "acceptEdits", maxWorkers: 20, sessionBudgetUsd: 2.56, dailyBudgetUsd: null, pushAfterLanding: true, testCommand: "", model: null, effort: null });
+  expect(next).toEqual({ permissionMode: "acceptEdits", maxWorkers: 20, sessionBudgetUsd: 2.56, dailyBudgetUsd: null, pushAfterLanding: true, testCommand: "", model: null, effort: null, supervisorCompactTokens: 300_000 });
   expect(settings.project("p1")).toEqual(next);
   // A limit can be cleared again.
   expect(settings.setProject("p1", { sessionBudgetUsd: null }).sessionBudgetUsd).toBeNull();
@@ -52,6 +53,16 @@ test("a project's model and effort are stored, checked and clearable", () => {
   expect(settings.setProject("p1", { model: "claude-sonnet-5-5", effort: "xhigh" })).toMatchObject({ model: "claude-sonnet-5-5", effort: "xhigh" });
   expect(settings.setProject("p1", { maxWorkers: 2 })).toMatchObject({ model: "claude-sonnet-5-5", effort: "xhigh" });
   expect(settings.setProject("p1", { model: "rm -rf /", effort: "extreme" as never })).toMatchObject({ model: null, effort: null });
+});
+
+test("the supervisor's compaction point is kept in range, and can be turned off", () => {
+  const { settings } = store();
+  expect(settings.setProject("p1", { supervisorCompactTokens: 150_000.4 }).supervisorCompactTokens).toBe(150_000);
+  expect(settings.setProject("p1", { supervisorCompactTokens: 5_000 }).supervisorCompactTokens).toBe(100_000);
+  expect(settings.setProject("p1", { supervisorCompactTokens: 9_000_000 }).supervisorCompactTokens).toBe(1_000_000);
+  expect(settings.setProject("p1", { supervisorCompactTokens: "lots" as never }).supervisorCompactTokens).toBe(1_000_000);
+  expect(settings.setProject("p1", { supervisorCompactTokens: null }).supervisorCompactTokens).toBeNull();
+  expect(settings.setProject("p1", { maxWorkers: 2 }).supervisorCompactTokens).toBeNull();
 });
 
 test("the app's default model and effort", () => {

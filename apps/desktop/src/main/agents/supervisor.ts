@@ -1,7 +1,8 @@
-import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
+import type { McpServerConfig, SDKMessage, Settings } from "@anthropic-ai/claude-agent-sdk";
 import type { Card, Doc } from "@kban/shared/types";
 import { todoColumnOf } from "@kban/shared/workflow";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
+import { applyContext, type ContextUsage } from "../../ipc/usage";
 import { RuntimeError, type AgentRuntime, type RuntimeEvent } from "./runtime";
 import type { SessionStore } from "./store";
 import type { BoardAccess, CardWorkers } from "./workers";
@@ -73,6 +74,10 @@ interface ProjectSupervisor {
   questions: Map<string, { resolve: (answer: string) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>;
   feed: string[];
   feedTimer: ReturnType<typeof setTimeout> | null;
+  /** What its session's context holds, from the messages seen since it started. */
+  context: ContextUsage | null;
+  /** The context's size when the app last asked it to compact, until a compaction happens. */
+  compactAskedAt: number | null;
 }
 
 /**
@@ -145,9 +150,12 @@ export class Supervisor {
       extra: {
         tools: SUPERVISOR_BUILTIN_TOOLS,
         mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId)) },
+        ...(settings.supervisorCompactTokens !== null && { settings: compactSettings(settings.supervisorCompactTokens) }),
       },
     });
     p.feed = [];
+    p.context = null;
+    p.compactAskedAt = null;
     // It reads the board as it starts, so only cards added from now on are news.
     const doc = deps.board.doc(projectId);
     if (doc?.initialized) this.todo.set(projectId, todoCardIds(doc));
@@ -194,6 +202,20 @@ export class Supervisor {
     }
     this.set(projectId, { status: "stopped", sessionId: null, reason, autoPaused: false });
     return this.state(projectId);
+  }
+
+  /**
+   * The project's settings changed: a running supervisor compacts at the new point from now on.
+   * Turned off, it's left to Claude Code's own settings again.
+   */
+  settingsChanged(projectId: string) {
+    const p = this.projects.get(projectId);
+    if (!p?.sessionId || !this.deps.runtime.isLive(p.sessionId)) return;
+    const tokens = this.deps.settings(projectId).supervisorCompactTokens;
+    p.compactAskedAt = null;
+    this.deps.runtime
+      .applySettings(p.sessionId, tokens === null ? { autoCompactEnabled: null, autoCompactWindow: null } : compactSettings(tokens))
+      .catch((err) => console.warn("Couldn't change when the supervisor compacts", err));
   }
 
   /** The board's connection changed: pause while offline, and play again when it's back. */
@@ -249,6 +271,7 @@ export class Supervisor {
   }
 
   private onRuntimeEvent(event: RuntimeEvent) {
+    if (event.type === "message") return this.onMessage(event.sessionId, event.message);
     // A spending limit stopped the project's work: start nothing more until the user plays again.
     if (event.type === "budget") return void this.pause(event.projectId, event.reason);
     if (event.type !== "state") return;
@@ -266,6 +289,31 @@ export class Supervisor {
     const what =
       s.state === "idle" ? "finished its turn" : s.state === "needs-you" ? `is waiting for the user${s.error ? `: ${s.error}` : ""}` : `failed: ${s.error ?? "unknown error"}`;
     this.notify(s.projectId, `- #${card?.number ?? "?"} ${card?.title ?? ""}: ${what} ($${s.costUsd.toFixed(2)} so far)`);
+  }
+
+  /**
+   * Follows the supervisor's context. When a turn ends with it past the project's point, the app
+   * sends /compact, whose instructions keep what the supervisor needs to carry on. Claude Code's own
+   * compaction, a little later (see `compactSettings`), catches a turn that grows past it midway.
+   */
+  private onMessage(sessionId: string, message: SDKMessage) {
+    const found = [...this.projects].find(([, p]) => p.sessionId === sessionId);
+    if (!found) return;
+    const [projectId, p] = found;
+    p.context = applyContext(p.context, message);
+    if (message.type === "system" && message.subtype === "compact_boundary") p.compactAskedAt = null;
+    if (message.type !== "result" || p.status !== "running") return;
+    if (!shouldCompact(p.context, this.deps.settings(projectId).supervisorCompactTokens, p.compactAskedAt)) return;
+    p.compactAskedAt = p.context!.used;
+    // After the runtime has ended this turn, so the compaction runs as a turn of its own.
+    queueMicrotask(() => {
+      if (p.sessionId !== sessionId || p.status !== "running" || !this.deps.runtime.isLive(sessionId)) return;
+      try {
+        this.deps.runtime.send(sessionId, COMPACT_COMMAND);
+      } catch {
+        // Refused at a spending limit, which pauses the supervisor.
+      }
+    });
   }
 
   /** Queues a line of news. Lines gather briefly and go to the supervisor as one message; while it's paused they wait for play. */
@@ -369,7 +417,17 @@ export class Supervisor {
   private entry(projectId: string): ProjectSupervisor {
     let p = this.projects.get(projectId);
     if (!p) {
-      p = { status: "stopped", sessionId: null, reason: null, autoPaused: false, questions: new Map(), feed: [], feedTimer: null };
+      p = {
+        status: "stopped",
+        sessionId: null,
+        reason: null,
+        autoPaused: false,
+        questions: new Map(),
+        feed: [],
+        feedTimer: null,
+        context: null,
+        compactAskedAt: null,
+      };
       this.projects.set(projectId, p);
     }
     return p;
@@ -380,6 +438,32 @@ export class Supervisor {
     const state = this.state(projectId);
     for (const listener of this.listeners) listener(state);
   }
+}
+
+/**
+ * What the app sends the supervisor to compact its conversation: what it needs to carry on stays,
+ * and the rest is summarised away.
+ */
+export const COMPACT_COMMAND =
+  "/compact Keep what you need to carry on supervising: the workers running and their cards, the cards you're holding back and why, workers' questions still waiting for an answer, and what the user asked for or decided. Drop old board listings and the details of finished workers.";
+
+/**
+ * Claude Code settings for a supervisor that compacts at `tokens`: its own automatic compaction is
+ * on, 10% further along, so the app's /compact (with the supervisor's instructions) normally comes
+ * first, and Claude Code's only stops a turn that grows past the point before it ends.
+ */
+export function compactSettings(tokens: number): Pick<Settings, "autoCompactEnabled" | "autoCompactWindow"> {
+  return { autoCompactEnabled: true, autoCompactWindow: Math.round(tokens * 1.1) };
+}
+
+/**
+ * Whether to ask the supervisor to compact: its context reached `limit` (null: never). Once asked,
+ * it isn't asked again unless a compaction happened, or the context grew by another quarter of the
+ * limit (the last one didn't work), so a failing /compact doesn't repeat every turn.
+ */
+export function shouldCompact(context: ContextUsage | null, limit: number | null, askedAt: number | null): boolean {
+  if (limit === null || !context || context.used < limit) return false;
+  return askedAt === null || context.used >= askedAt + limit / 4;
 }
 
 /** The ids of the cards in the board's to-do column. */

@@ -457,6 +457,16 @@ export class AgentRuntime {
     this.setState(sessionId, "running");
   }
 
+  /**
+   * Changes Claude Code settings (its flag layer) in a running session, e.g. when it compacts. A
+   * null value drops the key again. Does nothing if the session isn't running or Claude Code can't.
+   */
+  async applySettings(sessionId: string, settings: Parameters<Query["applyFlagSettings"]>[0]) {
+    const live = this.live.get(sessionId);
+    if (!live || typeof live.query.applyFlagSettings !== "function") return;
+    await live.query.applyFlagSettings(settings);
+  }
+
   /** Stops the current turn. The session stays open for the next message. */
   async interrupt(sessionId: string) {
     const live = this.live.get(sessionId);

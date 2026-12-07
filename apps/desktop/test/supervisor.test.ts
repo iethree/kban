@@ -10,7 +10,7 @@ import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
 import { autoApproved } from "./auto-approve";
-import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
+import { COMPACT_COMMAND, describeBoard, shouldCompact, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { makeRepo, sh } from "./git-repo";
 
@@ -43,25 +43,42 @@ function board() {
 
 /**
  * A fake Claude Code: each user message is one turn that ends at once, unless the session is held
- * open with `hold`. Records every query's options and the messages each session received.
+ * open with `hold`. Records every query's options and the messages each session received. With
+ * `context.tokens` set, each turn reports that much context, and /compact brings it down to 20k.
  */
 function fakeQuery() {
-  const calls: { options: Options; messages: string[] }[] = [];
+  const calls: { options: Options; messages: string[]; flagSettings: unknown[] }[] = [];
+  const context = { tokens: 0 };
   const query: QueryFn = ({ prompt, options }) => {
-    const call = { options: options!, messages: [] as string[] };
+    const call = { options: options!, messages: [] as string[], flagSettings: [] as unknown[] };
     calls.push(call);
     async function* run(): AsyncGenerator<SDKMessage, void> {
       for await (const m of prompt as AsyncIterable<SDKUserMessage>) {
-        call.messages.push(m.message.content as string);
+        const text = m.message.content as string;
+        call.messages.push(text);
+        if (text.startsWith("/compact")) {
+          context.tokens = 20_000;
+          yield { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 0, post_tokens: 20_000 } } as unknown as SDKMessage;
+        } else if (context.tokens) {
+          const usage = { input_tokens: context.tokens, output_tokens: 0 };
+          yield { type: "assistant", parent_tool_use_id: null, message: { model: "claude-opus-5-5", usage, content: [] } } as unknown as SDKMessage;
+        }
         yield { type: "result", subtype: "success", total_cost_usd: 0.01, is_error: false } as unknown as SDKMessage;
       }
     }
-    return Object.assign(run(), { interrupt: async () => {}, setPermissionMode: async () => {}, setModel: async () => {}, close: () => {} }) as unknown as Query;
+    return Object.assign(run(), {
+      interrupt: async () => {},
+      setPermissionMode: async () => {},
+      setModel: async () => {},
+      applyFlagSettings: async (s: unknown) => void call.flagSettings.push(s),
+      close: () => {},
+    }) as unknown as Query;
   };
-  return { query, calls };
+  return { query, calls, context };
 }
 
-function setup(settings = DEFAULT_PROJECT_SETTINGS, keyed = true) {
+function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
+  let settings = initial;
   const db = new Database(":memory:");
   migrate(db);
   const sessions = new SessionStore(db);
@@ -103,7 +120,8 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS, keyed = true) {
     answerTimeoutMs: 50,
   });
   const supervisorCall = () => fake.calls.find((c) => Object.keys(c.options.mcpServers ?? {}).includes("kban_supervisor"))!;
-  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, repo, ...fake };
+  const setSettings = (patch: Partial<typeof settings>) => (settings = { ...settings, ...patch });
+  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, setSettings, repo, ...fake };
 }
 
 test("play starts a read-only supervisor with its board tools", async () => {
@@ -322,4 +340,76 @@ test("describeBoard lists columns and cards with who's on them", () => {
   const text = describeBoard(board.doc);
   expect(text).toContain("## Todo (3)");
   expect(text).toContain("#2 Add export [claimed by alex]");
+});
+
+test("the supervisor compacts at the project's point after a turn, with Claude Code's own compaction just beyond it", async () => {
+  const { supervisor, supervisorCall, context, runtime } = setup({ ...DEFAULT_PROJECT_SETTINGS, supervisorCompactTokens: 250_000 });
+  const { sessionId } = supervisor.play("p1");
+  await settle();
+  // Claude Code compacts by itself a little later, for a turn that grows past the point midway.
+  expect(supervisorCall().options.settings).toEqual({ autoCompactEnabled: true, autoCompactWindow: 275_000 });
+
+  // Below it, nothing more happens.
+  context.tokens = 120_000;
+  runtime.send(sessionId!, "Updates: none");
+  await settle();
+  expect(supervisorCall().messages).not.toContain(COMPACT_COMMAND);
+
+  // A turn that ends past it is followed by /compact, once.
+  context.tokens = 260_000;
+  runtime.send(sessionId!, "Updates: #1 finished");
+  await settle();
+  expect(supervisorCall().messages.filter((m) => m === COMPACT_COMMAND)).toHaveLength(1);
+  expect(supervisorCall().messages.at(-1)).toBe(COMPACT_COMMAND);
+  expect(runtime.isLive(sessionId!)).toBe(true);
+
+  // After it the context is small again, so the next turns carry on as usual.
+  runtime.send(sessionId!, "Updates: #2 finished");
+  await settle();
+  expect(supervisorCall().messages.filter((m) => m === COMPACT_COMMAND)).toHaveLength(1);
+});
+
+test("a paused supervisor isn't compacted, and turned off it's left to Claude Code", async () => {
+  const paused = setup({ ...DEFAULT_PROJECT_SETTINGS, supervisorCompactTokens: 100_000 });
+  const { sessionId } = paused.supervisor.play("p1");
+  await settle();
+  await paused.supervisor.pause("p1");
+  paused.context.tokens = 150_000;
+  paused.runtime.send(sessionId!, "Hello");
+  await settle();
+  expect(paused.supervisorCall().messages).not.toContain(COMPACT_COMMAND);
+
+  const off = setup({ ...DEFAULT_PROJECT_SETTINGS, supervisorCompactTokens: null });
+  const state = off.supervisor.play("p1");
+  await settle();
+  expect(off.supervisorCall().options.settings).toBeUndefined();
+  off.context.tokens = 900_000;
+  off.runtime.send(state.sessionId!, "Hello");
+  await settle();
+  expect(off.supervisorCall().messages).not.toContain(COMPACT_COMMAND);
+});
+
+test("a new compaction point reaches the running supervisor", async () => {
+  const { supervisor, supervisorCall, setSettings } = setup();
+  supervisor.play("p1");
+  await settle();
+  setSettings({ supervisorCompactTokens: 400_000 });
+  supervisor.settingsChanged("p1");
+  setSettings({ supervisorCompactTokens: null });
+  supervisor.settingsChanged("p1");
+  await settle();
+  expect(supervisorCall().flagSettings).toEqual([
+    { autoCompactEnabled: true, autoCompactWindow: 440_000 },
+    { autoCompactEnabled: null, autoCompactWindow: null },
+  ]);
+});
+
+test("shouldCompact asks once past the point, and again only after a compaction or more growth", () => {
+  const ctx = (used: number) => ({ used, max: 1_000_000, model: "m" });
+  expect(shouldCompact(ctx(299_999), 300_000, null)).toBe(false);
+  expect(shouldCompact(ctx(300_000), 300_000, null)).toBe(true);
+  expect(shouldCompact(ctx(320_000), 300_000, 300_000)).toBe(false);
+  expect(shouldCompact(ctx(375_000), 300_000, 300_000)).toBe(true);
+  expect(shouldCompact(ctx(900_000), null, null)).toBe(false);
+  expect(shouldCompact(null, 300_000, null)).toBe(false);
 });

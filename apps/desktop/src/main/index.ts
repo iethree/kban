@@ -282,8 +282,11 @@ app.whenReady().then(async () => {
     broadcast("settings:changed", null);
     return next;
   });
+  /** Main-process code that follows a project's settings, e.g. its running supervisor. */
+  const projectSettingsListeners = new Set<(projectId: string) => void>();
   handle("settings:setProject", (id, patch) => {
     const next = settings.setProject(id, patch);
+    for (const listener of projectSettingsListeners) listener(id);
     broadcast("settings:changed", null);
     return next;
   });
@@ -411,6 +414,8 @@ app.whenReady().then(async () => {
   // Landings a crash or quit cut short are finished or undone before anything else lands.
   void workers.recoverLandings().catch((err) => console.warn("kban: recovering landings failed:", err));
   supervisor.onChange((state) => broadcast("supervisor:state", state));
+  // A new compaction point applies to a running supervisor straight away.
+  projectSettingsListeners.add((projectId) => supervisor.settingsChanged(projectId));
   // Offline boards pause their supervisor; it plays again when the board is back.
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
   // Cards added to the to-do column go to a running supervisor, which decides what to start.

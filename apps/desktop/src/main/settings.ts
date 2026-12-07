@@ -5,6 +5,9 @@ import type { SqlDatabase } from "./db";
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ["auto", "ask", "acceptEdits", "fullAuto"];
 export const MAX_WORKERS_LIMIT = 20;
+/** The range for `supervisorCompactTokens`. Claude Code compacts no smaller than 100k. */
+export const COMPACT_TOKENS_MIN = 100_000;
+export const COMPACT_TOKENS_MAX = 1_000_000;
 
 export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   permissionMode: "auto",
@@ -15,10 +18,19 @@ export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = {
   testCommand: "",
   model: null,
   effort: null,
+  supervisorCompactTokens: 300_000,
 };
 
 const money = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(Math.min(value, 100_000) * 100) / 100 : null;
+
+/** null turns it off; a number is kept in range; anything else keeps `base`. */
+const compactTokens = (value: unknown, base: number | null): number | null =>
+  value === null
+    ? null
+    : typeof value === "number" && Number.isFinite(value)
+      ? Math.max(COMPACT_TOKENS_MIN, Math.min(COMPACT_TOKENS_MAX, Math.round(value)))
+      : base;
 
 /** Settings from storage or the window, with anything missing or out of range replaced by its default. */
 export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = DEFAULT_PROJECT_SETTINGS): ProjectSettings {
@@ -35,6 +47,7 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
     testCommand: typeof r.testCommand === "string" ? r.testCommand.trim().slice(0, 500) : base.testCommand,
     model: "model" in r ? normalizeModel(r.model) : base.model,
     effort: "effort" in r ? normalizeEffort(r.effort) : base.effort,
+    supervisorCompactTokens: "supervisorCompactTokens" in r ? compactTokens(r.supervisorCompactTokens, base.supervisorCompactTokens) : base.supervisorCompactTokens,
   };
 }
 
