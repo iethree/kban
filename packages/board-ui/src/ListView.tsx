@@ -8,6 +8,7 @@ import type { Card, Column, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
 import { useCollapsed } from "./lib/collapsed";
 import { useReadOnly } from "./lib/readonly";
+import { CommentCount } from "./Card";
 import { CardLabels } from "./Labels";
 import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { Composer } from "./Column";
@@ -193,6 +194,7 @@ function ListRowContent({ card, labelColors, ...props }: RowProps) {
       <span className="list-title">
         <span className={`list-title-text${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</span>
         {card.description && <AlignLeft size={13} className="list-has-desc" aria-label="Has description" />}
+        <CommentCount card={card} />
         {card.run && <RunBadge run={card.run} />}
         <CardLabels labels={card.labels} colors={labelColors} className="list-labels" />
       </span>

@@ -13,6 +13,7 @@ import { ORIGIN, currentUrl } from "@kban/shared/domains";
 import { toShortId } from "@kban/shared/ids";
 import { CLI_VERSION } from "@kban/shared/cli-version";
 import { KEY_RE, type PublicAccess } from "@kban/shared/keys";
+import { unreadComments } from "@kban/shared/reducer";
 import { DEFAULT_COLUMNS, LIMITS, type Op } from "@kban/shared/types";
 import { ApiError, NetworkError, ProjectApi } from "@kban/client/api";
 import {
@@ -28,7 +29,8 @@ import {
   formatActivity,
   formatCard,
   helpText,
-  logEntry,
+  boardCards,
+  formatComment,
   nextCard,
   pageUrl,
   parseArgs,
@@ -344,14 +346,46 @@ const commands: Record<string, Command> = {
       ])
       .catch((err) => claimError(err, card.number));
     out(success(st, `${num(st, card.number)} ${card.title} ${st.dim("→")} ${columnStyle(st, target.name)} ${st.dim("(claimed by")} ${person(st, who)}${st.dim(")")}`));
+    const unread = unreadComments(card, "agent").length;
+    if (unread) out(`${st.yellow(`${unread} unread comment${unread === 1 ? "" : "s"} from people.`)} Read with: ${st.cyan(`kban comments ${card.number}`)}`);
   },
 
   async log(args, rest) {
     const ref = projectFor(args);
     const id = cardRef(rest[0]);
-    const text = await requiredText(rest.slice(1), "the note to log");
-    const res = await new Api(ref).ops([{ type: "appendToCard", id, text: logEntry(text, agentName(args)) }]);
-    out(success(st, `Logged on ${num(st, res.results[0]?.number ?? "?")}`));
+    const text = await requiredText(rest.slice(1), "the comment");
+    const res = await new Api(ref).ops([commentOp(id, text, agentName(args))]);
+    out(success(st, `Commented on ${num(st, res.results[0]?.number ?? "?")}`));
+  },
+
+  async comment(args, rest) {
+    return commands.log!(args, rest);
+  },
+
+  async comments(args, rest) {
+    const ref = projectFor(args);
+    const api = new Api(ref);
+    const board = await api.board();
+    if (!rest[0]) {
+      // Every card's unread comments from people, without marking them read: they may be for another agent's card.
+      const cards = boardCards(board)
+        .map((card) => ({ card, unread: unreadComments(card, "agent") }))
+        .filter((c) => c.unread.length);
+      if (args.flags.json) return json(cards.map(({ card, unread }) => ({ number: card.number, title: card.title, comments: unread })));
+      if (!cards.length) return out("No unread comments from people.");
+      for (const { card, unread } of cards) {
+        out(`${num(st, card.number)} ${st.bold(card.title || "(untitled)")}\n`);
+        out(unread.map((c) => formatComment(c, st)).join("\n"));
+      }
+      return out(st.dim(`Read one card's comments, and mark them read, with: kban comments <card>`));
+    }
+    const card = findCard(board, String(cardRef(rest[0])));
+    const comments = card.comments ?? [];
+    // Showing a card's comments to an agent is it reading them.
+    if (unreadComments(card, "agent").length) await api.ops([{ type: "readComments", id: card.id, by: "agent" }]);
+    if (args.flags.json) return json(comments);
+    if (!comments.length) return out(`No comments on ${num(st, card.number)}.`);
+    out(comments.map((c) => formatComment(c, st)).join("\n"));
   },
 
   async done(args, rest) {
@@ -361,8 +395,8 @@ const commands: Record<string, Command> = {
     const card = findCard(board, String(cardRef(rest[0])));
     const target = flag(args, "column") ? findColumn(board, flag(args, "column")!) : doneColumn(board);
     const summary = await optionalText(rest.slice(1));
-    const ops: Op[] = [];
-    if (summary.trim()) ops.push({ type: "appendToCard", id: card.id, text: logEntry(summary, agentName(args), Date.now(), "done") });
+    const ops: (Op | Record<string, unknown>)[] = [];
+    if (summary.trim()) ops.push(commentOp(card.id, summary, agentName(args)));
     ops.push({ type: "moveCard", id: card.id, columnId: target.id, index: 0 });
     await api.ops(ops);
     out(success(st, `${num(st, card.number)} ${card.title} ${st.dim("→")} ${columnStyle(st, target.name)}`));
@@ -563,6 +597,13 @@ const commands: Record<string, Command> = {
     })()}`);
   },
 };
+
+/** An agent's comment on a card; the server marks it as an agent's and gives it an id. */
+const commentOp = (id: string | number, text: string, author: string): Record<string, unknown> => ({
+  type: "addComment",
+  id,
+  comment: { author, text: text.trim() },
+});
 
 async function docWrite(args: Args, mode: "write" | "append", rest: string[]) {
   const title = rest[0];

@@ -677,6 +677,9 @@ export class ProjectRoom extends DurableObject<Env> {
       if (op.type === "addCard") op.card = fixed;
       else op.patch = fixed;
     }
+    // Everything over HTTP is an agent's: its comments are agent comments, and what it reads are people's comments.
+    if (op.type === "addComment" && isObj(op.comment)) op.comment = { ...op.comment, by: "agent", ...(op.comment.id === undefined ? { id: newId() } : {}) };
+    if (op.type === "readComments") op.by = "agent";
     if (op.type === "addDocument" && isObj(op.document) && op.document.id === undefined)
       op.document = { ...op.document, id: newId() };
     if (op.type === "addColumn" && op.id === undefined) op.id = newId();
@@ -740,7 +743,8 @@ export class ProjectRoom extends DurableObject<Env> {
     if (!op || (op.type !== "init" && !this.load().initialized)) return ack();
     this.ensureStorage();
     if (!this.opIds.claim(opId)) return ack();
-    const result = this.commit(op, opId, "user");
+    // The desktop app's agents edit over the same socket as its user; their comments say they're an agent's.
+    const result = this.commit(op, opId, op.type === "addComment" ? op.comment.by : "user");
     if (typeof result === "object") {
       // Tell the sender why its edit didn't stick; its app drops the edit and shows the error.
       const refused: ServerMessage = { t: "ack", opId, code: PROJECT_FULL, error: projectFullError(result.full) };
@@ -804,7 +808,17 @@ const actorOf = (request: Request): Actor =>
   (request.headers.get("X-Kban-Actor") ?? request.headers.get("X-Kanban-Actor")) === "user" ? "user" : "agent";
 
 /** Ops whose `id` is a card, which HTTP callers may give as a card number (12 or "#12"). */
-const CARD_OPS = new Set(["updateCard", "moveCard", "deleteCard", "claimCard", "appendToCard", "setCardRun"]);
+const CARD_OPS = new Set([
+  "updateCard",
+  "moveCard",
+  "deleteCard",
+  "claimCard",
+  "appendToCard",
+  "setCardRun",
+  "addComment",
+  "readComments",
+  "deleteComment",
+]);
 
 const keyDenied = (reason: "required" | "invalid") =>
   Response.json(

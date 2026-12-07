@@ -34,6 +34,8 @@ export type ActivityEvent =
   | { kind: "card.edited"; card: CardRef; changes: CardChanges }
   | { kind: "card.claimed"; card: CardRef; assignee: string }
   | { kind: "card.noted"; card: CardRef; text: string }
+  /** `author` is the comment's author name ("" when unknown); `text` is an excerpt. */
+  | { kind: "card.commented"; card: CardRef; author: string; text: string }
   | { kind: "card.deleted"; card: CardRef; from?: ColumnRef }
   | { kind: "document.created"; document: { id: string; title: string } }
   | { kind: "document.edited"; document: { id: string; title: string } }
@@ -56,6 +58,8 @@ export type ActivityEntry = ActivityEvent & { seq: number; at: number; user?: Ac
 export const MERGE_WINDOW_MS = 10 * 60 * 1000;
 
 const NOTE_EXCERPT = 280;
+
+const excerpt = (text: string) => (text.length > NOTE_EXCERPT ? `${text.slice(0, NOTE_EXCERPT - 1)}…` : text);
 
 const sameLabels = (a: string[] = [], b: string[] = []) => a.length === b.length && a.every((l, i) => l === b[i]);
 
@@ -140,7 +144,13 @@ export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
       const card = next.cards[op.id];
       const text = op.text.trim();
       if (!card || !text) return [];
-      return [{ kind: "card.noted", card: cardRef(card), text: text.length > NOTE_EXCERPT ? `${text.slice(0, NOTE_EXCERPT - 1)}…` : text }];
+      return [{ kind: "card.noted", card: cardRef(card), text: excerpt(text) }];
+    }
+
+    case "addComment": {
+      const card = next.cards[op.id];
+      if (!card) return [];
+      return [{ kind: "card.commented", card: cardRef(card), author: op.comment.author, text: excerpt(op.comment.text.trim()) }];
     }
 
     case "deleteCard": {
@@ -169,6 +179,9 @@ export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
     case "setColumnIcon":
     case "setLabelColor":
     case "guessColumnIcon":
+    // Reading and removing comments are housekeeping; the comment itself was recorded when it was added.
+    case "readComments":
+    case "deleteComment":
     // Run status changes every few minutes while an agent works; the card's own notes say what happened.
     case "setCardRun":
       return [];

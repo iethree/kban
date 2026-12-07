@@ -1,7 +1,8 @@
 import { memo } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { AlignLeft } from "lucide-react";
+import { AlignLeft, MessageSquare } from "lucide-react";
+import { unreadComments } from "@kban/shared/reducer";
 import type { Card } from "@kban/shared/types";
 import { CardLabels } from "./Labels";
 import { PRIORITY_LABEL, PriorityIcon, RunBadge } from "./ui";
@@ -32,6 +33,7 @@ export const CardBody = memo(function CardBody({ card, labelColors }: { card: Ca
             <AlignLeft size={13} />
           </span>
         )}
+        <CommentCount card={card} />
         <span className="card-meta-end">
           {card.assignee && (
             <span className="card-assignee" title={`Claimed by ${card.assignee}`}>
@@ -51,6 +53,20 @@ export const CardBody = memo(function CardBody({ card, labelColors }: { card: Ca
     </>
   );
 });
+
+/** How many comments a card has, marked when an agent wrote some that nobody has read yet. */
+export function CommentCount({ card }: { card: Card }) {
+  const total = card.comments?.length ?? 0;
+  if (!total) return null;
+  const unread = unreadComments(card, "user").length;
+  const title = `${total} comment${total === 1 ? "" : "s"}${unread ? `, ${unread} unread from agents` : ""}`;
+  return (
+    <span className={`card-comments${unread ? " is-unread" : ""}`} title={title} aria-label={title}>
+      <MessageSquare size={12} />
+      {total}
+    </span>
+  );
+}
 
 export function SortableCard({ card, labelColors, onOpen }: { card: Card; labelColors: LabelColors; onOpen: (id: string) => void }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: card.id });

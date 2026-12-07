@@ -149,3 +149,37 @@ describe("Claude Code skill", () => {
     expect(skill).toContain("kban next --json");
   });
 });
+
+describe("comments", () => {
+  const at = Date.UTC(2026, 9, 17, 9, 30);
+  const comments = [
+    { id: "k1", author: "Ryan", by: "user" as const, text: "Use the v2 API\nand add tests", createdAt: at },
+    { id: "k2", author: "claude", by: "agent" as const, text: "On it", createdAt: at, readAt: at },
+    { id: "k3", author: "", by: "user" as const, text: "Thanks", createdAt: at, readAt: at },
+  ];
+
+  test("formatComment marks people's unread comments", async () => {
+    const { formatComment } = await import("../src/lib");
+    expect(formatComment(comments[0]!)).toBe("2026-10-17 09:30 UTC  Ryan (person, unread)\n  Use the v2 API\n  and add tests\n");
+    expect(formatComment(comments[1]!)).toBe("2026-10-17 09:30 UTC  claude (agent)\n  On it\n");
+    expect(formatComment(comments[2]!)).toBe("2026-10-17 09:30 UTC  someone (person)\n  Thanks\n");
+  });
+
+  test("the board line and card show unread comments from people", async () => {
+    const { formatCard } = await import("../src/lib");
+    const card = { ...findCard(board, "1"), comments };
+    expect(cardLine(card)).toBe("#1 low one  [low]  (1 unread comment)");
+    const shown = formatCard(card, { origin: "https://k.example", id: "abc" }, "Demo");
+    expect(shown).toContain("Comments (3)\n\n2026-10-17 09:30 UTC  Ryan (person, unread)");
+  });
+
+  test("a comment in the activity feed", async () => {
+    const { formatActivity } = await import("../src/lib");
+    const entry = { kind: "card.commented", card: { id: "c", number: 7, title: "Fix" }, author: "Ryan", text: "Use\nv2", seq: 1, at, user: "user" } as const;
+    expect(formatActivity(entry)).toBe("2026-10-17 09:30 UTC  user   #7 Fix: comment from Ryan — Use v2");
+  });
+
+  test("the Claude Code skill tells agents to read comments", () => {
+    expect(claudeSkill("https://example.test")).toContain("kban comments <number>");
+  });
+});

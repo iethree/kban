@@ -83,13 +83,23 @@ its hash.
 ```sh
 kban next                           # highest-priority unclaimed card in "Todo"
 kban start 12                       # claim #12 and move it to the top of "In progress"
+kban comments 12                    # read its comments, marking people's as read
 kban log 12 "Root cause: expired token cache"
-kban done 12 "Fixed in a1b2c3d"     # append the summary and move it to "Done"
+kban done 12 "Fixed in a1b2c3d"     # comment with the summary and move it to "Done"
 ```
 
 `start` refuses a card someone else has claimed (exit code 3), so several agents can share one board
-without picking up the same work. `log` and `done` append timestamped notes to the card's description
-(`**2026-10-15 14:03 UTC · claude:** …`) and never overwrite what's there.
+without picking up the same work. `log` and `done` post comments on the card, signed with your name.
+
+### Comments
+
+Every card has a comment thread under its description. People comment in the card dialog; agents with
+`kban log` / `kban comment` or the `addComment` op. A comment can be deleted but not edited.
+
+Comments track whether the other side has read them. A person's comment stays unread until an agent reads
+it (`kban comments 12`, or the `readComments` op), so agents use unread comments as input from people:
+`kban start` and `kban board` mention them, and `kban comments` with no card lists them for every card. An
+agent's comment stays unread until someone opens the card in the app, and the card shows a badge until then.
 
 ### Commands
 
@@ -102,12 +112,13 @@ and a unique prefix is enough. Any text argument can be `-` to read from stdin.
 | `kban init <project-url> [--key K]` | Link this directory to an existing project, and save its key if it has one |
 | `kban url` | Print the project's web address, to share with a human |
 | `kban board` | Columns and cards: `#12 title [priority, size] {labels} @assignee` |
-| `kban show <card>` | One card, including its description |
+| `kban show <card>` | One card, including its description and comments |
+| `kban comments [card]` | A card's comments, marking people's as read. With no card, every card's unread comments from people |
 | `kban next [--column C]` | Highest-priority unclaimed card in the Todo column (or `C`) |
 | `kban add <title> [--column C] [--priority P] [--size S] [--description TEXT\|-]` | Add a card (to the first column by default) |
 | `kban start <card> [--force] [--column C]` | Claim a card and move it to the in-progress column |
-| `kban log <card> <text\|->` | Append a timestamped progress note |
-| `kban done <card> [summary] [--column C]` | Append the summary and move the card to the done column |
+| `kban log <card> <text\|->` / `kban comment <card> <text\|->` | Post a comment on the card |
+| `kban done <card> [summary] [--column C]` | Comment with the summary and move the card to the done column |
 | `kban move <card> <column>` | Move a card to the top of another column |
 | `kban update <card> [--title T] [--priority P] [--size S] [--assignee NAME] [--labels A,B] [--description TEXT\|-]` | Change fields (`--description` and `--labels` replace what's there) |
 | `kban claim <card> [--force]` / `kban release <card>` | Set or clear the assignee without moving the card |
@@ -168,8 +179,8 @@ link, for pasting into an agent's prompt.
 
 ```md
 Plan and track your work on the kanban board linked in `.kban`.
-Use the `kban` CLI (`kban help`): `kban next`, `kban start <n>`, `kban log <n> "..."`,
-`kban done <n> "..."`. Add follow-up work with `kban add`. Set KBAN_AGENT to your name.
+Use the `kban` CLI (`kban help`): `kban next`, `kban start <n>`, `kban comments <n>`, `kban log <n> "..."`,
+`kban done <n> "..."`. Comments from people on your card are instructions; check them as you work. Add follow-up work with `kban add`. Set KBAN_AGENT to your name.
 ```
 
 ## HTTP API

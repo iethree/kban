@@ -4,6 +4,7 @@ import { LIMITS, PRIORITIES, SIZES, type Card, type CardFields, type Column, typ
 import { useReadOnly } from "./lib/readonly";
 import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { AssigneeInput } from "./AssigneeInput";
+import { CardComments } from "./Comments";
 import { LabelsField } from "./Labels";
 import { MarkdownField } from "./Markdown";
 import { Modal, PRIORITY_LABEL, PriorityIcon, timeAgo, useAutosize } from "./ui";
@@ -80,6 +81,7 @@ export function CardModal({
               maxLength={LIMITS.description}
               className="card-modal-desc"
             />
+            <CardComments card={card} dispatch={dispatch} />
           </div>
 
           <aside className="card-modal-side">

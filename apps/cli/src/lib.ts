@@ -4,7 +4,8 @@
  */
 import type { ActivityEntry } from "@kban/shared/activity";
 import { doneColumnOf, logEntry, progressColumnOf, timestamp, todoColumnOf } from "@kban/shared/workflow";
-import { PRIORITIES, SIZES, type Card, type Priority, type Size } from "@kban/shared/types";
+import { unreadComments } from "@kban/shared/reducer";
+import { PRIORITIES, SIZES, type Card, type Comment, type Priority, type Size } from "@kban/shared/types";
 import { parseProjectRef as parseSharedRef, projectPath } from "@kban/shared/urls";
 import type { ExportedProject } from "@kban/shared/validate";
 import { column as columnName, link, num, person, plain, priority as priorityText, type Style } from "./style";
@@ -187,6 +188,10 @@ export function cardLine(card: Card, s: Style = plain): string {
     tags.length ? `${s.dim("[")}${tags.join(s.dim(", "))}${s.dim("]")}` : "",
     card.labels?.length ? `${s.dim("{")}${card.labels.join(s.dim(", "))}${s.dim("}")}` : "",
     card.assignee ? person(s, `@${card.assignee}`) : "",
+    (() => {
+      const unread = unreadComments(card, "agent").length;
+      return unread ? s.yellow(`(${unread} unread comment${unread === 1 ? "" : "s"})`) : "";
+    })(),
   ]
     .filter(Boolean)
     .join("  ");
@@ -218,7 +223,20 @@ export function formatCard(card: BoardCard, ref: ProjectRef, projectTitle: strin
     `${label("URL:")}${link(s, `${pageUrl(ref, projectTitle)}?card=${card.id}`)}`,
     "",
     card.description || s.dim("(no description)"),
+    ...(card.comments?.length ? ["", s.bold(`Comments (${card.comments.length})`), "", ...card.comments.map((c) => formatComment(c, s))] : []),
   ].join("\n");
+}
+
+/**
+ * A comment with a header line: "2026-10-15 14:03 UTC  ryan (person, unread)", then its text indented.
+ * "unread" marks a person's comment no agent has marked read.
+ */
+export function formatComment(c: Comment, s: Style = plain): string {
+  const who = c.author || (c.by === "agent" ? "an agent" : "someone");
+  const tags = [c.by === "agent" ? "agent" : "person", c.by === "user" && c.readAt === undefined ? "unread" : ""].filter(Boolean);
+  const head = `${s.dim(timestamp(c.createdAt))}  ${c.by === "agent" ? s.cyan(who) : person(s, who)} ${s.dim(`(${tags.join(", ")})`)}`;
+  const body = c.text.trim().split("\n").map((line) => `  ${line}`).join("\n");
+  return `${head}\n${body}\n`;
 }
 
 /** One feed entry as a line: "2026-10-15 14:03 UTC  agent  #12 Fix login: Backlog → In progress". */
@@ -250,6 +268,8 @@ export function formatActivity(e: ActivityEntry, s: Style = plain): string {
         return `${card(e.card)}: claimed by ${person(s, e.assignee)}`;
       case "card.noted":
         return `${card(e.card)}: note — ${e.text.replace(/\s+/g, " ")}`;
+      case "card.commented":
+        return `${card(e.card)}: comment${e.author ? ` from ${person(s, e.author)}` : ""} — ${e.text.replace(/\s+/g, " ")}`;
       case "card.deleted":
         return `${card(e.card)}: deleted`;
       case "document.created":
@@ -302,7 +322,7 @@ function helpBody(origin: string): string {
   return [
     `kban — plan and track work on a shared kanban board (${origin})`,
     "",
-    `Typical loop:  kban next → kban start 12 → kban log 12 "…" → kban done 12 "…"`,
+    `Typical loop:  kban next → kban start 12 → kban comments 12 → kban log 12 "…" → kban done 12 "…"`,
     "",
     section("Setup", [
       ["kban new <title> [--columns A,B,C]", "Create a project and link this directory"],
@@ -312,7 +332,8 @@ function helpBody(origin: string): string {
     "",
     section("Reading", [
       ["kban board", "Columns and cards: #number title [priority, size] {labels} @assignee"],
-      ["kban show <card>", "One card, including its description"],
+      ["kban show <card>", "One card, including its description and comments"],
+      ["kban comments [card]", "A card's comments, marking people's as read; with no card, unread ones on every card"],
       ["kban next [--column C]", "Highest-priority unclaimed card in the Todo column (or C)"],
       ["kban activity [--limit N]", "What changed lately: moves, claims, edits, notes (default 20)"],
       ["kban docs", "List documents"],
@@ -322,8 +343,9 @@ function helpBody(origin: string): string {
     section("Working on cards", [
       ["kban add <title> [--column C] [--priority P] [--size S] [--labels A,B] [--description TEXT|-]", "Add a card"],
       ["kban start <card> [--force]", "Claim the card and move it to the top of the in-progress column"],
-      ["kban log <card> <text|->", "Append a timestamped progress note to the card's description"],
-      ["kban done <card> [summary]", "Append the summary and move the card to the done column"],
+      ["kban log <card> <text|->", "Post a progress update as a comment on the card"],
+      ["kban comment <card> <text|->", "Same as log: comment on the card"],
+      ["kban done <card> [summary]", "Comment with the summary and move the card to the done column"],
       ["kban move <card> <column>", "Move to the top of another column"],
       ["kban update <card> [--title T] [--priority P] [--size S] [--assignee NAME] [--labels A,B] [--description TEXT|-]", "Change fields (--labels replaces them all; \"\" clears)"],
       ["kban claim <card> [--force]", "Mark yourself as working on it, without moving it"],
@@ -357,7 +379,7 @@ function helpBody(origin: string): string {
     "",
     "Options",
     "  --json           JSON output for board, show, next, docs and doc",
-    "  --as NAME        Who you are, for claims and log entries",
+    "  --as NAME        Who you are, for claims and comments",
     '                   (default: $KBAN_AGENT, "agent" in .kban, then your username)',
     "  --project REF    Project URL or id (default: $KBAN_PROJECT, then the nearest .kban file)",
     '  --key KEY        Key for a protected project (default: $KBAN_KEY, then "key" in .kban)',

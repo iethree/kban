@@ -1,4 +1,4 @@
-import type { Card, Column, Doc, Op, ProjectDocument } from "./types";
+import type { Card, Column, Comment, Doc, Op, ProjectDocument } from "./types";
 import { LIMITS } from "./types";
 
 export function emptyDoc(): Doc {
@@ -33,6 +33,11 @@ function findColumnOfCard(doc: Doc, cardId: string): Column | undefined {
 function appendText(existing: string, text: string, max: number): string {
   const head = existing.trimEnd();
   return (head ? `${head}\n\n${text.trim()}` : text.trim()).slice(0, max);
+}
+
+/** Comments on the card that `reader`'s side hasn't read: an agent's unread user comments, or a person's unread agent comments. */
+export function unreadComments(card: Card, reader: Comment["by"]): Comment[] {
+  return (card.comments ?? []).filter((c) => c.by !== reader && c.readAt === undefined);
 }
 
 /** The current assignee if a claim would take the card from someone else, otherwise null. */
@@ -212,6 +217,31 @@ export function applyOp(doc: Doc, op: Op, now: number): Doc {
       if (!card || !op.text.trim()) return doc;
       const description = appendText(card.description, op.text, LIMITS.description);
       return touch({ cards: { ...doc.cards, [op.id]: { ...card, description, updatedAt: now } } });
+    }
+
+    case "addComment": {
+      const card = doc.cards[op.id];
+      const comments = card?.comments ?? [];
+      if (!card || !op.comment.text.trim() || comments.length >= LIMITS.commentsPerCard) return doc;
+      if (comments.some((c) => c.id === op.comment.id)) return doc;
+      const comment: Comment = { ...op.comment, createdAt: now };
+      return touch({ cards: { ...doc.cards, [op.id]: { ...card, comments: [...comments, comment], updatedAt: now } } });
+    }
+
+    case "readComments": {
+      const card = doc.cards[op.id];
+      if (!card || !unreadComments(card, op.by).length) return doc;
+      const comments = card.comments!.map((c) => (c.by !== op.by && c.readAt === undefined ? { ...c, readAt: now } : c));
+      // Reading isn't an edit, so the card keeps its updatedAt.
+      return { ...doc, cards: { ...doc.cards, [op.id]: { ...card, comments } } };
+    }
+
+    case "deleteComment": {
+      const card = doc.cards[op.id];
+      if (!card?.comments?.some((c) => c.id === op.commentId)) return doc;
+      const comments = card.comments.filter((c) => c.id !== op.commentId);
+      const { comments: _, ...rest } = card;
+      return touch({ cards: { ...doc.cards, [op.id]: comments.length ? { ...card, comments, updatedAt: now } : { ...rest, updatedAt: now } } });
     }
 
     case "updateCard": {

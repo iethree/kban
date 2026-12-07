@@ -1,5 +1,5 @@
 import type { ColumnIcon } from "./column-icons";
-import type { Card, CardFields, Column, Doc, DocumentFields, Op, Priority, Size, ProjectDocument } from "./types";
+import type { Card, CardFields, Column, Comment, Doc, DocumentFields, Op, Priority, Size, ProjectDocument } from "./types";
 import { isColor, isLabelColor } from "./colors";
 import { isColumnIcon } from "./column-icons";
 import { normalizeDoc } from "./reducer";
@@ -32,6 +32,34 @@ export function cleanLabels(v: unknown): string[] | undefined {
     seen.add(name.toLowerCase());
     out.push(name);
     if (out.length >= LIMITS.labelsPerCard) break;
+  }
+  return out;
+}
+
+const commentBy = (v: unknown): Comment["by"] | undefined => (v === "user" || v === "agent" ? v : undefined);
+
+/** A card's comments from an import file; anything malformed is dropped rather than failing the import. */
+function cleanComments(v: unknown, now: number): Comment[] {
+  if (!Array.isArray(v)) return [];
+  const out: Comment[] = [];
+  const seen = new Set<string>();
+  for (const raw of v) {
+    if (out.length >= LIMITS.commentsPerCard) break;
+    if (!isObj(raw)) continue;
+    const text = str(raw.text, LIMITS.comment);
+    if (!text?.trim()) continue;
+    let commentId = id(raw.id) ?? newId();
+    if (seen.has(commentId)) commentId = newId();
+    seen.add(commentId);
+    const readAt = num(raw.readAt);
+    out.push({
+      id: commentId,
+      author: str(raw.author, LIMITS.assignee)?.trim() ?? "",
+      by: commentBy(raw.by) ?? "user",
+      text,
+      createdAt: num(raw.createdAt) ?? now,
+      ...(readAt === undefined ? {} : { readAt }),
+    });
   }
   return out;
 }
@@ -219,6 +247,25 @@ export function sanitizeOp(raw: unknown): Op | null {
       if (!targetId || text === undefined) return null;
       return { type: raw.type, id: targetId, text };
     }
+    case "addComment": {
+      const cardId = id(raw.id);
+      if (!cardId || !isObj(raw.comment)) return null;
+      const commentId = id(raw.comment.id);
+      const text = str(raw.comment.text, LIMITS.comment);
+      if (!commentId || !text?.trim()) return null;
+      const author = str(raw.comment.author, LIMITS.assignee)?.trim() ?? "";
+      return { type: "addComment", id: cardId, comment: { id: commentId, author, by: commentBy(raw.comment.by) ?? "user", text } };
+    }
+    case "readComments": {
+      const cardId = id(raw.id);
+      if (!cardId) return null;
+      return { type: "readComments", id: cardId, by: commentBy(raw.by) ?? "user" };
+    }
+    case "deleteComment": {
+      const cardId = id(raw.id);
+      const commentId = id(raw.commentId);
+      return cardId && commentId ? { type: "deleteComment", id: cardId, commentId } : null;
+    }
     case "updateCard": {
       const cardId = id(raw.id);
       const patch = cardPatch(raw.patch);
@@ -361,6 +408,10 @@ export function importDoc(raw: unknown, now = Date.now()): Doc {
         ...(() => {
           const labels = cleanLabels(rawCard.labels);
           return labels?.length ? { labels } : {};
+        })(),
+        ...(() => {
+          const comments = cleanComments(rawCard.comments, now);
+          return comments.length ? { comments } : {};
         })(),
         createdAt: num(rawCard.createdAt) ?? now,
         updatedAt: num(rawCard.updatedAt) ?? now,
