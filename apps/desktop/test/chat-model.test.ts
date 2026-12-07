@@ -15,7 +15,6 @@ import {
   toolImagePaths,
   toolPath,
   waitingFor,
-  withoutLocalImages,
   type ChatState,
 } from "../src/renderer/chat/model";
 
@@ -218,9 +217,6 @@ test("a message's local images: Markdown images and links, and absolute paths in
   ).toEqual(["docs/before.PNG", "/tmp/a b.jpg", "/tmp/shot.png", "/var/folders/x/T/s.webp"]);
   expect(imageRefs("see https://example.com/a.png or file:///tmp/x.png or src/a.ts")).toEqual([]);
   expect(imageRefs("ls /tmp/*.png && cp a.png /tmp/b.png")).toEqual(["/tmp/b.png"]);
-  expect(withoutLocalImages("a ![after](docs/after.png) b ![web](https://x.com/a.png) c ![](/tmp/x.png) [link](/tmp/y.png)")).toBe(
-    "a after b ![web](https://x.com/a.png) c  [link](/tmp/y.png)",
-  );
 });
 
 test("images a tool call read, wrote or named", () => {

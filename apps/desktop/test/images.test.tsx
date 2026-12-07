@@ -5,6 +5,7 @@ let React: typeof import("react");
 let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
 let images: typeof import("../src/renderer/images");
+let chatMarkdown: typeof import("../src/renderer/chat/ChatMarkdown");
 
 /** What the renderer asked the main process for, and what it answered. */
 const calls: { channel: string; args: unknown[] }[] = [];
@@ -29,6 +30,7 @@ beforeAll(async () => {
   act = React.act;
   ({ createRoot } = await import("react-dom/client"));
   images = await import("../src/renderer/images");
+  chatMarkdown = await import("../src/renderer/chat/ChatMarkdown");
 });
 afterAll(() => GlobalRegistrator.unregister());
 afterEach(() => {
@@ -92,4 +94,48 @@ test("a thumbnail opens larger; it opens in its app, and Escape closes it", asyn
   expect(calls.at(-1)).toEqual({ channel: "app:openPath", args: ["p1", "/private/tmp/shot.png"] });
   await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
   expect(document.querySelector(".image-lightbox")).toBeNull();
+});
+
+// #124: the window's CSP lets images load only from data: URLs and the boards' servers, so an <img>
+// of a local file or another site showed as a broken image in the chat.
+test("agent Markdown has no image the window can't load: local ones become thumbnails, web ones links", async () => {
+  const { ImageSource } = images;
+  const { ChatMarkdown } = chatMarkdown;
+  const source = [
+    "Before ![before](/tmp/shot.png) and ![after shot](</tmp/after shot.png>), [![badge](https://x.test/b.svg)](https://x.test)",
+    "",
+    "![web](https://example.com/a.png) ![dot](data:image/png;base64,CCCC) ![ref][r] <img src=\"rel/c.png\" alt=\"raw\">",
+    "",
+    "[r]: /tmp/ref.png",
+  ].join("\n");
+  const { host } = await mount(
+    <ImageSource.Provider value={{ projectId: "p1", base: "/w" }}>
+      <ChatMarkdown source={source} />
+    </ImageSource.Provider>,
+  );
+  const markdown = host.querySelector(".markdown")!;
+  // Only the data: image is left as an <img> in the text.
+  expect([...markdown.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual(["data:image/png;base64,CCCC"]);
+  expect(markdown.textContent).toContain("Before before and after shot, badge");
+  expect(markdown.textContent).toContain("ref raw");
+  const web = [...markdown.querySelectorAll("a")].find((a) => a.textContent === "web");
+  expect(web?.getAttribute("href")).toBe("https://example.com/a.png");
+  expect(web?.getAttribute("rel")).toBe("noopener noreferrer");
+  // Every local image is read by the main process, from the session's folder.
+  expect(calls.filter((c) => c.channel === "files:image").map((c) => c.args[1]).sort()).toEqual(["/tmp/after shot.png", "/tmp/ref.png", "/tmp/shot.png", "rel/c.png"]);
+  expect([...host.querySelectorAll(".chat-image img")].map((img) => img.getAttribute("src"))).toEqual(["data:image/png;base64,AAAA"]);
+});
+
+test("Markdown without images is left as rendered, and has no thumbnails while it streams", async () => {
+  const { ImageSource } = images;
+  const { ChatMarkdown, withLoadableImages } = chatMarkdown;
+  expect(withLoadableImages("<p>a <b>b</b></p>")).toEqual({ html: "<p>a <b>b</b></p>", local: [] });
+  const { host } = await mount(
+    <ImageSource.Provider value={{ projectId: "p1" }}>
+      <ChatMarkdown source="see ![shot](/tmp/shot.png)" thumbnails={false} />
+    </ImageSource.Provider>,
+  );
+  expect(calls).toEqual([]);
+  expect(host.querySelector("img")).toBeNull();
+  expect(host.textContent?.trim()).toBe("see shot");
 });

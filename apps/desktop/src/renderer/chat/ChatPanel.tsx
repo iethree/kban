@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
 import { Bot, ChevronRight, CircleStop, ExternalLink, GitFork, Maximize2, Plus, Radar, SendHorizontal, X } from "lucide-react";
-import { Markdown } from "@kban/board-ui/Markdown";
 import { RunBadge, RunVisualizer, timeAgo } from "@kban/board-ui/ui";
 import type { AgentStatus, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
@@ -9,6 +8,7 @@ import { kban } from "../bridge";
 import { showSessionMenu } from "./session-menu";
 import { useAgentStatuses, useMarkSeen } from "../statuses";
 import { ImageSource, Thumbnails } from "../images";
+import { ChatMarkdown } from "./ChatMarkdown";
 import {
   activeThinking,
   composerPlaceholder,
@@ -19,7 +19,6 @@ import {
   toolLabel,
   toolPath,
   waitingFor,
-  withoutLocalImages,
   type ChatItem,
   type ChatState,
 } from "./model";
@@ -427,9 +426,8 @@ function Item({
     case "text":
       return (
         <div className="chat-text">
-          <Markdown source={withoutLocalImages(item.text)} />
-          {/* Not while it streams: a path half written isn't one to load yet. */}
-          {!item.streaming && <Thumbnails paths={imageRefs(item.text)} />}
+          {/* No thumbnails while it streams: a path half written isn't one to load yet. */}
+          <ChatMarkdown source={item.text} thumbnails={!item.streaming} />
           {item.uuid && (
             <button type="button" className="chat-fork" onClick={() => onFork(item.uuid)} title="Fork the session from here">
               <GitFork size={12} />
@@ -562,7 +560,7 @@ function SubagentCard({ item, onOpen, onFork }: { item: Extract<ChatItem, { kind
           </div>
           {agent.report && (
             <div className="chat-text chat-agent-report">
-              <Markdown source={agent.report} />
+              <ChatMarkdown source={agent.report} />
             </div>
           )}
         </>
@@ -613,7 +611,7 @@ function SubagentView({
           {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
           {agent.report && (
             <div className="chat-text chat-agent-report">
-              <Markdown source={agent.report} />
+              <ChatMarkdown source={agent.report} />
             </div>
           )}
         </>

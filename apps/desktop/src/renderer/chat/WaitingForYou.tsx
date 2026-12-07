@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { MessageCircleQuestionMark, ShieldQuestionMark } from "lucide-react";
-import { Markdown } from "@kban/board-ui/Markdown";
+import { ChatMarkdown } from "./ChatMarkdown";
 import type { Approval } from "../../ipc/contract";
 import type { Waiting } from "./model";
 
@@ -135,7 +135,7 @@ function QuestionPrompt({ question, answerId }: { question: string; answerId: st
         The agent asks
       </strong>
       <div id={answerId} className="chat-waiting-question">
-        <Markdown source={question} />
+        <ChatMarkdown source={question} />
       </div>
       <p className="chat-waiting-hint">Answer below. It goes to the agent as its next message.</p>
     </div>

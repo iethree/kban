@@ -319,8 +319,8 @@ const BARE_PATH = new RegExp(`(?:^|[\\s(\\[\`'"=])(/(?!/)[^\\s'"\`()<>\\[\\]*?{}
 /** Markdown images and links: ![alt](src) and [text](src), with an optional title. */
 const MD_REF = /(!?)\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
 
-/** A local path from a Markdown link's target, or null for web and data URLs. */
-function localPath(src: string): string | null {
+/** A local path from a Markdown link's or image's target, or null for web and data URLs. */
+export function localPath(src: string): string | null {
   if (/^file:\/\//i.test(src)) {
     try {
       return decodeURIComponent(new URL(src).pathname);
@@ -339,7 +339,7 @@ function localPath(src: string): string | null {
 /**
  * Local images a message points at, to show as thumbnails: Markdown images and links to image
  * files (relative ones are from the session's folder), and absolute image paths in the text.
- * Images on the web are left to the Markdown, which shows them itself.
+ * (`ChatMarkdown` adds the Markdown images it finds that these patterns miss.)
  */
 export function imageRefs(text: string): string[] {
   const found = new Set<string>();
@@ -350,14 +350,6 @@ export function imageRefs(text: string): string[] {
   // Markdown links were read above; their targets aren't read again as bare paths, which could differ (%20).
   for (const m of text.replace(MD_REF, " ").matchAll(BARE_PATH)) found.add(m[1]!);
   return [...found];
-}
-
-/**
- * The text without its Markdown images of local files, which the window can't load from a page
- * (they're shown as thumbnails instead); their alt text stays, if any.
- */
-export function withoutLocalImages(text: string): string {
-  return text.replace(MD_REF, (all, bang: string, alt: string, src: string) => (bang && localPath(src) !== null ? alt : all));
 }
 
 /** Images a tool call wrote or read, by path: a Read, Write or Edit of an image, or images a command names. */
