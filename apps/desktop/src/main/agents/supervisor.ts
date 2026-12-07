@@ -37,6 +37,10 @@ export const SUPERVISOR_TOOL_NAMES = [
   "answer_worker",
 ].map((t) => `mcp__kban_supervisor__${t}`);
 
+/** spawn_worker's refusal on a board the app has no key for. */
+export const untrustedBoard = (card: number) =>
+  `Refused: #${card} was not started. This board has no key in the app, so anyone with its link can add cards, and the supervisor may not start them. The user must start #${card} in the app, or the app must protect the board with a key first. Tell the user, start no other cards, and end your turn.`;
+
 /** The supervisor reads the repository but never changes it: workers do that. */
 export const SUPERVISOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
 
@@ -47,6 +51,11 @@ export interface SupervisorDeps {
   board: BoardAccess;
   project: (projectId: string) => DesktopProject | null;
   settings: (projectId: string) => ProjectSettings;
+  /**
+   * True if the app holds a key for the project's board. Without one, anyone with the link could
+   * add a card for an agent here to run, so the supervisor starts nothing by itself.
+   */
+  hasKey: (projectId: string) => boolean;
   agentName: string;
   mcpServer: (handlers: SupervisorToolHandlers) => McpServerConfig;
   /** How long a worker waits for the supervisor's answer before asking the user. */
@@ -301,6 +310,7 @@ export class Supervisor {
         if (!running()) return "The supervisor is paused, so no new workers start. End your turn.";
         const c = byNumber(card);
         if (!c) return `There's no card #${card}.`;
+        if (!deps.hasKey(projectId)) return untrustedBoard(card);
         try {
           const session = await deps.workers.start(projectId, c.id, { extraInstructions: instructions ? `- From the supervisor: ${instructions}` : undefined });
           return `Started a worker on #${card} (session ${session.id}). You'll hear when it finishes.`;

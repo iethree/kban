@@ -217,6 +217,20 @@ app.whenReady().then(async () => {
     terminals.close(id);
     registry.remove(id);
   });
+  // Every board in the app has a key, so only people with it can add the cards agents here run.
+  // Projects added before that get one now, or when their board is next online. Making the first
+  // key disconnects everyone without one, this app included: connect again with the new key.
+  const protectBoard = (id: string) =>
+    void registry.protect(id).then(
+      (made) => {
+        if (made && boards.status(id) === "locked") boards.retry(id);
+      },
+      (err) => console.warn(`kban: couldn't protect board ${id} with a key:`, err),
+    );
+  for (const project of registry.list()) if (!registry.key(project.id)) protectBoard(project.id);
+  boards.onStatus((id, status) => {
+    if (status === "open" && !registry.key(id)) protectBoard(id);
+  });
   handle("board:open", (id) => boards.open(id));
   handle("board:close", (id) => boards.close(id));
   handle("board:dispatch", (id, op) => boards.dispatch(id, op));
@@ -380,6 +394,7 @@ app.whenReady().then(async () => {
     },
     project: (id) => registry.get(id),
     settings: (id) => settings.project(id),
+    hasKey: (id) => registry.key(id) !== null,
     agentName: "claude",
     mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
   });

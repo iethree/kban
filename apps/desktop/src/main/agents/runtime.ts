@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { applyRateLimitInfo, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, resolveChoice, type EffortLevel, type ModelChoice } from "../../ipc/models";
 import { blockPushEnv, checkToolUse, gitProbe, type GitGuard } from "./git-guard";
+import { workerEnv } from "./worker-env";
 import { startOfDay, type SessionRecord, type SessionRole, type SessionState, type SessionStore } from "./store";
 
 /** `query` from the Agent SDK; tests pass a fake. */
@@ -368,7 +369,8 @@ export class AgentRuntime {
       systemPrompt: { type: "preset", preset: "claude_code", ...(options.appendSystemPrompt ? { append: options.appendSystemPrompt } : {}) },
       settingSources: ["user", "project", "local"],
       env: {
-        ...process.env,
+        // A worker runs a card's text as its prompt, so it gets no secrets it doesn't need.
+        ...(store.get(id)!.role === "worker" ? workerEnv(process.env) : process.env),
         ...(guard && !guard.allowPush ? blockPushEnv(process.env) : {}),
         CLAUDE_AGENT_SDK_CLIENT_APP: this.deps.clientApp,
       },

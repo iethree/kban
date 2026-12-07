@@ -330,7 +330,11 @@ folder, and `bun test` at the root runs them all.
   Recently visited projects and keys are kept in `localStorage`.
 - **`apps/desktop`**: the macOS desktop app (Electron) that runs agents on a board's cards. `bun run desktop`
   builds and opens it. The renderer is served from an `app://` scheme and reaches the main process only
-  through the typed bridge in `src/ipc/contract.ts`.
+  through the typed bridge in `src/ipc/contract.ts`. Its agents run what cards say, so every board in
+  the app is protected: a board without keys gets one when it's added (or, for projects added
+  earlier, when the app next reaches it), with public access set to read-only. The key is kept in
+  the Keychain and the repository's `.kban` file. The supervisor won't start a worker on a board the
+  app has no key for, and workers run without secret-looking environment variables.
 - **`apps/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
   `dist/cli/kban-<version>.js`, and signs it into `kban-<version>.js.sig` beside it when
   `KBAN_CLI_SIGNING_KEY` is set. Installed CLIs update from those two files, served as they are; the

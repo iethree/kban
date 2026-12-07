@@ -344,3 +344,24 @@ test("a worker can't push even in full auto, and isn't asked about it; other ses
   expect(await preToolUse(supervisor!, "Bash", { command: "git push" }, "/repo")).toBeNull();
   expect(Object.values(supervisor!.env!)).not.toContain("url.kban-push-blocked::.pushInsteadOf");
 });
+
+test("a worker runs without the app's secrets; other sessions keep its environment", () => {
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  process.env.GH_TOKEN = "ghp_test";
+  process.env.ANTHROPIC_API_KEY = "sk-ant-test";
+  try {
+    const { runtime, calls } = setup();
+    runtime.start({ projectId: "p1", cwd: "/repo", settings: DEFAULT_PROJECT_SETTINGS, role: "worker" });
+    runtime.start({ projectId: "p1", cwd: "/repo", settings: DEFAULT_PROJECT_SETTINGS, role: "supervisor" });
+    const [worker, supervisor] = calls.map((c) => c.options.env!);
+    expect(worker!.GH_TOKEN).toBeUndefined();
+    expect(worker!.ANTHROPIC_API_KEY).toBe("sk-ant-test");
+    expect(worker!.PATH).toBe(process.env.PATH);
+    expect(supervisor!.GH_TOKEN).toBe("ghp_test");
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});

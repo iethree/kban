@@ -10,7 +10,7 @@ import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
 import { autoApproved } from "./auto-approve";
-import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
+import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { makeRepo, sh } from "./git-repo";
 
@@ -61,7 +61,7 @@ function fakeQuery() {
   return { query, calls };
 }
 
-function setup(settings = DEFAULT_PROJECT_SETTINGS) {
+function setup(settings = DEFAULT_PROJECT_SETTINGS, keyed = true) {
   const db = new Database(":memory:");
   migrate(db);
   const sessions = new SessionStore(db);
@@ -93,6 +93,7 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
     board: b.access,
     project,
     settings: () => settings,
+    hasKey: (id) => id === "p1" && keyed,
     agentName: "claude",
     mcpServer: (h) => {
       tools = h;
@@ -130,6 +131,19 @@ test("spawn_worker starts workers up to the limit, and refuses while paused", as
   await supervisor.pause("p1");
   expect(supervisor.state("p1").status).toBe("paused");
   expect(await tools().spawn_worker({ card: 3 })).toContain("paused");
+});
+
+test("spawn_worker refuses to start anything on a board the app has no key for", async () => {
+  const { supervisor, tools, board, workers } = setup(DEFAULT_PROJECT_SETTINGS, false);
+  supervisor.play("p1");
+  const reply = await tools().spawn_worker({ card: 1 });
+  expect(reply).toBe(untrustedBoard(1));
+  expect(reply).toContain("The user must start #1 in the app");
+  expect(workers.liveWorkers("p1")).toHaveLength(0);
+  expect(board.doc.cards.c1!.assignee).toBeFalsy();
+  // A start the user makes in the app is theirs to make.
+  await workers.start("p1", "c1");
+  expect(workers.liveWorkers("p1")).toHaveLength(1);
 });
 
 test("every worker the supervisor spawns runs in its own worktree and lands through the queue", async () => {

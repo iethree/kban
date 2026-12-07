@@ -40,8 +40,13 @@ export function readLinkFile(dir: string): (LinkFile & { path: string }) | null 
 }
 
 /** Writes `.kban`, so the CLI and `/kban next` in this repository use the same board. */
-export function writeLinkFile(dir: string, link: LinkFile) {
-  writeFileSync(join(dir, LINK_FILE), `${JSON.stringify(link, null, 2)}\n`);
+export function writeLinkFile(dir: string, link: LinkFile, name = LINK_FILE) {
+  writeFileSync(join(dir, name), `${JSON.stringify(link, null, 2)}\n`);
+}
+
+/** True if git tracks the file, so whatever is written into it can end up in the repository's history. */
+export function isTracked(dir: string, name: string): boolean {
+  return spawnSync("git", ["ls-files", "--error-unmatch", name], { cwd: dir }).status === 0;
 }
 
 /**
@@ -57,6 +62,5 @@ export function ignoreLinkFile(dir: string, name = LINK_FILE): { tracked: boolea
     const prefix = current && !current.endsWith("\n") ? "\n" : "";
     appendFileSync(gitignore, `${prefix}# kban board link (can contain the board's key)\n${name}\n`);
   }
-  const tracked = spawnSync("git", ["ls-files", "--error-unmatch", name], { cwd: dir }).status === 0;
-  return { tracked };
+  return { tracked: isTracked(dir, name) };
 }

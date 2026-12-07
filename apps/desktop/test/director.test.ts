@@ -58,7 +58,7 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
     agentName: "claude",
   };
   const workers = new CardWorkers({ ...common, person: "", machine: "", mcpServer: () => ({}) as never });
-  const supervisor = new Supervisor({ ...common, workers, mcpServer: () => ({}) as never });
+  const supervisor = new Supervisor({ ...common, workers, hasKey: () => true, mcpServer: () => ({}) as never });
   let tools: DirectorToolHandlers | undefined;
   const director = new Director({
     runtime,
