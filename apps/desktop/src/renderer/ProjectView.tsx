@@ -8,6 +8,7 @@ import { GithubPanel } from "./github/GithubPanel";
 import { loadPanes, setPane, type Pane, type Panes } from "./panes";
 import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneSplit, type SplitPane } from "./PaneSplit";
+import { PlanUsageMeter } from "./PlanUsageMeter";
 import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
 import { OpenInVSCode } from "./OpenInVSCode";
@@ -159,6 +160,7 @@ export function ProjectView({
           <div className="desk-project-actions">
             <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
             <SpendLabel projectId={project.id} />
+            <PlanUsageMeter />
             <SupervisorControls
               projectId={project.id}
               disabled={status !== "open" || readOnly}

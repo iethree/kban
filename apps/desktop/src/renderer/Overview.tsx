@@ -4,6 +4,7 @@ import { DIRECTOR_PROJECT_ID, type DesktopProject, type OverviewColumn, type Pro
 import { kban } from "./bridge";
 import { ChatPanel } from "./chat/ChatPanel";
 import { PaneSplit } from "./PaneSplit";
+import { PlanUsageMeter } from "./PlanUsageMeter";
 
 const COLUMNS: { id: OverviewColumn; name: string; icon: typeof CircleDashed }[] = [
   { id: "idle", name: "Idle", icon: CircleDashed },
@@ -61,6 +62,9 @@ export function Overview({
     <div className="desk-overview">
       <header className="desk-titlebar desk-project-bar">
         <span className="desk-project-name">All projects</span>
+        <div className="desk-project-actions">
+          <PlanUsageMeter />
+        </div>
       </header>
       <div className="desk-overview-columns">
         {COLUMNS.map(({ id, name, icon: Icon }) => {

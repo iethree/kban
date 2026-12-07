@@ -1907,6 +1907,46 @@ button.gh-card:hover {
   font-size: 11px;
 }
 
+/* The plan's limits in the title bar: rings and the higher percentage; the card drops down. */
+.usage-plan {
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 2px;
+  border-radius: 999px;
+  -webkit-app-region: no-drag;
+}
+
+.usage-plan:hover {
+  background: var(--hover);
+}
+
+.usage-meter.is-below .usage-pop {
+  top: calc(100% + 6px);
+  bottom: auto;
+  z-index: 100;
+}
+
+.usage-headline {
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-headline.is-warning {
+  color: var(--amber);
+}
+
+.usage-headline.is-critical {
+  color: var(--danger);
+}
+
+.desk-titlebar-usage {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 12px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .usage-arc {
     transition: none;

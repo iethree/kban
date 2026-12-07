@@ -10,6 +10,7 @@ import { kban } from "./bridge";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
 import { pickProject } from "./sidebar";
+import { PlanUsageMeter } from "./PlanUsageMeter";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
 import { Toasts } from "./Toasts";
 import { loadWorkspace, useRestoreWorkspace } from "./workspace";
@@ -141,8 +142,12 @@ export function App() {
         onRemove={(p) => void remove(p)}
       />
       <main className="desk-main">
-        {/* A project draws its own title bar, with its name and status. */}
-        {!project && !overview && <div className="desk-titlebar" />}
+        {/* A project draws its own title bar, with its name, status and the plan's usage. */}
+        {!project && !overview && (
+          <div className="desk-titlebar desk-titlebar-usage">
+            <PlanUsageMeter />
+          </div>
+        )}
         {notice && (
           <div className="desk-notice" role="status">
             <span>{notice}</span>

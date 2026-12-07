@@ -9,7 +9,7 @@ import { kban } from "../bridge";
 import { useAgentStatuses, useMarkSeen } from "../statuses";
 import { activeThinking, composerPlaceholder, sessionTitle, supervisorFirst, toolLabel, toolPath, waitingFor, type ChatItem, type ChatState } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
-import { UsageMeter } from "./UsageMeter";
+import { ContextMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
 import { WaitingForYou } from "./WaitingForYou";
 
@@ -142,8 +142,6 @@ export function ChatPanel({
           <SessionList sessions={sessions} subagents={subagents} onOpen={openSession} />
           <div className="chat-controls">
             <ModelPicker value={choice} inherited={defaults} onChange={(patch) => setChoice((c) => ({ ...c, ...patch }))} />
-            <span className="chat-header-fill" />
-            <UsageMeter context={null} />
           </div>
           <Composer placeholder={placeholder} busy={false} onSend={(text) => void start(text)} />
         </>
@@ -326,7 +324,7 @@ function SessionChat({
           onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
         />
         <span className="chat-header-fill" />
-        <UsageMeter context={context} />
+        <ContextMeter context={context} />
         {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void open(".")} title="Open the repository">
           <ExternalLink size={13} />
