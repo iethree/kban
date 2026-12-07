@@ -451,3 +451,85 @@ test("on start, workers recover landings a crash cut short", async () => {
   expect(sh(w.path, "rev-parse", "HEAD")).toBe(head);
   expect(sessions.landings()).toEqual([]);
 });
+
+test("two starts of the same card at once make one worker and one worktree", async () => {
+  const { workers, sessions, calls, repo } = setup();
+  const [a, b] = await Promise.all([workers.start("p1", "c1"), workers.start("p1", "c1")]);
+  await settle();
+  expect(b.id).toBe(a.id);
+  expect(calls).toHaveLength(1);
+  expect(workers.liveWorkers("p1")).toHaveLength(1);
+  const wt = sessions.worktree(a.id)!;
+  expect(existsSync(wt.path)).toBe(true);
+  expect(sh(repo, "worktree", "list").split("\n")).toHaveLength(2);
+  expect(workers.isStarting("p1", "c1")).toBe(false);
+  // Once it's running, a third start returns it too.
+  expect((await workers.start("p1", "c1")).id).toBe(a.id);
+});
+
+test("concurrent starts on different cards keep to the project's limit", async () => {
+  const { workers, board, calls } = setup(undefined, undefined, { ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 2 });
+  for (const [id, title] of [["c2", "Two"], ["c3", "Three"]])
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id, title, description: "" } } as Op);
+  const results = await Promise.allSettled(["c1", "c2", "c3"].map((id) => workers.start("p1", id)));
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "rejected"]);
+  expect(String((results[2] as PromiseRejectedResult).reason)).toContain("limit");
+  expect(calls).toHaveLength(2);
+  expect(workers.liveWorkers("p1")).toHaveLength(2);
+});
+
+test("a start that fails gives back the card and its place under the limit", async () => {
+  const { workers, runtime, board, calls } = setup(undefined, undefined, { ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 1 });
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Two", description: "" } } as Op);
+  const start = runtime.start.bind(runtime);
+  runtime.start = () => {
+    throw new Error("No Claude Code");
+  };
+  await expect(workers.start("p1", "c1")).rejects.toThrow("No Claude Code");
+  expect(workers.isStarting("p1", "c1")).toBe(false);
+  runtime.start = start;
+  expect((await workers.start("p1", "c2")).cardId).toBe("c2");
+  expect(calls).toHaveLength(1);
+});
+
+test("starting a card whose worker failed starts a new session, not the failed one", async () => {
+  const { workers, runtime, sessions, calls } = setup();
+  const failed = await workers.start("p1", "c1");
+  await settle();
+  // Its last turn failed; the session is still open, waiting for a message.
+  sessions.setState(failed.id, "failed", "API error");
+  expect(runtime.isLive(failed.id)).toBe(true);
+
+  const fresh = await workers.start("p1", "c1");
+  await settle();
+  expect(fresh.id).not.toBe(failed.id);
+  expect(calls.at(-1)!.options).not.toHaveProperty("resume");
+  expect(calls.at(-1)!.options).toMatchObject({ sessionId: fresh.id });
+  expect(runtime.isLive(failed.id)).toBe(false);
+  expect(workers.liveWorkers("p1").map((s) => s.id)).toEqual([fresh.id]);
+  expect(workers.activeSession("c1")!.id).toBe(fresh.id);
+});
+
+test("a resume doesn't race a start: while one is under way, or another worker runs, it's refused", async () => {
+  const { workers, runtime, sessions, board, calls } = setup();
+  const old = await workers.start("p1", "c1");
+  await settle();
+  runtime.stop(old.id);
+
+  const starting = workers.start("p1", "c1");
+  expect(workers.isStarting("p1", "c1")).toBe(true);
+  expect(() => workers.resume(old, "Carry on")).toThrow("starting on this card");
+  const fresh = await starting;
+  expect(() => workers.resume(old, "Carry on")).toThrow("Another worker is already running");
+  expect(calls).toHaveLength(2);
+
+  // After a restart, a resume waiting for the board leaves the card to the worker started meanwhile.
+  sessions.setState(old.id, "running");
+  board.setOnline(false);
+  workers.resumeAfterRestart(sessions.get(old.id)!, "Carry on");
+  board.setOnline(true);
+  workers.boardOnline("p1");
+  expect(runtime.isLive(old.id)).toBe(false);
+  expect(sessions.get(old.id)!.state).toBe("idle");
+  expect(workers.liveWorkers("p1").map((s) => s.id)).toEqual([fresh.id]);
+});

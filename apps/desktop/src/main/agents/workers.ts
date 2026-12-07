@@ -43,6 +43,22 @@ export interface WorkerDeps {
   land?: (repo: string, worktree: Worktree, settings: ProjectSettings) => Promise<LandResult>;
 }
 
+export interface StartOptions {
+  /** Start even though someone else has claimed the card. */
+  force?: boolean;
+  /** Added to the worker's system prompt, e.g. the supervisor's instructions. */
+  extraInstructions?: string;
+}
+
+/** What `start` checked, for the part that awaits. */
+interface StartPlan {
+  project: DesktopProject;
+  doc: Doc;
+  card: Card;
+  settings: ProjectSettings;
+  options: StartOptions;
+}
+
 export const BOARD_TOOL_NAMES = ["card_log", "card_done", "card_follow_up", "ask_supervisor", "request_human"].map((t) => `mcp__kban__${t}`);
 
 /** Starts agents on cards and keeps each card's run badge in step with its session. */
@@ -54,6 +70,8 @@ export class CardWorkers {
   private openCards = new Map<string, Set<string>>();
   /** Per project: workers to resume after a restart once the board is online. */
   private pendingResumes = new Map<string, Map<string, string>>();
+  /** Per project, by card: starts under way (see `start`). */
+  private starting = new Map<string, Map<string, Promise<SessionRecord>>>();
 
   constructor(private readonly deps: WorkerDeps) {
     deps.land ??= (repo, worktree, settings) =>
@@ -111,6 +129,11 @@ export class CardWorkers {
       const session = this.deps.sessions.get(id);
       // Skip one the user picked up or stopped meanwhile.
       if (!session || this.deps.runtime.isLive(id) || (session.state !== "running" && session.state !== "needs-you")) continue;
+      // Another worker took the card meanwhile: this one stays as it is, to message later.
+      if (this.busyWith(session)) {
+        this.deps.sessions.setState(id, "idle");
+        continue;
+      }
       try {
         this.resume(session, prompt);
       } catch (err) {
@@ -143,6 +166,15 @@ export class CardWorkers {
     return this.deps.sessions.list({ cardId }).find((s) => this.deps.runtime.isLive(s.id)) ?? null;
   }
 
+  /** Why the session's card can't take it back now: a worker is starting on it, or another one is running. */
+  private busyWith(session: SessionRecord): string | null {
+    if (!session.cardId) return null;
+    if (this.isStarting(session.projectId, session.cardId)) return "A new worker is starting on this card. Message that one instead.";
+    const other = this.activeSession(session.cardId);
+    if (other && other.id !== session.id && other.state !== "failed") return "Another worker is already running on this card. Message that one, or stop it first.";
+    return null;
+  }
+
   /** Workers running on this Mac for the project. */
   liveWorkers(projectId: string): SessionRecord[] {
     return this.deps.runtime.liveSessions().filter((s) => s.projectId === projectId && s.role === "worker");
@@ -152,8 +184,48 @@ export class CardWorkers {
    * Claims the card, moves it to the in-progress column and starts a worker on it, with the card as
    * its first message. Every worker works in its own worktree, never in the user's checkout, and its
    * commit lands through the repository's landing queue when it calls card_done.
+   *
+   * Atomic per card and per project: every check, and the card's place among the project's workers,
+   * is taken before the first await. A second start of the card while one is under way (the
+   * supervisor and the user, a double click) gets the same promise, so one worker starts; and starts
+   * under way count toward the project's limit. A card whose worker failed gets a new session: only
+   * `resume` carries on an old one.
    */
-  async start(projectId: string, cardId: string, options: { force?: boolean; extraInstructions?: string } = {}): Promise<SessionRecord> {
+  start(projectId: string, cardId: string, options: StartOptions = {}): Promise<SessionRecord> {
+    const pending = this.starting.get(projectId)?.get(cardId);
+    if (pending) return pending;
+    let plan: StartPlan | SessionRecord;
+    try {
+      plan = this.planStart(projectId, cardId, options);
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    if (!("card" in plan)) return Promise.resolve(plan);
+
+    let starts = this.starting.get(projectId);
+    if (!starts) this.starting.set(projectId, (starts = new Map()));
+    let settle!: { resolve: (s: SessionRecord) => void; reject: (err: unknown) => void };
+    const run = new Promise<SessionRecord>((resolve, reject) => (settle = { resolve, reject }));
+    starts.set(cardId, run);
+    const release = () => {
+      if (starts.get(cardId) === run) starts.delete(cardId);
+      if (!starts.size && this.starting.get(projectId) === starts) this.starting.delete(projectId);
+    };
+    this.launch(plan, release).then(settle.resolve, settle.reject);
+    return run;
+  }
+
+  /** Whether a worker is being started on the card (its worktree is being made). */
+  isStarting(projectId: string, cardId: string): boolean {
+    return !!this.starting.get(projectId)?.has(cardId);
+  }
+
+  /**
+   * The checks before a start, all synchronous. Returns the session already working on the card, if
+   * there is one, else what the start needs. A live session whose last turn failed is closed here
+   * (once nothing refuses the start), so the card gets a new session rather than that one again.
+   */
+  private planStart(projectId: string, cardId: string, options: StartOptions): StartPlan | SessionRecord {
     const { deps } = this;
     const project = deps.project(projectId);
     if (!project) throw new RuntimeError("That project isn't in the app.");
@@ -162,47 +234,61 @@ export class CardWorkers {
     const card = doc?.cards[cardId];
     if (!doc || !card) throw new RuntimeError("That card isn't on the board any more.");
     const running = this.activeSession(cardId);
-    if (running) return running;
+    if (running && running.state !== "failed") return running;
     if (card.assignee && card.assignee !== deps.agentName && !options.force) {
       throw new RuntimeError(`#${card.number} is claimed by ${card.assignee}. Unassign it first, or start anyway.`);
     }
     const settings = deps.settings(projectId);
-    const others = this.liveWorkers(projectId);
-    if (others.length >= settings.maxWorkers) {
-      throw new RuntimeError(`${others.length} agents are already working on this project, its limit. Raise it in Settings or wait.`);
+    const busy = this.liveWorkers(projectId).filter((s) => s.id !== running?.id).length + (this.starting.get(projectId)?.size ?? 0);
+    if (busy >= settings.maxWorkers) {
+      throw new RuntimeError(`${busy} agents are already working on this project, its limit. Raise it in Settings or wait.`);
     }
-    const trees = new Worktrees(project.repoPath);
-    // Picks up the card's earlier worktree if it holds work that hasn't landed.
-    const worktree = await this.serially(projectId, () => trees.create(card.number, card.title)).catch((err) => {
-      throw new RuntimeError(`Couldn't make a worktree for #${card.number}: ${err instanceof Error ? err.message : err}`);
-    });
+    if (running) deps.runtime.stop(running.id);
+    return { project, doc, card, settings, options };
+  }
 
-    const wiring = this.wiring(project, cardId, worktree, settings, options.extraInstructions);
-    let session: SessionRecord;
+  /** Makes the worktree and starts the worker. Calls `release` once the worker is live, or the start has failed and been undone. */
+  private async launch({ project, doc, card, settings, options }: StartPlan, release: () => void): Promise<SessionRecord> {
+    const { deps } = this;
+    const projectId = project.id;
+    const cardId = card.id;
     try {
-      session = deps.runtime.start({
-        projectId,
-        cardId,
-        role: "worker",
-        cwd: worktree.path,
-        title: `#${card.number} ${card.title}`,
-        settings,
-        prompt: workerPrompt(card, doc.title),
-        ...wiring.options,
+      const trees = new Worktrees(project.repoPath);
+      // Picks up the card's earlier worktree if it holds work that hasn't landed.
+      const worktree = await this.serially(projectId, () => trees.create(card.number, card.title)).catch((err) => {
+        throw new RuntimeError(`Couldn't make a worktree for #${card.number}: ${err instanceof Error ? err.message : err}`);
       });
-    } catch (err) {
-      // Only what this start made goes: a picked-up worktree keeps its work.
-      await trees.discard({ ...worktree, checkedOut: true });
-      throw err;
+
+      const wiring = this.wiring(project, cardId, worktree, settings, options.extraInstructions);
+      let session: SessionRecord;
+      try {
+        session = deps.runtime.start({
+          projectId,
+          cardId,
+          role: "worker",
+          cwd: worktree.path,
+          title: `#${card.number} ${card.title}`,
+          settings,
+          prompt: workerPrompt(card, doc.title),
+          ...wiring.options,
+        });
+      } catch (err) {
+        // Only what this start made goes: a picked-up worktree keeps its work. The card stays taken
+        // until then, so a start right after this one can't pick the worktree up as it goes.
+        await this.serially(projectId, () => trees.discard({ ...worktree, checkedOut: true })).catch(() => {});
+        throw err;
+      }
+      // Claimed only once the worker has started: a start that fails (budget, no Claude Code) leaves the card as it was.
+      const progress = progressColumnOf(doc.columns);
+      deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
+      const inColumn = deps.board.doc(projectId)?.columns.find((c) => c.cardIds.includes(cardId));
+      if (progress && inColumn && inColumn.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
+      deps.sessions.setWorktree(session.id, worktree);
+      wiring.bind(session.id);
+      return session;
+    } finally {
+      release();
     }
-    // Claimed only once the worker has started: a start that fails (budget, no Claude Code) leaves the card as it was.
-    const progress = progressColumnOf(doc.columns);
-    deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
-    const inColumn = doc.columns.find((c) => c.cardIds.includes(cardId));
-    if (progress && inColumn?.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
-    deps.sessions.setWorktree(session.id, worktree);
-    wiring.bind(session.id);
-    return session;
   }
 
   /**
@@ -213,6 +299,11 @@ export class CardWorkers {
   resume(session: SessionRecord, prompt: string): SessionRecord {
     const project = this.deps.project(session.projectId);
     if (!project || !session.cardId) throw new RuntimeError("That session's project isn't in the app.");
+    const busy = this.busyWith(session);
+    if (busy) throw new RuntimeError(busy);
+    // Another session on the card whose last turn failed is closed: one worker per card.
+    const failed = this.activeSession(session.cardId);
+    if (failed && failed.id !== session.id) this.deps.runtime.stop(failed.id);
     const settings = this.deps.settings(session.projectId);
     const worktree = this.deps.sessions.worktree(session.id);
     const wiring = this.wiring(project, session.cardId, worktree, settings);
