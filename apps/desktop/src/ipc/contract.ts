@@ -98,9 +98,12 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi {
   "supervisor:pause": (projectId: string) => SupervisorState;
   /** Ends the supervisor and every worker on the project. */
   "supervisor:stop": (projectId: string) => SupervisorState;
-  /** Opens a file or folder in the repository with its default app. Paths outside the repository are refused. */
+  /**
+   * Opens a file or folder with its default app: an absolute path, or one relative to the repository.
+   * Only paths in the project, its worktrees or the OS's temporary folders are opened (see main/files.ts).
+   */
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
-  /** Opens the repository, or a file or folder in it (relative to it), in VS Code. Paths outside the repository are refused. */
+  /** Opens the repository, or a file or folder (as for "app:openPath"), in VS Code. */
   "app:openInVSCode": (projectId: string, path?: string) => { ok: true } | { ok: false; error: string };
 }
 

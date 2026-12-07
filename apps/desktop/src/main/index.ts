@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
 import { writeFile } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ORIGIN } from "@kban/shared/domains";
 import { pathToFileURL } from "node:url";
@@ -27,8 +27,8 @@ import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { availableUpdate, checkForUpdates, startUpdateChecks } from "./updater";
 import { registerTerminals } from "./terminal-ipc";
-import { pathInside, vscodeUrl } from "./editor";
-import { registerFiles } from "./files";
+import { vscodeUrl } from "./editor";
+import { FilesError, registerFiles, resolveOpenable, tempRoots } from "./files";
 import { subagentsOf } from "../ipc/subagents";
 import { registerGithub } from "./github";
 import { homedir, hostname, userInfo } from "node:os";
@@ -200,7 +200,6 @@ app.whenReady().then(async () => {
     repoPath: (id) => registry.get(id)?.repoPath ?? null,
     initDir: join(app.getPath("userData"), "shell-init"),
   });
-  registerFiles({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
   registerGithub({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
 
   // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
@@ -501,23 +500,36 @@ app.whenReady().then(async () => {
   });
   handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
   handle("agents:planUsage", () => runtime.planUsage());
-  handle("app:openPath", async (projectId, path) => {
+  /**
+   * Where files may be opened from, or shown in the chat: the project's repository (its worktrees
+   * live in its .git folder), worktrees the app made elsewhere, and the OS's temporary folders,
+   * where agents leave screenshots. Nothing else, e.g. not ~/.ssh.
+   */
+  const openRoots = (projectId: string): string[] => {
     const project = registry.get(projectId);
-    if (!project) return { ok: false, error: "That project isn't in the app." };
-    const full = resolve(project.repoPath, path);
-    if (full !== project.repoPath && !full.startsWith(project.repoPath + sep)) {
-      return { ok: false, error: "Only files in the project's repository can be opened." };
+    if (!project) return tempRoots();
+    return [project.repoPath, ...sessions.worktreesOf(projectId).map((w) => w.path), ...tempRoots()];
+  };
+  /** The real path to open, or why it can't be. Relative paths are from the repository. */
+  const openable = async (projectId: string, path: string): Promise<{ ok: true; full: string } | { ok: false; error: string }> => {
+    try {
+      return { ok: true, full: await resolveOpenable(path, openRoots(projectId), registry.get(projectId)?.repoPath) };
+    } catch (err) {
+      return { ok: false, error: err instanceof FilesError ? err.message : String(err) };
     }
-    const error = await shell.openPath(full);
+  };
+  registerFiles({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null, openRoots });
+  handle("app:openPath", async (projectId, path) => {
+    const found = await openable(projectId, path);
+    if (!found.ok) return found;
+    const error = await shell.openPath(found.full);
     return error ? { ok: false, error } : { ok: true };
   });
   handle("app:openInVSCode", async (projectId, path) => {
-    const project = registry.get(projectId);
-    if (!project) return { ok: false, error: "That project isn't in the app." };
-    const full = pathInside(project.repoPath, typeof path === "string" ? path : ".");
-    if (!full) return { ok: false, error: "Only files in the project's repository can be opened." };
+    const found = await openable(projectId, typeof path === "string" ? path : ".");
+    if (!found.ok) return found;
     try {
-      await shell.openExternal(vscodeUrl(full));
+      await shell.openExternal(vscodeUrl(found.full));
       return { ok: true };
     } catch {
       return { ok: false, error: "Couldn't open VS Code. Is it installed?" };

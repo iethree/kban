@@ -1163,6 +1163,27 @@ button.gh-card:hover {
   color: var(--text-3);
 }
 
+.code-image {
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+
+.code-image button {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.code-image img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
 .code-scroll {
   display: flex;
   flex: 1;
@@ -1456,6 +1477,97 @@ button.gh-card:hover {
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Images an agent read or made, or a message points at: thumbnails that open larger. */
+.chat-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-user + .chat-images {
+  justify-content: flex-end;
+}
+
+.chat-text .chat-images {
+  margin-top: 6px;
+}
+
+.chat-image {
+  display: grid;
+  place-items: center;
+  width: auto;
+  height: 120px;
+  min-width: 60px;
+  max-width: 220px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: zoom-in;
+}
+
+.chat-image img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.chat-image.is-loading {
+  width: 120px;
+  cursor: default;
+}
+
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+  background: rgb(0 0 0 / 0.7);
+  cursor: zoom-out;
+}
+
+.image-lightbox figure {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface);
+  cursor: default;
+  user-select: text;
+}
+
+.image-lightbox img {
+  min-height: 0;
+  max-width: 100%;
+  max-height: calc(100vh - 120px);
+  object-fit: contain;
+  background: var(--bg);
+}
+
+.image-lightbox figcaption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 12px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.image-lightbox-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-diff .del {

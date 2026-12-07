@@ -6,11 +6,16 @@ import {
   applyMessage,
   composerPlaceholder,
   EMPTY_CHAT,
+  imageRefs,
+  inlineImages,
+  isImagePath,
   sessionTitle,
   supervisorFirst,
   toolLabel,
+  toolImagePaths,
   toolPath,
   waitingFor,
+  withoutLocalImages,
   type ChatState,
 } from "../src/renderer/chat/model";
 
@@ -167,4 +172,62 @@ test("the latest thinking shows as active only while the agent runs and nothing 
   const ended = apply(finished, { type: "result", subtype: "success", uuid: "r1", total_cost_usd: 0 });
   expect(activeThinking(ended.items, true)).toBeNull();
   expect(activeThinking([], true)).toBeNull();
+});
+
+test("a Read of an image keeps the image its result carries, for the chat to show", () => {
+  let state = EMPTY_CHAT;
+  state = applyMessage(state, {
+    type: "assistant",
+    message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/tmp/shot.png" } }] },
+  });
+  state = applyMessage(state, {
+    type: "user",
+    message: {
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "t1",
+          content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }],
+        },
+      ],
+    },
+  });
+  const tool = state.items[0];
+  expect(tool?.kind === "tool" && tool.result).toEqual({ text: "", isError: false, images: [{ type: "image/png", url: "data:image/png;base64,iVBORw0KGgo=" }] });
+});
+
+test("only base64 images of the usual types come through from a result", () => {
+  expect(inlineImages("text")).toEqual([]);
+  expect(
+    inlineImages([
+      { type: "text", text: "hi" },
+      { type: "image", source: { type: "url", url: "https://x/a.png" } },
+      { type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "PHN2Zz4=" } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "abc\"><script>" } },
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data: "/9j/\n4AA=" } },
+    ]),
+  ).toEqual([{ type: "image/jpeg", url: "data:image/jpeg;base64,/9j/4AA=" }]);
+});
+
+test("a message's local images: Markdown images and links, and absolute paths in the text", () => {
+  expect(
+    imageRefs(
+      'Saved a screenshot to /tmp/shot.png. Before: ![before](docs/before.PNG "old"), after: [after](file:///tmp/a%20b.jpg), ' +
+        "on the web: ![web](https://example.com/a.png), and `/var/folders/x/T/s.webp`.",
+    ),
+  ).toEqual(["docs/before.PNG", "/tmp/a b.jpg", "/tmp/shot.png", "/var/folders/x/T/s.webp"]);
+  expect(imageRefs("see https://example.com/a.png or file:///tmp/x.png or src/a.ts")).toEqual([]);
+  expect(imageRefs("ls /tmp/*.png && cp a.png /tmp/b.png")).toEqual(["/tmp/b.png"]);
+  expect(withoutLocalImages("a ![after](docs/after.png) b ![web](https://x.com/a.png) c ![](/tmp/x.png) [link](/tmp/y.png)")).toBe(
+    "a after b ![web](https://x.com/a.png) c  [link](/tmp/y.png)",
+  );
+});
+
+test("images a tool call read, wrote or named", () => {
+  expect(toolImagePaths("Read", { file_path: "/w/out.jpeg" })).toEqual(["/w/out.jpeg"]);
+  expect(toolImagePaths("Write", { file_path: "/w/a.ts" })).toEqual([]);
+  expect(toolImagePaths("Bash", { command: "screencapture -x /tmp/shot.png && electron . --smoke=/tmp/k.png" })).toEqual(["/tmp/shot.png", "/tmp/k.png"]);
+  expect(toolImagePaths("Grep", { pattern: "/tmp/x.png" })).toEqual([]);
+  expect(isImagePath("a/B.GIF")).toBe(true);
+  expect(isImagePath("a/b.png.ts")).toBe(false);
 });

@@ -16,12 +16,18 @@ export type ChatItem =
       id: string;
       name: string;
       input: Record<string, unknown>;
-      result?: { text: string; isError: boolean };
+      result?: { text: string; isError: boolean; images?: InlineImage[] };
       uuid?: string;
     }
   /** Claude Code telling the agent about a background task, e.g. a command that finished. */
   | { kind: "notice"; id: string; text: string }
   | { kind: "result"; id: string; costUsd: number; error?: string };
+
+/** An image that came in a message, e.g. the one a Read of a screenshot returns, as a data: URL. */
+export interface InlineImage {
+  type: string;
+  url: string;
+}
 
 export interface ChatState {
   items: ChatItem[];
@@ -154,7 +160,8 @@ function applyToItems(items: ChatItem[], m: AnyMessage, opts: { forkable: boolea
       let next = items;
       for (const b of content) {
         if (b.type !== "tool_result") continue;
-        const result = { text: blocksText(b.content), isError: !!b.is_error };
+        const images = inlineImages(b.content);
+        const result = { text: blocksText(b.content), isError: !!b.is_error, ...(images.length ? { images } : {}) };
         next = next.map((i) => (i.kind === "tool" && i.id === b.tool_use_id ? { ...i, result } : i));
       }
       return next;
@@ -284,4 +291,78 @@ export function waitingFor(needs: NeedsYou | null | undefined, answered: Readonl
 export function composerPlaceholder(busy: boolean, waiting: readonly Waiting[]): string {
   if (waiting.some((w) => w.kind === "question")) return "Answer…";
   return busy ? "Queue a message for after this turn…" : "Reply…";
+}
+
+/** The image types the chat shows from a message's base64 image blocks. */
+const INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/** The base64 images among a tool result's blocks. */
+export function inlineImages(content: unknown): InlineImage[] {
+  if (!Array.isArray(content)) return [];
+  const images: InlineImage[] = [];
+  for (const b of content as Block[]) {
+    const source = b.type === "image" ? (b.source as { type?: string; media_type?: string; data?: string } | undefined) : undefined;
+    if (source?.type !== "base64" || typeof source.data !== "string" || !INLINE_TYPES.has(String(source.media_type))) continue;
+    // Base64 only: nothing in it can end the URL or add to it.
+    if (!/^[A-Za-z0-9+/=\s]*$/.test(source.data)) continue;
+    images.push({ type: String(source.media_type), url: `data:${source.media_type};base64,${source.data.replace(/\s/g, "")}` });
+  }
+  return images;
+}
+
+const IMAGE_EXT = "png|jpe?g|gif|webp|bmp|svg|avif";
+/** Whether a path's name says it's an image. */
+export const isImagePath = (path: string) => new RegExp(`\\.(?:${IMAGE_EXT})$`, "i").test(path);
+
+/** Absolute paths to images in some text, e.g. "saved a screenshot to /tmp/shot.png". */
+const BARE_PATH = new RegExp(`(?:^|[\\s(\\[\`'"=])(/(?!/)[^\\s'"\`()<>\\[\\]*?{}$]*\\.(?:${IMAGE_EXT}))(?=$|[\\s)\\]\`'",.:;!?])`, "gi");
+/** Markdown images and links: ![alt](src) and [text](src), with an optional title. */
+const MD_REF = /(!?)\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
+
+/** A local path from a Markdown link's target, or null for web and data URLs. */
+function localPath(src: string): string | null {
+  if (/^file:\/\//i.test(src)) {
+    try {
+      return decodeURIComponent(new URL(src).pathname);
+    } catch {
+      return null;
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith("//") || src.startsWith("#")) return null;
+  try {
+    return decodeURIComponent(src);
+  } catch {
+    return src;
+  }
+}
+
+/**
+ * Local images a message points at, to show as thumbnails: Markdown images and links to image
+ * files (relative ones are from the session's folder), and absolute image paths in the text.
+ * Images on the web are left to the Markdown, which shows them itself.
+ */
+export function imageRefs(text: string): string[] {
+  const found = new Set<string>();
+  for (const m of text.matchAll(MD_REF)) {
+    const path = localPath(m[3]!);
+    if (path && isImagePath(path)) found.add(path);
+  }
+  // Markdown links were read above; their targets aren't read again as bare paths, which could differ (%20).
+  for (const m of text.replace(MD_REF, " ").matchAll(BARE_PATH)) found.add(m[1]!);
+  return [...found];
+}
+
+/**
+ * The text without its Markdown images of local files, which the window can't load from a page
+ * (they're shown as thumbnails instead); their alt text stays, if any.
+ */
+export function withoutLocalImages(text: string): string {
+  return text.replace(MD_REF, (all, bang: string, alt: string, src: string) => (bang && localPath(src) !== null ? alt : all));
+}
+
+/** Images a tool call wrote or read, by path: a Read, Write or Edit of an image, or images a command names. */
+export function toolImagePaths(name: string, input: Record<string, unknown>): string[] {
+  if (name === "Bash") return typeof input.command === "string" ? imageRefs(input.command) : [];
+  const path = toolPath(input);
+  return path && isImagePath(path) ? [path] : [];
 }

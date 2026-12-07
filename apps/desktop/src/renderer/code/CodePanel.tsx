@@ -3,6 +3,8 @@ import { ChevronRight, ExternalLink, FileCode, Folder, FolderOpen, RefreshCw, X 
 import type { DesktopProject } from "../../ipc/contract";
 import type { FileEntry, FilePreview } from "../../ipc/files";
 import { kban } from "../bridge";
+import { isImagePath } from "../chat/model";
+import { Lightbox, useFileImage } from "../images";
 import { formatSize, lineNumbers } from "./code";
 
 /** A folder's listing, as loaded. */
@@ -162,6 +164,8 @@ function FileView({ shown, projectId }: { shown: Shown; projectId: string }) {
         <p className="code-view-note">Loading…</p>
       ) : shown.status === "error" ? (
         <p className="form-error code-view-note">{shown.error}</p>
+      ) : shown.file.text === null && isImagePath(shown.file.path) ? (
+        <ImageView projectId={projectId} path={shown.file.path} />
       ) : shown.file.text === null ? (
         <p className="code-view-note">This is a binary file, so it isn't shown.</p>
       ) : (
@@ -178,5 +182,21 @@ function FileView({ shown, projectId }: { shown: Shown; projectId: string }) {
         </>
       )}
     </>
+  );
+}
+
+/** An image in the repository, fitted to the pane; a click shows it at full size. */
+function ImageView({ projectId, path }: { projectId: string; path: string }) {
+  const loaded = useFileImage(projectId, path);
+  const [big, setBig] = useState(false);
+  if (loaded.status === "loading") return <p className="code-view-note">Loading…</p>;
+  if (loaded.status === "error") return <p className="form-error code-view-note">{loaded.error}</p>;
+  return (
+    <div className="code-image">
+      <button type="button" onClick={() => setBig(true)} title="Click to enlarge">
+        <img src={loaded.image.url} alt={path} draggable={false} />
+      </button>
+      {big && <Lightbox url={loaded.image.url} label={path} open={{ projectId, path: loaded.image.path }} onClose={() => setBig(false)} />}
+    </div>
   );
 }

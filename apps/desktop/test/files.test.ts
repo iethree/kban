@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FilesApi } from "../src/ipc/files";
-import { listDir, readPreview, registerFiles, resolveInRepo } from "../src/main/files";
+import { listDir, MAX_IMAGE_BYTES, readImage, readPreview, registerFiles, resolveInRepo, resolveOpenable, sniffImage, tempRoots } from "../src/main/files";
 import { formatSize, lineNumbers } from "../src/renderer/code/code";
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "kban-files-")));
@@ -71,6 +71,7 @@ test("the IPC calls answer with errors rather than throwing, and only for known 
   registerFiles({
     handle: (channel, fn) => void handlers.set(channel, fn as never),
     repoPath: (id) => (id === "p1" ? repo : null),
+    openRoots: () => [repo],
   });
   const list = handlers.get("files:list") as FilesApi["files:list"] extends (...a: infer A) => infer R ? (...a: A) => Promise<R> : never;
   const read = handlers.get("files:read") as FilesApi["files:read"] extends (...a: infer A) => infer R ? (...a: A) => Promise<R> : never;
@@ -93,4 +94,109 @@ test("line numbers and sizes", () => {
   expect(formatSize(4300)).toBe("4.2 KB");
   expect(formatSize(1_400_000)).toBe("1.3 MB");
   expect(formatSize(200 * 1024)).toBe("200 KB");
+});
+
+// Where files may be opened from: the project, its worktrees and temporary folders, and nothing else.
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+const fakeTmp = join(tmp, "fake-tmp");
+const fakeTmpLink = join(tmp, "fake-tmp-link");
+const elsewhereWorktree = join(tmp, "worktrees", "113-x");
+const home = join(tmp, "home");
+mkdirSync(fakeTmp, { recursive: true });
+mkdirSync(elsewhereWorktree, { recursive: true });
+mkdirSync(join(home, ".ssh"), { recursive: true });
+symlinkSync(fakeTmp, fakeTmpLink);
+writeFileSync(join(home, ".ssh", "id_ed25519"), "PRIVATE KEY");
+writeFileSync(join(fakeTmp, "shot.png"), PNG);
+writeFileSync(join(fakeTmp, "notes.txt"), "just text");
+writeFileSync(join(fakeTmp, "drawing.svg"), '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>');
+writeFileSync(join(fakeTmp, "fake.svg"), "not really");
+writeFileSync(join(elsewhereWorktree, "out.png"), PNG);
+symlinkSync(join(home, ".ssh", "id_ed25519"), join(fakeTmp, "key.png"));
+symlinkSync(join(home, ".ssh"), join(fakeTmp, "ssh"));
+const roots = [repo, elsewhereWorktree, fakeTmpLink];
+
+test("files in the project, its worktrees and temporary folders can be opened, through symlinked roots too", async () => {
+  expect(await resolveOpenable(join(repo, "README.md"), roots)).toBe(join(repo, "README.md"));
+  expect(await resolveOpenable("README.md", roots, repo)).toBe(join(repo, "README.md"));
+  expect(await resolveOpenable(join(repo, ".git", "kban-worktrees", "1"), roots)).toBe(join(repo, ".git", "kban-worktrees", "1"));
+  expect(await resolveOpenable(join(elsewhereWorktree, "out.png"), roots)).toBe(join(elsewhereWorktree, "out.png"));
+  // The root is a symlink, as /tmp is on macOS: the file is found either way, at its real path.
+  expect(await resolveOpenable(join(fakeTmpLink, "shot.png"), roots)).toBe(join(fakeTmp, "shot.png"));
+  expect(await resolveOpenable(join(fakeTmp, "shot.png"), roots)).toBe(join(fakeTmp, "shot.png"));
+  expect(await resolveOpenable("shot.png", roots, fakeTmpLink)).toBe(join(fakeTmp, "shot.png"));
+});
+
+test("files anywhere else are refused, including through symlinks and '..'", async () => {
+  const refused = "Only files in the project, its worktrees or a temporary folder can be opened.";
+  for (const path of [
+    join(home, ".ssh", "id_ed25519"),
+    join(fakeTmp, "key.png"),
+    join(fakeTmp, "ssh", "id_ed25519"),
+    join(fakeTmpLink, "..", "home", ".ssh", "id_ed25519"),
+    join(repo, "escape.txt"),
+    join(repo, "escape-dir", "secret.txt"),
+    outside,
+    "/etc/hosts",
+    "",
+    "a\0b",
+  ]) {
+    await expect(resolveOpenable(path, roots, repo)).rejects.toThrow(refused);
+  }
+  // Relative paths need an absolute base, and can't climb out of it.
+  await expect(resolveOpenable("README.md", roots)).rejects.toThrow(refused);
+  await expect(resolveOpenable("README.md", roots, "repo")).rejects.toThrow(refused);
+  await expect(resolveOpenable("../secret.txt", roots, repo)).rejects.toThrow(refused);
+  // A missing file in an allowed place says so; one elsewhere doesn't say whether it exists.
+  await expect(resolveOpenable(join(fakeTmp, "gone.png"), roots)).rejects.toThrow("That file isn't there any more.");
+  await expect(resolveOpenable(join(home, "gone.png"), roots)).rejects.toThrow(refused);
+});
+
+test("roots that are missing, relative or the filesystem's root allow nothing", async () => {
+  const refused = "Only files in the project, its worktrees or a temporary folder can be opened.";
+  await expect(resolveOpenable("/etc/hosts", ["/"])).rejects.toThrow(refused);
+  await expect(resolveOpenable(join(repo, "README.md"), ["", "repo", join(tmp, "missing")])).rejects.toThrow(refused);
+  await expect(resolveOpenable(join(repo, "README.md"), [])).rejects.toThrow(refused);
+});
+
+test("the temporary folders are the OS's own, plus /tmp, and /var/folders on macOS", () => {
+  expect(tempRoots("darwin", "/var/folders/ab/xyz/T")).toEqual(["/var/folders/ab/xyz/T", "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]);
+  expect(tempRoots("linux", "/tmp")).toEqual(["/tmp", "/tmp"]);
+  expect(tempRoots("win32", "C:\\Temp")).toEqual(["C:\\Temp"]);
+  expect(tempRoots()).toContain(tmpdir());
+});
+
+test("images are read as data URLs, by their first bytes; other files and big images are refused", async () => {
+  const image = await readImage(join(fakeTmp, "shot.png"));
+  expect(image).toEqual({ path: join(fakeTmp, "shot.png"), size: PNG.length, type: "image/png", url: `data:image/png;base64,${PNG.toString("base64")}` });
+  expect((await readImage(join(fakeTmp, "drawing.svg"))).type).toBe("image/svg+xml");
+  await expect(readImage(join(fakeTmp, "fake.svg"))).rejects.toThrow("That isn't an image.");
+  await expect(readImage(join(fakeTmp, "notes.txt"))).rejects.toThrow("That isn't an image.");
+  await expect(readImage(join(repo, "logo.png"))).rejects.toThrow("That isn't an image.");
+  await expect(readImage(fakeTmp)).rejects.toThrow("That isn't a file.");
+  await expect(readImage(join(fakeTmp, "shot.png"), 8)).rejects.toThrow("That image is too big to show");
+  expect(MAX_IMAGE_BYTES).toBeGreaterThanOrEqual(10 * 1024 * 1024);
+  expect(sniffImage(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]), "a.bin")).toBe("image/jpeg");
+  expect(sniffImage(new TextEncoder().encode("GIF89a"), "a")).toBe("image/gif");
+  expect(sniffImage(new TextEncoder().encode("RIFF\0\0\0\0WEBPVP8 "), "a")).toBe("image/webp");
+  expect(sniffImage(new TextEncoder().encode("<svg></svg>"), "a.txt")).toBeNull();
+});
+
+test("the image call reads only from the places it's given, relative to the repository by default", async () => {
+  const handlers = new Map<string, (...args: never[]) => unknown>();
+  registerFiles({
+    handle: (channel, fn) => void handlers.set(channel, fn as never),
+    repoPath: (id) => (id === "p1" ? repo : null),
+    openRoots: (id) => (id === "p1" ? roots : [fakeTmp]),
+  });
+  const image = handlers.get("files:image") as FilesApi["files:image"] extends (...a: infer A) => infer R ? (...a: A) => Promise<R> : never;
+  const ok = await image("p1", join(fakeTmpLink, "shot.png"));
+  expect(ok.ok && ok.image.type).toBe("image/png");
+  expect((await image("p1", "README.md")).ok).toBe(false);
+  expect(await image("p1", "key.png", fakeTmp)).toEqual({ ok: false, error: "Only files in the project, its worktrees or a temporary folder can be opened." });
+  expect(await image("p1", join(home, ".ssh", "id_ed25519"))).toEqual({ ok: false, error: "Only files in the project, its worktrees or a temporary folder can be opened." });
+  // A project the app doesn't know (the Director's) still sees temporary folders, by absolute path.
+  const director = await image("director", join(fakeTmp, "shot.png"));
+  expect(director.ok).toBe(true);
+  expect((await image("director", join(elsewhereWorktree, "out.png"))).ok).toBe(false);
 });
