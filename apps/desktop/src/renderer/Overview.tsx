@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, CircleCheck, CircleDashed, FolderGit2, LoaderCircle, WifiOff } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleDashed, CircleX, FolderGit2, LoaderCircle, WifiOff } from "lucide-react";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type OverviewColumn, type ProjectOverview } from "../ipc/contract";
 import { kban } from "./bridge";
 import { ChatPanel } from "./chat/ChatPanel";
@@ -28,9 +28,7 @@ function useOverview() {
     };
     load();
     const offs = [
-      kban.on("agent:event", (e) => {
-        if (e.type !== "message") soon();
-      }),
+      kban.on("agent:status", soon),
       kban.on("supervisor:state", soon),
       kban.on("board:state", soon),
       kban.on("projects:changed", soon),
@@ -44,7 +42,7 @@ function useOverview() {
   return items;
 }
 
-/** Every project as a card on one board: Idle, Running, Needs you and Done today. */
+/** Every project as a card on one board: Idle, Running, Needs you (waiting, or failed and not looked at) and Done today. */
 export function Overview({
   onOpen,
   focusSession = null,
@@ -103,6 +101,7 @@ function OverviewCard({ item, onOpen }: { item: ProjectOverview; onOpen: (projec
   const facts = [
     item.supervisor !== "stopped" ? `Supervisor ${item.supervisor}` : "",
     item.running ? `${item.running} working` : "",
+    item.failed ? `${item.failed} failed` : "",
     item.doneToday ? `${item.doneToday} done today` : "",
     item.spentToday >= 0.01 ? `$${item.spentToday.toFixed(2)} today` : "",
   ].filter(Boolean);
@@ -117,8 +116,14 @@ function OverviewCard({ item, onOpen }: { item: ProjectOverview; onOpen: (projec
         {facts.length > 0 && <span className="desk-overview-facts">{facts.join(" · ")}</span>}
       </button>
       {item.needsYou.map((n) => (
-        <button key={n.sessionId} type="button" className="desk-overview-need" onClick={() => onOpen(project.id, n.sessionId)}>
-          <CircleAlert size={12} />
+        <button
+          key={n.sessionId}
+          type="button"
+          className={`desk-overview-need is-${n.state}`}
+          onClick={() => onOpen(project.id, n.sessionId)}
+          title={n.state === "failed" ? "Failed" : "Needs you"}
+        >
+          {n.state === "failed" ? <CircleX size={12} aria-label="Failed" /> : <CircleAlert size={12} aria-label="Needs you" />}
           <span>{n.label}</span>
         </button>
       ))}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import { ArrowDownUp, Check, FolderGit2, LayoutGrid, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from "lucide-react";
-import type { DesktopProject, SessionRecord } from "../ipc/contract";
+import type { AgentStatus, DesktopProject } from "../ipc/contract";
 import { kban } from "./bridge";
+import { useAgentStatuses } from "./statuses";
 import {
   SORTS,
   filterProjects,
@@ -35,37 +36,11 @@ export function useSidebarCollapsed() {
   return [collapsed, toggle] as const;
 }
 
-/** Every agent session, by id, kept up to date from the agents' state changes. */
-function useSessions() {
-  const [sessions, setSessions] = useState<ReadonlyMap<string, SessionRecord>>(new Map());
-  useEffect(() => {
-    let live = true;
-    // State changes that arrive before the list does are kept, and win over the list's older copy.
-    const early = new Map<string, SessionRecord>();
-    let loaded = false;
-    const off = kban.on("agent:event", (e) => {
-      if (e.type !== "state") return;
-      if (!loaded) early.set(e.session.id, e.session);
-      setSessions((prev) => new Map(prev).set(e.session.id, e.session));
-    });
-    void kban.invoke("agents:list", {}).then((list) => {
-      if (!live) return;
-      loaded = true;
-      setSessions(new Map([...list.map((s) => [s.id, s] as const), ...early]));
-    });
-    return () => {
-      live = false;
-      off();
-    };
-  }, []);
-  return sessions;
-}
-
 /**
- * When the user last looked at each project, for the blue dot. The open project counts as seen while
+ * When the user last looked at each project, for the failed and unseen dots. The open project counts as seen while
  * it's open, and as of the moment the user leaves it.
  */
-function useSeen(projects: DesktopProject[] | null, openProjectId: string | null, sessions: ReadonlyMap<string, SessionRecord>) {
+function useSeen(projects: DesktopProject[] | null, openProjectId: string | null, statuses: ReadonlyMap<string, AgentStatus>) {
   const [seen, setSeen] = useState(() => loadSeen(localStorage));
   const mark = useCallback((ids: (string | null)[], all?: DesktopProject[]) => {
     setSeen((prev) => {
@@ -90,15 +65,17 @@ function useSeen(projects: DesktopProject[] | null, openProjectId: string | null
   }, [openProjectId, mark]);
   // Work that finishes while the project is open is seen too, even if the app quits before the user leaves it.
   useEffect(() => {
-    if (openProjectId && [...sessions.values()].some((s) => s.projectId === openProjectId && s.updatedAt > (seen[openProjectId] ?? 0))) {
+    if (openProjectId && [...statuses.values()].some((s) => s.projectId === openProjectId && s.changedAt > (seen[openProjectId] ?? 0))) {
       mark([openProjectId]);
     }
-  }, [sessions, openProjectId, seen, mark]);
+  }, [statuses, openProjectId, seen, mark]);
   return seen;
 }
 
 const DOT_LABEL: Record<Exclude<ProjectActivity, null>, string> = {
-  live: "Agents working",
+  "needs-you": "An agent needs you",
+  failed: "An agent failed",
+  running: "Agents working",
   unseen: "Finished work you haven't seen",
 };
 
@@ -176,13 +153,13 @@ export interface ProjectSidebarProps {
 
 /**
  * The projects down the side of the window: filter them, sort them or drag them into order (Option
- * with the arrow keys moves the focused one), and collapse the sidebar to a rail of monograms. A green
- * dot marks a project with workers running; a blue one, work that finished since the user last opened it.
+ * with the arrow keys moves the focused one), and collapse the sidebar to a rail of monograms. A dot
+ * beside each project shows its agents' status (see `projectActivity`).
  */
 export function ProjectSidebar({ projects, selected, overview, collapsed, onToggleCollapsed, onSelect, onOverview, onAdd, onRemove }: ProjectSidebarProps) {
-  const sessions = useSessions();
+  const statuses = useAgentStatuses();
   const openProjectId = overview ? null : selected;
-  const seen = useSeen(projects, openProjectId, sessions);
+  const seen = useSeen(projects, openProjectId, statuses);
   const [since] = useState(() => Date.now());
   const [sort, setSort] = useState(() => loadSort(localStorage));
   const [order, setOrder] = useState(() => loadOrder(localStorage));
@@ -190,8 +167,8 @@ export function ProjectSidebar({ projects, selected, overview, collapsed, onTogg
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const dragging = useRef<string | null>(null);
 
-  const activity = useMemo(() => projectActivity(sessions.values(), seen, since, openProjectId), [sessions, seen, since, openProjectId]);
-  const sorted = useMemo(() => sortProjects(projects ?? [], sort, order, lastActivity(sessions.values())), [projects, sort, order, sessions]);
+  const activity = useMemo(() => projectActivity(statuses.values(), seen, since, openProjectId), [statuses, seen, since, openProjectId]);
+  const sorted = useMemo(() => sortProjects(projects ?? [], sort, order, lastActivity(statuses.values())), [projects, sort, order, statuses]);
   const visible = useMemo(() => (collapsed ? sorted : filterProjects(sorted, query)), [sorted, query, collapsed]);
 
   const changeSort = (next: ProjectSort) => {

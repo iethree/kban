@@ -44,6 +44,15 @@
   --danger-bg: rgba(211, 59, 59, 0.09);
   --green: #2f9e5b;
   --amber: #c98a12;
+  /*
+   * Agent states, the same everywhere: run badges, the working-card animation and, in the desktop
+   * app, sidebar dots, overview lanes and the supervisor control. Done also marks finished work the
+   * user hasn't seen yet. They follow the theme through the colours they name.
+   */
+  --state-running: var(--accent);
+  --state-needs: var(--amber);
+  --state-failed: var(--danger);
+  --state-done: var(--green);
   --pri-high: #e0533d;
   --pri-medium: #d99a1e;
   --pri-low: #7d8796;
@@ -3836,8 +3845,8 @@ div.md-source.is-static:hover {
   width: 2px;
   height: 11px;
   background:
-    linear-gradient(var(--accent), var(--accent)) bottom / 100% 5px no-repeat,
-    color-mix(in srgb, var(--accent) 22%, transparent);
+    linear-gradient(var(--state-running), var(--state-running)) bottom / 100% 5px no-repeat,
+    color-mix(in srgb, var(--state-running) 22%, transparent);
   mask: repeating-linear-gradient(to top, #000 0 2px, transparent 2px 3px);
   animation: run-eq 1.2s step-end infinite;
 }
@@ -3885,15 +3894,15 @@ div.md-source.is-static:hover {
 }
 
 .run-needs-you {
-  color: var(--amber);
+  color: var(--state-needs);
 }
 
 .run-needs-you .run-dot {
-  background: var(--amber);
+  background: var(--state-needs);
 }
 
 .run-failed .run-dot {
-  background: var(--danger);
+  background: var(--state-failed);
 }
 
 .run-stale .run-dot {

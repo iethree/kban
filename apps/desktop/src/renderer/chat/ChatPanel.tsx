@@ -2,10 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { Bot, ChevronRight, CircleStop, ExternalLink, GitFork, Maximize2, Plus, Radar, SendHorizontal, X } from "lucide-react";
 import { Markdown } from "@kban/board-ui/Markdown";
 import { RunBadge, timeAgo } from "@kban/board-ui/ui";
-import type { Approval, DesktopProject, SessionRecord } from "../../ipc/contract";
+import type { AgentStatus, Approval, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { isAgentTool, trackSubagents, usageLabel, type Subagent, type Subagents, type SubagentStatus } from "../../ipc/subagents";
 import { kban } from "../bridge";
+import { useAgentStatuses, useMarkSeen } from "../statuses";
 import { sessionTitle, supervisorFirst, toolLabel, toolPath, type ChatItem, type ChatState } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
 import { UsageMeter } from "./UsageMeter";
@@ -164,30 +165,42 @@ function SessionList({
   subagents: Record<string, Subagent[]>;
   onOpen: (id: string, agent?: string | null) => void;
 }) {
+  const statuses = useAgentStatuses();
   if (!sessions.length) return <p className="chat-empty">No agent sessions yet. Start one below.</p>;
   return (
     <ul className="chat-sessions">
-      {supervisorFirst(sessions).map((s) => (
-        <li key={s.id} className={s.role === "supervisor" ? "is-supervisor" : undefined}>
-          <button type="button" onClick={() => onOpen(s.id)}>
-            {s.role === "supervisor" && (
-              <span className="chat-session-role">
-                <Radar size={12} aria-hidden />
-                Supervisor
+      {supervisorFirst(sessions).map((s) => {
+        const status = statuses.get(s.id);
+        return (
+          <li key={s.id} className={[s.role === "supervisor" && "is-supervisor", status?.unseen && "is-unseen"].filter(Boolean).join(" ") || undefined}>
+            <button type="button" onClick={() => onOpen(s.id)}>
+              {s.role === "supervisor" && (
+                <span className="chat-session-role">
+                  <Radar size={12} aria-hidden />
+                  Supervisor
+                </span>
+              )}
+              <span className="chat-session-title">
+                {status?.unseen && <span className="chat-session-unseen" role="img" aria-label="Changed since you last looked" title="Changed since you last looked" />}
+                {sessionTitle(s)}
               </span>
-            )}
-            <span className="chat-session-title">{sessionTitle(s)}</span>
-            <span className="chat-session-meta">
-              <RunBadge run={{ state: s.state, sessionId: s.id, machine: "", person: "", updatedAt: s.updatedAt }} />
-              {s.costUsd > 0 && <span>${s.costUsd.toFixed(2)}</span>}
-              <span>{timeAgo(s.updatedAt)}</span>
-            </span>
-          </button>
-          {!!subagents[s.id]?.length && <SessionSubagents agents={subagents[s.id]!} onOpen={(agent) => onOpen(s.id, agent)} onMore={() => onOpen(s.id)} />}
-        </li>
-      ))}
+              <span className="chat-session-meta">
+                <StatusBadge session={s} status={status} />
+                {s.costUsd > 0 && <span>${s.costUsd.toFixed(2)}</span>}
+                <span>{timeAgo(s.updatedAt)}</span>
+              </span>
+            </button>
+            {!!subagents[s.id]?.length && <SessionSubagents agents={subagents[s.id]!} onOpen={(agent) => onOpen(s.id, agent)} onMore={() => onOpen(s.id)} />}
+          </li>
+        );
+      })}
     </ul>
   );
+}
+
+/** A session's run badge, from its status (or, until that arrives, its record). */
+export function StatusBadge({ session, status }: { session: SessionRecord; status: AgentStatus | undefined }) {
+  return <RunBadge run={{ state: status?.state ?? session.state, sessionId: session.id, machine: "", person: "", updatedAt: status?.changedAt ?? session.updatedAt }} />;
 }
 
 /** A session's subagents under it in the sessions list: the running ones first, then the latest. */
@@ -242,6 +255,7 @@ function SessionChat({
   onFork: (at?: string) => void;
 }) {
   const { chat, record, approvals, context, send } = useSession(session);
+  useMarkSeen(session.id, useAgentStatuses().get(session.id));
   const current = record ?? session;
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);

@@ -111,6 +111,27 @@ export class SessionStore implements LandingJournal {
     this.db.prepare("UPDATE sessions SET state = ?, error = ?, updated_at = ? WHERE id = ?").run(state, error, this.now(), id);
   }
 
+  /** The user opened the session just now: it isn't unseen until it next changes. */
+  markSeen(id: string) {
+    this.db.prepare("UPDATE sessions SET seen_at = ? WHERE id = ?").run(this.now(), id);
+  }
+
+  /** When the user last opened the session; null for never. */
+  seenAt(id: string): number | null {
+    const row = this.db.prepare("SELECT seen_at FROM sessions WHERE id = ?").get(id) as { seen_at: number | null } | undefined;
+    return row?.seen_at ?? null;
+  }
+
+  /** When the user last opened each session (null: never), in `projectId` if given. */
+  seenTimes(filter: { projectId?: string } = {}): Map<string, number | null> {
+    const rows = (
+      filter.projectId
+        ? this.db.prepare("SELECT id, seen_at FROM sessions WHERE project_id = ?").all(filter.projectId)
+        : this.db.prepare("SELECT id, seen_at FROM sessions").all()
+    ) as { id: string; seen_at: number | null }[];
+    return new Map(rows.map((r) => [r.id, r.seen_at]));
+  }
+
   /** Records `usd` spent by the session just now: a row for the day's total, and the session's own total. */
   addSpend(id: string, usd: number) {
     if (!(usd > 0)) return;

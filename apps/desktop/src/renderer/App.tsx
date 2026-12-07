@@ -11,6 +11,7 @@ import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
 import { pickProject } from "./sidebar";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
+import { Toasts } from "./Toasts";
 import { loadWorkspace, useRestoreWorkspace } from "./workspace";
 
 export function App() {
@@ -101,17 +102,17 @@ export function App() {
       }),
     [chooseFolder, toggleSidebar],
   );
-  // A click on a notification or in the menu bar: show that session.
-  useEffect(
-    () =>
-      kban.on("app:focusSession", ({ projectId, sessionId }) => {
-        if (projectId === DIRECTOR_PROJECT_ID) {
-          setOverview(true);
-          setFocusSession({ id: sessionId });
-        } else select(projectId, sessionId);
-      }),
+  // A click on a notification, a toast or in the menu bar: show that session.
+  const showSession = useCallback(
+    ({ projectId, sessionId }: { projectId: string; sessionId: string }) => {
+      if (projectId === DIRECTOR_PROJECT_ID) {
+        setOverview(true);
+        setFocusSession({ id: sessionId });
+      } else select(projectId, sessionId);
+    },
     [select],
   );
+  useEffect(() => kban.on("app:focusSession", showSession), [showSession]);
   const project = projects?.find((p) => p.id === selected) ?? null;
   // Files dropped into a card go through the main process, which has the project's key.
   const upload = useMemo<MediaUploader | null>(
@@ -171,6 +172,7 @@ export function App() {
           )
         )}
       </main>
+      <Toasts onOpen={showSession} />
       {folders.length === 1 && (
         <AddProjectDialog
           folder={folders[0]!}

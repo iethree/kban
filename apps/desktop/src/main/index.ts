@@ -15,6 +15,7 @@ import { SettingsStore } from "./settings";
 import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
+import { AgentStatuses } from "./agents/status";
 import { CardWorkers } from "./agents/workers";
 import { children } from "./agents/processes";
 import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents/mcp";
@@ -300,12 +301,16 @@ app.whenReady().then(async () => {
     settings: (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
   });
   runtime.on((event) => broadcast("agent:event", event));
+  const statuses = new AgentStatuses({ runtime, sessions });
+  statuses.on((status) => broadcast("agent:status", status));
   const failure = (err: unknown) => {
     if (err instanceof RuntimeError) return { ok: false as const, error: err.message };
     console.error(err);
     return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
   };
   handle("agents:list", (filter) => sessions.list(filter));
+  handle("agents:statuses", (filter) => statuses.list({ projectId: filter.projectId }));
+  handle("agents:seen", (id) => statuses.markSeen(id));
   handle("agents:start", (request) => {
     const choice = {
       ...(request.model !== undefined ? { model: request.model } : {}),
@@ -417,9 +422,7 @@ app.whenReady().then(async () => {
       doc: boards.open(project.id).doc,
       boardStatus: boards.status(project.id),
       supervisor: supervisor.state(project.id).status,
-      sessions: sessions.list({ projectId: project.id }).slice(0, 200),
-      live: new Set(runtime.liveSessions().map((s) => s.id)),
-      approvals: new Set(runtime.pendingApprovals().map((a) => a.sessionId)),
+      statuses: statuses.list({ projectId: project.id }).slice(0, 200),
       spentToday: sessions.spentSince(project.id, since),
       startOfDay: since,
     });
@@ -546,7 +549,8 @@ app.whenReady().then(async () => {
 
   const presence = new Presence({
     runtime,
-    sessions,
+    statuses,
+    toast: (notice) => broadcast("app:toast", notice),
     window: () => mainWindow,
     showWindow: () => {
       if (!mainWindow) createWindow();

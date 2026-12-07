@@ -8,11 +8,12 @@ import type { OverviewColumn, ProjectOverview } from "../main/overview";
 import type { EffortLevel, ModelChoice } from "./models";
 import type { PlanUsage } from "./usage";
 import type { Subagent } from "./subagents";
+import type { AgentState, AgentStatus, NeedsYou, StatusNotice } from "./status";
 import { TERMINAL_CHANNELS, TERMINAL_EVENTS, type TerminalApi, type TerminalEvents } from "./terminal";
 import { FILES_CHANNELS, type FilesApi } from "./files";
 import { GITHUB_CHANNELS, type GithubApi } from "./github";
 
-export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
+export type { AgentState, AgentStatus, ConnectionState, EffortLevel, ModelChoice, NeedsYou, PlanUsage, StatusNotice };
 
 /**
  * The typed boundary between the renderer and the main process. The renderer can only call the
@@ -55,6 +56,10 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi {
   /** Colours the dock icon (#rrggbb), or puts back the app's ink with null. Returns what's stored. */
   "settings:setIconColor": (color: string | null) => string | null;
   "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
+  /** Sessions' statuses (running, needs you, failed, idle; unseen), newest first. Changes follow as `agent:status`. */
+  "agents:statuses": (filter: { projectId?: string }) => AgentStatus[];
+  /** The user opened the session, so it's no longer unseen. Returns its status. */
+  "agents:seen": (sessionId: string) => AgentStatus | null;
   /** Starts an agent in the project's repository, or resumes or forks one of its sessions. */
   "agents:start": (request: StartAgentRequest) => { ok: true; session: SessionRecord } | { ok: false; error: string };
   "agents:send": (sessionId: string, text: string) => { ok: true } | { ok: false; error: string };
@@ -210,6 +215,10 @@ export interface MainEvents extends TerminalEvents {
   "settings:changed": null;
   /** Everything agents do: messages as they stream, state changes and approvals. */
   "agent:event": RuntimeEvent;
+  /** A session's status changed: its state, what it needs, or whether the user has seen it. */
+  "agent:status": AgentStatus;
+  /** Something to tell the user in the window, e.g. an agent failed while they were looking at the app. */
+  "app:toast": StatusNotice;
   "supervisor:state": SupervisorState;
   /** Show this session, e.g. after a click on a notification or the menu bar. */
   "app:focusSession": { projectId: string; sessionId: string };
@@ -241,6 +250,8 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:setDefaults",
   "settings:setIconColor",
   "agents:list",
+  "agents:statuses",
+  "agents:seen",
   "agents:start",
   "agents:send",
   "agents:interrupt",
@@ -265,7 +276,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   ...FILES_CHANNELS,
   ...GITHUB_CHANNELS,
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state", "app:focusSession", ...TERMINAL_EVENTS] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "agent:status", "supervisor:state", "app:focusSession", "app:toast", ...TERMINAL_EVENTS] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {

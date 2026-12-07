@@ -272,18 +272,31 @@ textarea,
   min-width: 0;
 }
 
-/* Green: workers running. Blue: work finished since the user last opened the project. */
+/* The project's agents, most urgent first: needs you, failed, running, finished and not seen yet. */
 .desk-project .desk-project-dot {
   flex: none;
   width: 7px;
   height: 7px;
   margin-right: 2px;
   border-radius: 50%;
-  background: var(--green);
+  background: var(--state-done);
+}
+
+.desk-project .desk-project-dot.is-needs-you {
+  background: var(--state-needs);
+}
+
+.desk-project .desk-project-dot.is-failed {
+  background: var(--state-failed);
+}
+
+.desk-project .desk-project-dot.is-running {
+  background: var(--state-running);
+  animation: desk-pulse 1.6s ease-in-out infinite;
 }
 
 .desk-project .desk-project-dot.is-unseen {
-  background: var(--accent);
+  background: var(--state-done);
 }
 
 /* Where a dragged project lands. */
@@ -705,7 +718,7 @@ textarea,
   margin: 0;
   padding: 8px 12px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--warning, #d97706) 12%, transparent);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
   color: var(--text-2);
 }
 
@@ -1483,19 +1496,19 @@ button.gh-card:hover {
 }
 
 .chat-agent-status.is-running {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--state-running) 16%, transparent);
+  color: var(--state-running);
   animation: desk-pulse 1.6s ease-in-out infinite;
 }
 
 .chat-agent-status.is-done {
-  background: color-mix(in srgb, #16a34a 14%, transparent);
-  color: #16a34a;
+  background: color-mix(in srgb, var(--state-done) 14%, transparent);
+  color: var(--state-done);
 }
 
 .chat-agent-status.is-failed {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
+  background: color-mix(in srgb, var(--state-failed) 14%, transparent);
+  color: var(--state-failed);
 }
 
 .chat-agent-meta {
@@ -1626,9 +1639,9 @@ button.gh-card:hover {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, #d97706 60%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--state-needs) 60%, var(--border));
   border-radius: 10px;
-  background: color-mix(in srgb, #d97706 8%, var(--surface));
+  background: color-mix(in srgb, var(--state-needs) 8%, var(--surface));
 }
 
 .chat-approval-reason {
@@ -1892,29 +1905,31 @@ button.gh-card:hover {
   height: 7px;
   margin-right: 2px;
   border-radius: 50%;
-  background: var(--text-muted, #999);
+  background: var(--text-3);
   opacity: 0.6;
 }
 
 .desk-supervisor.is-running .desk-supervisor-dot {
-  background: #22c55e;
+  background: var(--state-running);
   opacity: 1;
   animation: desk-pulse 1.6s ease-in-out infinite;
 }
 
+/* Paused: it waits for the user to carry on. */
 .desk-supervisor.is-paused .desk-supervisor-dot {
-  background: #f59e0b;
+  background: var(--state-needs);
   opacity: 1;
 }
 
 .desk-supervisor.has-error .desk-supervisor-dot {
-  background: #ef4444;
+  background: var(--state-failed);
+  opacity: 1;
 }
 
 .desk-open-editor-error {
   max-width: 220px;
   overflow: hidden;
-  color: #ef4444;
+  color: var(--state-failed);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1924,7 +1939,7 @@ button.gh-card:hover {
   max-width: 220px;
   overflow: hidden;
   padding: 0 6px;
-  color: #ef4444;
+  color: var(--state-failed);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1976,19 +1991,19 @@ button.gh-card:hover {
 }
 
 .desk-overview-column.is-running h2 svg {
-  color: #3b82f6;
+  color: var(--state-running);
 }
 
 .desk-overview-column.is-needs-you h2 svg {
-  color: #f59e0b;
+  color: var(--state-needs);
 }
 
 .desk-overview-column.is-done-today h2 svg {
-  color: #22c55e;
+  color: var(--state-done);
 }
 
 .desk-overview-count {
-  color: var(--text-muted, #999);
+  color: var(--text-3);
   font-weight: 500;
 }
 
@@ -2026,11 +2041,11 @@ button.gh-card:hover {
 }
 
 .desk-overview-offline {
-  color: var(--text-muted, #999);
+  color: var(--text-3);
 }
 
 .desk-overview-facts {
-  color: var(--text-muted, #999);
+  color: var(--text-3);
   font-size: 12px;
 }
 
@@ -2039,8 +2054,12 @@ button.gh-card:hover {
   gap: 6px;
   padding: 6px 12px;
   border-top: 1px solid var(--border);
-  color: #f59e0b;
+  color: var(--state-needs);
   font-size: 12px;
+}
+
+.desk-overview-need.is-failed {
+  color: var(--state-failed);
 }
 
 .desk-overview-open:hover,
@@ -2062,5 +2081,106 @@ p.chat-empty {
 }
 
 .desk-spend.is-near {
-  color: #f59e0b;
+  color: var(--amber);
+}
+
+/* A session that changed since the user last opened it. */
+.chat-sessions li.is-unseen .chat-session-title {
+  font-weight: 650;
+}
+
+.chat-session-unseen {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 1px 0;
+  border-radius: 50%;
+  background: var(--state-done);
+  vertical-align: middle;
+}
+
+/* News while the user is looking at the window, e.g. an agent failed in another project. */
+.desk-toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+}
+
+.desk-toast {
+  display: flex;
+  align-items: flex-start;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--state-needs);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+  animation: desk-toast-in 0.18s ease-out;
+}
+
+.desk-toast.is-failed {
+  border-left-color: var(--state-failed);
+}
+
+.desk-toast-open {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 4px 10px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.desk-toast-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--state-needs);
+}
+
+.desk-toast.is-failed .desk-toast-icon {
+  color: var(--state-failed);
+}
+
+.desk-toast-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.desk-toast-text span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-2);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.desk-toast-close {
+  margin: 6px 6px 0 0;
+}
+
+@keyframes desk-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-toast,
+  .desk-project .desk-project-dot.is-running {
+    animation: none;
+  }
 }

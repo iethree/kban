@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { Bot, MessageSquare } from "lucide-react";
-import { RunBadge } from "@kban/board-ui/ui";
 import type { Card } from "@kban/shared/types";
 import type { SessionRecord } from "../../ipc/contract";
 import { kban } from "../bridge";
+import { useAgentStatuses } from "../statuses";
+import { StatusBadge } from "./ChatPanel";
 
 /** In the card's side panel: start an agent on the card, or open the session working on it. */
 export function CardAgent({ projectId, card, onOpenSession }: { projectId: string; card: Card; onOpenSession: (sessionId: string) => void }) {
@@ -21,6 +22,8 @@ export function CardAgent({ projectId, card, onOpenSession }: { projectId: strin
   }, [card.id]);
 
   const latest = sessions[0];
+  const status = useAgentStatuses().get(latest?.id ?? "");
+  const state = status?.state ?? latest?.state;
   const claimedByOther = !!card.assignee && card.assignee !== "claude";
 
   const start = async (force: boolean) => {
@@ -37,12 +40,12 @@ export function CardAgent({ projectId, card, onOpenSession }: { projectId: strin
       <span className="side-label">Agent</span>
       {latest && (
         <button type="button" className="btn btn-sm card-agent-session" onClick={() => onOpenSession(latest.id)}>
-          <RunBadge run={{ state: latest.state, sessionId: latest.id, machine: "", person: "", updatedAt: latest.updatedAt }} />
+          <StatusBadge session={latest} status={status} />
           <MessageSquare size={13} />
           Open chat
         </button>
       )}
-      {(!latest || latest.state === "idle" || latest.state === "failed") && (
+      {(!latest || state === "idle" || state === "failed") && (
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void start(claimedByOther && confirm(`#${card.number} is claimed by ${card.assignee}. Start an agent on it anyway?`))}>
           <Bot size={13} />
           {latest ? "Start a new agent" : "Start agent"}

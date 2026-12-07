@@ -1,5 +1,5 @@
 import type { Doc, Op } from "@kban/shared/types";
-import type { Approval } from "./agents/runtime";
+import { agentState, needsYouReason, type AgentStatus } from "../ipc/status";
 import type { SessionRecord } from "./agents/store";
 
 /** Something waiting for the user: an approval, or a session that asked a question or got stuck. */
@@ -7,25 +7,18 @@ export interface AttentionItem {
   sessionId: string;
   projectId: string;
   title: string;
-  /** e.g. "wants to run: bun test" or "is waiting for you". */
+  /** e.g. "wants to use Bash: bun test" or "is waiting for you". */
   reason: string;
 }
 
-/** What needs the user across the app, one item per session: for the dock badge and the menu bar. */
-export function attentionItems(sessions: SessionRecord[], approvals: Approval[]): AttentionItem[] {
-  const items = new Map<string, AttentionItem>();
-  const byId = new Map(sessions.map((s) => [s.id, s]));
-  for (const a of approvals) {
-    const s = byId.get(a.sessionId);
-    if (!s || items.has(s.id)) continue;
-    items.set(s.id, { sessionId: s.id, projectId: s.projectId, title: s.title, reason: `wants to use ${a.toolName}: ${a.summary}` });
-  }
-  for (const s of sessions) {
-    if (items.has(s.id)) continue;
-    // Failed sessions stay failed, so they'd never clear the badge: they get a notification instead.
-    if (s.state === "needs-you") items.set(s.id, { sessionId: s.id, projectId: s.projectId, title: s.title, reason: "is waiting for you" });
-  }
-  return [...items.values()];
+/**
+ * What needs the user across the app, one item per session: for the dock badge and the menu bar.
+ * Failed sessions stay failed, so they'd never clear the badge: they get a notification instead.
+ */
+export function attentionItems(statuses: AgentStatus[]): AttentionItem[] {
+  return statuses
+    .filter((s) => s.state === "needs-you")
+    .map((s) => ({ sessionId: s.sessionId, projectId: s.projectId, title: s.title, reason: needsYouReason(s) }));
 }
 
 /**
@@ -44,7 +37,7 @@ export function staleRunOps(doc: Doc, machine: string, session: (id: string) => 
       continue;
     }
     // A running badge for a session that isn't running here any more is stale, whatever the store says.
-    const state = s.state === "running" && !isLive(s.id) ? "idle" : s.state;
+    const state = agentState(s, isLive(s.id));
     if (state !== run.state) ops.push({ type: "setCardRun", id: card.id, run: { state, sessionId: run.sessionId, machine: run.machine, person: run.person } });
   }
   return ops;

@@ -96,6 +96,9 @@ const MIGRATIONS = [
    CREATE INDEX spend_at ON spend (at);
    CREATE INDEX spend_session ON spend (session_id);
    INSERT INTO spend (session_id, at, usd) SELECT id, created_at, cost_usd FROM sessions WHERE cost_usd > 0`,
+  // When the user last opened each session, for the unseen state. Sessions from before count as seen.
+  `ALTER TABLE sessions ADD COLUMN seen_at INTEGER;
+   UPDATE sessions SET seen_at = updated_at`,
 ];
 
 /** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */

@@ -427,7 +427,7 @@ export function boardTools(
   const askHuman = async (question: string) => {
     if (!board.online(projectId)) return offline;
     append(`**Question:** ${question}`);
-    ctx.runtime.holdForUser(ctx.sessionId());
+    ctx.runtime.holdForUser(ctx.sessionId(), question);
     return "Your question is on the card and in the app. End your turn now; the answer will come as your next message.";
   };
 
@@ -449,7 +449,7 @@ export function boardTools(
         if (!landed.ok && landed.reason === "interrupted") return landed.message;
         if (!landed.ok) {
           append(`**Landing failed:** ${landed.message}`);
-          ctx.runtime.holdForUser(ctx.sessionId());
+          ctx.runtime.holdForUser(ctx.sessionId(), `The commit didn't land: ${landed.message}`);
           return `Your commit didn't land: ${landed.message}\nThe user has been told. End your turn; they'll reply with what to do.`;
         }
         const pushNote = landed.pushError ? ` The push failed: ${landed.pushError}` : landed.pushed ? " Pushed." : "";

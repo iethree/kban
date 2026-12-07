@@ -206,6 +206,8 @@ export class AgentRuntime {
   private pending = new Map<string, Approval>();
   /** Sessions that asked the user something: their turn ends as "needs-you", not "idle". */
   private held = new Set<string>();
+  /** What each of those asked, until the user answers or the session stops. */
+  private questions = new Map<string, string>();
   private listeners = new Set<(event: RuntimeEvent) => void>();
   private plan: PlanUsage | null = null;
   private planRead: Promise<void> | null = null;
@@ -420,6 +422,7 @@ export class AgentRuntime {
     live.stopped = null;
     live.inbox.push(text);
     this.held.delete(sessionId);
+    this.questions.delete(sessionId);
     this.setState(sessionId, "running");
   }
 
@@ -447,9 +450,15 @@ export class AgentRuntime {
     await this.live.get(sessionId)?.query.setPermissionMode(sdkPermissionMode(mode).permissionMode);
   }
 
-  /** The session asked the user a question: when its turn ends, it waits as "needs-you". */
-  holdForUser(sessionId: string) {
+  /** The session asked the user `question`: when its turn ends, it waits as "needs-you". */
+  holdForUser(sessionId: string, question?: string) {
     this.held.add(sessionId);
+    if (question) this.questions.set(sessionId, question);
+  }
+
+  /** The question the session asked the user and is waiting on, if any. */
+  question(sessionId: string): string | null {
+    return this.questions.get(sessionId) ?? null;
   }
 
   /** What the session runs with: its own choice, else its project's, else the app's. */
@@ -803,6 +812,8 @@ export class AgentRuntime {
   }
 
   private setStored(id: string, state: SessionState, error: string | null = null) {
+    // A question stays open while the session runs on (e.g. through an approval) or waits for the answer.
+    if (state === "idle" || state === "failed") this.questions.delete(id);
     this.deps.store.setState(id, state, error);
     this.emitState(id);
   }
