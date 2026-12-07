@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { FolderPlus } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
+import { CommentNameContext } from "@kban/board-ui/lib/comment-name";
 import { MediaUploadContext, readUploadResponse, type MediaUploader } from "@kban/board-ui/lib/media";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo } from "../ipc/contract";
 import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
+import { useDesktopCommentName } from "./comment-name";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
 import { pickProject } from "./sidebar";
@@ -26,6 +28,7 @@ export function App() {
   useRestoreWorkspace(projects, selected, overview, setOverview);
   // Set when the all-projects board opens a project on a session that needs the user.
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
+  const commentName = useDesktopCommentName();
 
   const reload = useCallback(async () => {
     const [list, restored] = await Promise.all([kban.invoke("projects:list"), loadWorkspace()]);
@@ -161,7 +164,9 @@ export function App() {
         ) : project ? (
           <PlatformProvider value={platform}>
             <MediaUploadContext.Provider value={upload}>
-              <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+              <CommentNameContext.Provider value={commentName}>
+                <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+              </CommentNameContext.Provider>
             </MediaUploadContext.Provider>
           </PlatformProvider>
         ) : (

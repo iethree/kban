@@ -60,6 +60,8 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   "settings:setDefaults": (patch: Partial<ModelChoice>) => ModelChoice;
   /** Colours the dock icon (#rrggbb), or puts back the app's ink with null. Returns what's stored. */
   "settings:setIconColor": (color: string | null) => string | null;
+  /** Sets the name the user signs comments with, in every project. Returns what's stored. */
+  "settings:setUserName": (name: string) => string;
   "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
   /** Sessions' statuses (running, needs you, failed, idle; unseen), newest first. Changes follow as `agent:status`. */
   "agents:statuses": (filter: { projectId?: string }) => AgentStatus[];
@@ -180,6 +182,8 @@ export interface AppSettingsView {
   defaults: ModelChoice;
   /** The dock icon's colour as #rrggbb; null for the app's own ink. */
   iconColor: string | null;
+  /** The name the user signs comments with on every board; "" until they set one. A display name only: nothing checks it. */
+  userName: string;
 }
 
 /** Director sessions aren't in a project; they're stored, listed and started under this id. */
@@ -272,6 +276,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:checkClaude",
   "settings:setDefaults",
   "settings:setIconColor",
+  "settings:setUserName",
   "agents:list",
   "agents:statuses",
   "agents:seen",

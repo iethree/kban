@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { migrate } from "../src/main/db";
-import { DEFAULT_PROJECT_SETTINGS, normalizeProjectSettings, normalizeWorkspace, SettingsStore } from "../src/main/settings";
+import { LIMITS } from "@kban/shared/types";
+import { DEFAULT_PROJECT_SETTINGS, normalizeProjectSettings, normalizeUserName, normalizeWorkspace, SettingsStore } from "../src/main/settings";
 
 function store() {
   const db = new Database(":memory:");
@@ -122,4 +123,15 @@ test("an unreadable stored workspace is empty", () => {
   const { db, settings } = store();
   db.prepare("INSERT INTO app_settings (name, value) VALUES ('workspace', '{oops')").run();
   expect(settings.workspace()).toEqual({ projectId: null, overview: false, panes: null });
+});
+
+test("the comment name is one trimmed line, kept app-wide, and clears when emptied", () => {
+  const { settings } = store();
+  expect(settings.userName()).toBe("");
+  expect(settings.setUserName("  Ryan\n Laurie ")).toBe("Ryan Laurie");
+  expect(settings.userName()).toBe("Ryan Laurie");
+  expect(settings.setUserName("x".repeat(500))).toHaveLength(LIMITS.assignee);
+  expect(settings.setUserName(42)).toBe("");
+  expect(settings.userName()).toBe("");
+  expect(normalizeUserName("   ")).toBe("");
 });

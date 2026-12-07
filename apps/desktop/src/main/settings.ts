@@ -1,4 +1,5 @@
 import { isColor } from "@kban/shared/colors";
+import { LIMITS } from "@kban/shared/types";
 import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings, type Workspace, type WorkspacePanes } from "../ipc/contract";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
 import type { SqlDatabase } from "./db";
@@ -49,6 +50,11 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
     effort: "effort" in r ? normalizeEffort(r.effort) : base.effort,
     supervisorCompactTokens: "supervisorCompactTokens" in r ? compactTokens(r.supervisorCompactTokens, base.supervisorCompactTokens) : base.supervisorCompactTokens,
   };
+}
+
+/** A name to sign comments with: one trimmed line, no longer than the board accepts. */
+export function normalizeUserName(raw: unknown): string {
+  return typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, LIMITS.assignee).trim() : "";
 }
 
 export const EMPTY_WORKSPACE: Workspace = { projectId: null, overview: false, panes: null };
@@ -127,6 +133,20 @@ export class SettingsStore {
     if (isColor(color)) this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('icon_color', ?)").run(color.toLowerCase());
     else this.db.prepare("DELETE FROM app_settings WHERE name = 'icon_color'").run();
     return this.iconColor();
+  }
+
+  /** The name the user signs comments with, in every project; "" when it isn't set. */
+  userName(): string {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'user_name'").get() as { value: string } | undefined;
+    return normalizeUserName(row?.value);
+  }
+
+  /** Stores the name, trimmed and cut to a comment author's length; an empty name clears it. */
+  setUserName(name: unknown): string {
+    const next = normalizeUserName(name);
+    if (next) this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('user_name', ?)").run(next);
+    else this.db.prepare("DELETE FROM app_settings WHERE name = 'user_name'").run();
+    return next;
   }
 
   /** What the main window had open when the app last ran. */

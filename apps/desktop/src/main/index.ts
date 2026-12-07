@@ -257,7 +257,7 @@ app.whenReady().then(async () => {
   const shellPath = await loginShellPath();
   if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
-  const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor() });
+  const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor(), userName: settings.userName() });
   handle("app:workspace", () => settings.workspace());
   handle("app:setWorkspace", (patch) => settings.setWorkspace(patch));
   handle("settings:open", () => openSettings());
@@ -279,6 +279,11 @@ app.whenReady().then(async () => {
   handle("settings:setIconColor", (color) => {
     const next = settings.setIconColor(color);
     showDockIcon(next);
+    broadcast("settings:changed", null);
+    return next;
+  });
+  handle("settings:setUserName", (name) => {
+    const next = settings.setUserName(name);
     broadcast("settings:changed", null);
     return next;
   });

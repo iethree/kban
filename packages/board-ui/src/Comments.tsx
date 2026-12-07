@@ -3,25 +3,12 @@ import { Bot, Trash2, UserRound } from "lucide-react";
 import { unreadComments } from "@kban/shared/reducer";
 import { LIMITS, type Card, type Comment, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
+import { AssigneeInput } from "./AssigneeInput";
+import { commentNameSuggestions } from "./lib/assignees";
+import { useCommentName } from "./lib/comment-name";
 import { useReadOnly } from "./lib/readonly";
 import { Markdown } from "./Markdown";
 import { timeAgo, useAutosize } from "./ui";
-
-const NAME_KEY = "kban:comment-name";
-
-function savedName(): string {
-  try {
-    return globalThis.localStorage?.getItem(NAME_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function saveName(name: string) {
-  try {
-    globalThis.localStorage?.setItem(NAME_KEY, name);
-  } catch {}
-}
 
 /** Who wrote a comment, for display. */
 export const commentAuthor = (c: Comment) => c.author || (c.by === "agent" ? "Agent" : "Someone");
@@ -30,7 +17,16 @@ export const commentAuthor = (c: Comment) => c.author || (c.by === "agent" ? "Ag
  * A card's comment thread, oldest first, with a box to add one. Opening it marks agents' comments
  * as read by a person; the ones that were unread keep a "new" mark while the card stays open.
  */
-export function CardComments({ card, dispatch }: { card: Card; dispatch: (op: Op) => void }) {
+export function CardComments({
+  card,
+  cards,
+  dispatch,
+}: {
+  card: Card;
+  /** Every card in the project, for suggesting names to sign comments with. */
+  cards?: Record<string, Card>;
+  dispatch: (op: Op) => void;
+}) {
   const readOnly = useReadOnly();
   const comments = card.comments ?? [];
   // Agents' comments that were unread when the card was opened, or that arrived while it's open.
@@ -61,6 +57,7 @@ export function CardComments({ card, dispatch }: { card: Card; dispatch: (op: Op
       )}
       {!readOnly && (
         <CommentComposer
+          cards={cards ?? { [card.id]: card }}
           onSubmit={(text, author) => dispatch({ type: "addComment", id: card.id, comment: { id: newId(), author, by: "user", text } })}
         />
       )}
@@ -84,7 +81,9 @@ function CommentItem({ comment: c, fresh, onDelete }: { comment: Comment; fresh:
         <span className="comment-avatar" aria-hidden>
           <Icon size={12} />
         </span>
-        <span className="comment-author">{commentAuthor(c)}</span>
+        <span className="comment-author" title="The name the commenter gave. It isn't checked.">
+          {commentAuthor(c)}
+        </span>
         {c.by === "agent" && <span className="comment-tag">agent</span>}
         <time className="comment-time" dateTime={new Date(c.createdAt).toISOString()} title={new Date(c.createdAt).toLocaleString()}>
           {timeAgo(c.createdAt)}
@@ -113,16 +112,14 @@ function CommentItem({ comment: c, fresh, onDelete }: { comment: Comment; fresh:
   );
 }
 
-function CommentComposer({ onSubmit }: { onSubmit: (text: string, author: string) => void }) {
+function CommentComposer({ cards, onSubmit }: { cards: Record<string, Card>; onSubmit: (text: string, author: string) => void }) {
   const [text, setText] = useState("");
-  const [name, setName] = useState(savedName);
+  const { name, setName } = useCommentName();
   const ref = useRef<HTMLTextAreaElement>(null);
   useAutosize(ref, text);
   const submit = () => {
     if (!text.trim()) return;
-    const author = name.trim().slice(0, LIMITS.assignee);
-    saveName(author);
-    onSubmit(text.trim(), author);
+    onSubmit(text.trim(), name.trim().slice(0, LIMITS.assignee));
     setText("");
   };
   return (
@@ -150,14 +147,16 @@ function CommentComposer({ onSubmit }: { onSubmit: (text: string, author: string
         }}
       />
       <div className="comment-actions">
-        <input
-          className="text-input comment-name"
-          placeholder="Your name"
-          aria-label="Your name"
-          maxLength={LIMITS.assignee}
+        {/* The people assigned or commenting in the project, or any new name. Saved when it's picked or the field loses focus. */}
+        <AssigneeInput
+          className="comment-name"
           value={name}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={() => saveName(name.trim())}
+          cards={cards}
+          suggest={commentNameSuggestions}
+          onCommit={(next) => setName(next.slice(0, LIMITS.assignee))}
+          placeholder="Your name"
+          ariaLabel="Your name"
+          clearLabel="Clear name"
         />
         <button type="submit" className="btn btn-sm btn-primary" disabled={!text.trim()}>
           Comment

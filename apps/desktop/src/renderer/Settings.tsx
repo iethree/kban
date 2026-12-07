@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Compass, FolderGit2, GitBranch, Palette, SquareTerminal, TriangleAlert } from "lucide-react";
+import { Compass, FolderGit2, GitBranch, Palette, SquareTerminal, TriangleAlert, UserRound } from "lucide-react";
 import { PROJECT_COLORS, faviconUrl } from "@kban/shared/colors";
 import { DIRECTOR_PROJECT_ID, type AppSettingsView, type DesktopProject, type PermissionMode, type ProjectSettings } from "../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../ipc/models";
@@ -46,6 +46,14 @@ export function SettingsApp() {
           >
             <SquareTerminal size={15} strokeWidth={1.75} />
             <span>Claude Code</span>
+          </button>
+          <button
+            type="button"
+            className={`desk-project${section === "you" ? " is-active" : ""}`}
+            onClick={() => setSection("you")}
+          >
+            <UserRound size={15} strokeWidth={1.75} />
+            <span>You</span>
           </button>
           <button
             type="button"
@@ -101,6 +109,8 @@ export function SettingsApp() {
               <p className="settings-intro">Every project's worktrees and branches that agents worked in.</p>
               <WorktreesList projectId={null} />
             </section>
+          ) : section === "you" ? (
+            <YouSettings userName={data.app.userName} />
           ) : section === "appearance" ? (
             <Appearance iconColor={data.app.iconColor} />
           ) : (
@@ -166,6 +176,21 @@ function SignIn({ app }: { app: AppSettingsView }) {
         inherited={NO_CHOICE}
         inheritName="Claude Code default"
         onChange={(patch) => void kban.invoke("settings:setDefaults", patch)}
+      />
+    </section>
+  );
+}
+
+function YouSettings({ userName }: { userName: string }) {
+  return (
+    <section className="settings-pane">
+      <h1>You</h1>
+      <TextRow
+        label="Your name"
+        detail="Signs the comments you write on cards, in every project. It's only a display name: nothing checks it, and anyone who can comment on a board can type any name."
+        value={userName}
+        placeholder="Your name"
+        onCommit={(name) => void kban.invoke("settings:setUserName", name)}
       />
     </section>
   );

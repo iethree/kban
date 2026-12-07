@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { assigneeSuggestions } from "../src/lib/assignees";
+import { assigneeSuggestions, commentNameSuggestions } from "../src/lib/assignees";
 import type { Card } from "@kban/shared/types";
 
 const card = (id: string, assignee: string) =>
@@ -25,4 +25,29 @@ test("filters by what's typed, prefix matches first", () => {
 
 test("respects the limit", () => {
   expect(assigneeSuggestions(cards, "", 2)).toHaveLength(2);
+});
+
+test("comment names add people who signed comments, but not agents' names", () => {
+  const withComments = {
+    ...cards,
+    g: {
+      ...card("g", "ryan"),
+      comments: [
+        { id: "k1", author: "Sam", by: "user", text: "hi", createdAt: 0 },
+        { id: "k2", author: "ryan", by: "user", text: "hi", createdAt: 0 },
+        { id: "k3", author: "worker-7", by: "agent", text: "on it", createdAt: 0 },
+      ],
+    } as Card,
+  };
+  // ryan is assigned to c and g and commented on g: two cards.
+  expect(commentNameSuggestions(withComments, "")).toEqual([
+    { name: "claude", count: 2 },
+    { name: "ryan", count: 2 },
+    { name: "Ana", count: 1 },
+    { name: "codex", count: 1 },
+    { name: "Sam", count: 1 },
+  ]);
+  expect(commentNameSuggestions(withComments, "wor")).toEqual([]);
+  // Assignee suggestions are unchanged.
+  expect(assigneeSuggestions(withComments, "s")).toEqual([]);
 });
