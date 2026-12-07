@@ -156,7 +156,36 @@ export function ProjectView({
     <ReadOnlyContext.Provider value={readOnly}>
       <div className="desk-workspace">
         <header className="desk-titlebar desk-project-bar">
-          <span className="desk-project-name">{doc?.initialized ? doc.title || "Untitled project" : project.title}</span>
+          {/* The project's title, and its description beneath it like a window subtitle. The board pane doesn't repeat them. */}
+          {doc?.initialized ? (
+            <div className="desk-project-heading">
+              {readOnly && !doc.title ? (
+                <span className="desk-project-name">Untitled project</span>
+              ) : (
+                <EditableText
+                  value={doc.title}
+                  placeholder="Untitled project"
+                  ariaLabel="Project title"
+                  className="desk-project-name"
+                  maxLength={LIMITS.title}
+                  onCommit={(title) => dispatch({ type: "updateProject", title })}
+                />
+              )}
+              <EditableText
+                value={doc.description}
+                placeholder="Add a description…"
+                ariaLabel="Project description"
+                className="desk-project-subtitle"
+                multiline
+                maxLength={LIMITS.description}
+                onCommit={(description) => dispatch({ type: "updateProject", description })}
+              />
+            </div>
+          ) : (
+            <div className="desk-project-heading">
+              <span className="desk-project-name">{project.title}</span>
+            </div>
+          )}
           <div className="desk-project-actions">
             <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
             <SpendLabel projectId={project.id} />
@@ -224,34 +253,13 @@ export function ProjectView({
           </div>
         ) : (
           <>
-            <div className="project-header">
-              <div className="project-heading">
-                <EditableText
-                  value={doc.title}
-                  placeholder="Untitled project"
-                  ariaLabel="Project title"
-                  className="project-title"
-                  maxLength={LIMITS.title}
-                  onCommit={(title) => dispatch({ type: "updateProject", title })}
-                />
-                <EditableText
-                  value={doc.description}
-                  placeholder="Add a description…"
-                  ariaLabel="Project description"
-                  className="project-description"
-                  multiline
-                  maxLength={LIMITS.description}
-                  onCommit={(description) => dispatch({ type: "updateProject", description })}
-                />
-              </div>
-              <div className="project-tools">
-              {view.kind !== "docs" && <CardSearch contained doc={doc} onOpenCard={openCard} />}
-              <nav className="tabs" aria-label="Project sections">
+            <div className="desk-board-toolbar">
+              <nav className="desk-view-switcher" aria-label="Project sections">
                 {TABS.map((tab) => (
                   <button
                     key={tab.kind}
                     type="button"
-                    className={`tab${view.kind === tab.kind ? " is-active" : ""}`}
+                    className={`desk-view-switcher-item${view.kind === tab.kind ? " is-active" : ""}`}
                     aria-current={view.kind === tab.kind ? "page" : undefined}
                     onClick={() => onView({ kind: tab.kind })}
                   >
@@ -260,7 +268,7 @@ export function ProjectView({
                   </button>
                 ))}
               </nav>
-              </div>
+              {view.kind !== "docs" && <CardSearch contained doc={doc} onOpenCard={openCard} />}
             </div>
 
             <div className="desk-view">

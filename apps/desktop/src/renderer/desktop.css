@@ -506,17 +506,6 @@ textarea,
   font-size: 12.5px;
 }
 
-.desk-project-view .tabs button.tab {
-  border: 0;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.desk-project-view .tabs button.tab:not(.is-active) {
-  background: transparent;
-}
-
 .desk-sidebar-footer {
   margin-top: auto;
   padding: 8px;
@@ -2442,3 +2431,563 @@ p.chat-empty {
     animation: none;
   }
 }
+
+/* == Native board (#115) =====================================================
+ * The board pane dressed as a Mac app rather than a web page: system sizes (13px body, 11–12px
+ * secondary), denser spacing, hairline separators instead of borders and drop shadows, a segmented
+ * control for the views, a toolbar search field, Mac-style menus, and the arrow cursor on everything
+ * that isn't a link. The shared styles in board-ui are untouched, so the web app keeps its look.
+ * Scrollbars are left to the system (overlay or always-on, per System Settings): nothing here or in
+ * board-ui styles them, which is what keeps them native.
+ */
+
+.desk-board-pane {
+  --desk-hairline: color-mix(in srgb, var(--text) 10%, transparent);
+  --desk-hairline-faint: color-mix(in srgb, var(--text) 6%, transparent);
+  --desk-control: color-mix(in srgb, var(--text) 7%, transparent);
+  --desk-control-hover: color-mix(in srgb, var(--text) 11%, transparent);
+  font-size: 13px;
+  line-height: 1.38;
+}
+
+/* Native controls use the arrow; only links get the pointing hand. */
+.desk-board-pane button,
+.desk-board-pane [role="button"],
+.desk-board-pane .card,
+.desk-board-pane .card.is-overlay,
+.desk-board-pane .list-row,
+.desk-board-pane .list-row.is-overlay,
+.desk-board-pane .activity-card,
+.desk-board-pane summary,
+.desk-board-pane .editable,
+.desk-project-heading .editable {
+  cursor: default;
+}
+
+.desk-board-pane a[href] {
+  cursor: pointer;
+}
+
+/* -- Title bar: the project's title, with its description as the subtitle ---- */
+
+.desk-project-heading {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.desk-project-heading .desk-project-name,
+.desk-project-heading .desk-project-subtitle {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
+}
+
+.desk-project-heading .editable.desk-project-name,
+.desk-project-heading .editable.desk-project-subtitle {
+  align-self: flex-start;
+  margin: 0 -5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  transition: none;
+}
+
+.desk-project-heading .desk-project-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 17px;
+}
+
+.desk-project-heading .desk-project-subtitle {
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.desk-project-heading .desk-project-subtitle.is-empty:not(:hover, :focus-visible) {
+  color: transparent;
+}
+
+.desk-project-heading .editable:hover {
+  background: var(--desk-control, color-mix(in srgb, var(--text) 7%, transparent));
+}
+
+.desk-project-heading .editable-input.desk-project-name {
+  width: min(360px, 100%);
+  margin: 0 -5px;
+  padding: 0 5px;
+  border-radius: 4px;
+}
+
+/* Editing the description opens a field below the subtitle, over the panes, rather than growing the bar. */
+.desk-project-heading .editable-input.desk-project-subtitle {
+  position: absolute;
+  top: calc(100% - 14px);
+  left: -5px;
+  z-index: 30;
+  width: min(440px, 70vw);
+  max-height: 240px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow-y: auto;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    0 0 0 3.5px color-mix(in srgb, var(--accent) 35%, transparent),
+    var(--shadow-lift);
+}
+
+/* -- Pane toolbar: a segmented view switcher and a search field ------------- */
+
+.desk-board-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--desk-hairline);
+}
+
+.desk-view-switcher {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--desk-control);
+}
+
+.desk-view-switcher-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.desk-view-switcher-item:active:not(.is-active) {
+  background: var(--desk-control);
+}
+
+.desk-view-switcher-item.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.12),
+    0 1px 1.5px rgb(0 0 0 / 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  .desk-view-switcher-item.is-active {
+    background: color-mix(in srgb, var(--text) 22%, transparent);
+    box-shadow: 0 1px 1px rgb(0 0 0 / 0.25);
+  }
+}
+
+.desk-view-switcher-item .tab-count {
+  padding: 0 5px;
+  border-radius: 7px;
+  background: var(--desk-control);
+  font-size: 10.5px;
+  line-height: 14px;
+}
+
+/* The Search button, drawn as a toolbar search field. */
+.desk-board-toolbar .card-search-trigger {
+  justify-content: flex-start;
+  gap: 5px;
+  width: 200px;
+  max-width: 100%;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 4px 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--desk-control);
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+  transition: none;
+}
+
+.desk-board-toolbar .card-search-trigger:hover:not(:disabled) {
+  background: var(--desk-control-hover);
+  color: var(--text-3);
+}
+
+.desk-board-toolbar .card-search-label {
+  flex: 1;
+  text-align: left;
+}
+
+.desk-board-toolbar .card-search-trigger kbd {
+  padding: 0 3px;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  font-size: 11px;
+}
+
+/* -- Board: columns, cards and the add buttons ------------------------------- */
+
+.desk-board-pane .board {
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+.desk-board-pane .column {
+  width: 264px;
+  border-radius: 8px;
+}
+
+.desk-board-pane .column.is-collapsed {
+  width: 34px;
+}
+
+.desk-board-pane .column.is-over {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.desk-board-pane .column-expand {
+  gap: 6px;
+  padding: 8px 0 10px;
+}
+
+.desk-board-pane .column-header {
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 4px 2px 10px;
+}
+
+.desk-board-pane .column-name {
+  font-size: 12.5px;
+}
+
+.desk-board-pane .column-count {
+  font-size: 11px;
+}
+
+.desk-board-pane .column-icon-btn.icon-btn,
+.desk-board-pane .column-icon-btn.is-static {
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+}
+
+.desk-board-pane .icon-btn {
+  border-radius: 5px;
+  transition: none;
+}
+
+.desk-board-pane .column-actions .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.desk-board-pane .column-cards {
+  gap: 5px;
+  padding: 3px 6px;
+}
+
+.desk-board-pane .card {
+  padding: 7px 9px 8px;
+  border: 0;
+  border-radius: 6px;
+  box-shadow:
+    0 0 0 0.5px var(--desk-hairline),
+    0 0.5px 1px rgb(0 0 0 / 0.05);
+  transition: box-shadow 0.12s;
+}
+
+.desk-board-pane .card:hover {
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--text) 18%, transparent),
+    0 0.5px 1px rgb(0 0 0 / 0.06);
+}
+
+.desk-board-pane .card.is-overlay,
+.desk-board-pane .card.is-overlay:hover {
+  box-shadow:
+    0 0 0 0.5px var(--desk-hairline),
+    var(--shadow-lift);
+  transform: none;
+}
+
+.desk-board-pane .card-title {
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.desk-board-pane .card-head .run-badge {
+  min-height: 17.5px;
+}
+
+.desk-board-pane .card-labels {
+  margin-top: 5px;
+}
+
+.desk-board-pane .label-chip {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.desk-board-pane .card-meta {
+  gap: 7px;
+  margin-top: 5px;
+  font-size: 11px;
+}
+
+.desk-board-pane .card-number {
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.desk-board-pane .add-card,
+.desk-board-pane .list-add-row {
+  gap: 5px;
+  margin: 1px 6px 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+  transition: none;
+}
+
+.desk-board-pane .composer {
+  margin: 1px 6px 6px;
+}
+
+.desk-board-pane .composer textarea,
+.desk-board-pane .add-column input {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  font-size: 13px;
+  box-shadow:
+    0 0 0 0.5px var(--desk-hairline),
+    0 0 0 3.5px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.desk-board-pane .composer-hint {
+  font-size: 11px;
+}
+
+/* Adding a column: a quiet square, not a dashed web drop zone. */
+.desk-board-pane .add-column {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--desk-control);
+  transition: none;
+}
+
+.desk-board-pane button.add-column:hover:not(:disabled) {
+  background: var(--desk-control-hover);
+}
+
+.desk-board-pane .add-column.is-editing {
+  width: 264px;
+  height: 32px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--column);
+}
+
+.desk-board-pane .add-column input {
+  height: 24px;
+}
+
+/* -- List view: a Mac table, rows split by hairlines ------------------------- */
+
+.desk-board-pane .list-view {
+  padding: 4px 12px 32px;
+}
+
+.desk-board-pane .list-section + .list-section {
+  margin-top: 6px;
+}
+
+.desk-board-pane .list-section.is-over {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.desk-board-pane .list-section-header {
+  padding: 2px 0;
+}
+
+.desk-board-pane .list-toggle {
+  gap: 6px;
+  height: 26px;
+  border-radius: 5px;
+}
+
+.desk-board-pane .list-section-name {
+  font-size: 12.5px;
+}
+
+.desk-board-pane .list-rows {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.desk-board-pane .list-row {
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: transparent;
+  transition: none;
+}
+
+.desk-board-pane .list-row + .list-row {
+  border-top: 0;
+  box-shadow: inset 0 0.5px 0 var(--desk-hairline-faint);
+}
+
+.desk-board-pane .list-row:hover {
+  background: var(--desk-hairline-faint);
+}
+
+.desk-board-pane .list-row.is-overlay {
+  border: 0;
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 0.5px var(--desk-hairline),
+    var(--shadow-lift);
+}
+
+.desk-board-pane .list-title-text {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.desk-board-pane .list-number {
+  font-family: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.desk-board-pane .list-assignee,
+.desk-board-pane .list-updated {
+  font-size: 11.5px;
+}
+
+.desk-board-pane .list-add-row {
+  margin: 2px 0 0;
+}
+
+/* -- Other views: Mac segmented range picker, no hover underlines ------------ */
+
+.desk-board-pane .range-picker {
+  gap: 1px;
+  border-radius: 7px;
+  background: var(--desk-control);
+}
+
+.desk-board-pane .range-picker button {
+  height: 20px;
+  padding: 0 10px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.desk-board-pane .range-picker button[aria-checked="true"] {
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.12),
+    0 1px 1.5px rgb(0 0 0 / 0.1);
+}
+
+.desk-board-pane .activity-card:hover {
+  text-decoration: none;
+  color: var(--accent);
+}
+
+.desk-board-pane .activity-card.is-gone:hover {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+
+/* -- Buttons and menus ------------------------------------------------------- */
+
+.desk-board-pane .btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  transition: none;
+}
+
+.desk-board-pane .btn-sm {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.desk-board-pane .menu-popover {
+  min-width: 170px;
+  padding: 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--text) 18%, transparent),
+    0 8px 24px -4px rgb(0 0 0 / 0.22);
+  animation: none;
+}
+
+.desk-board-pane .menu-item {
+  gap: 7px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 16px;
+}
+
+/* Like a Mac menu: the hovered item fills with the accent colour. */
+.desk-board-pane .menu-item:hover:not(:disabled),
+.desk-board-pane .menu-item:focus-visible {
+  outline: 0;
+  background: var(--accent);
+  color: #fff;
+}
+
+.desk-board-pane .menu-item:hover:not(:disabled) svg,
+.desk-board-pane .menu-item:focus-visible svg {
+  color: inherit;
+}
+
+.desk-board-pane .menu-sep {
+  margin: 4px 8px;
+  background: var(--desk-hairline);
+}
+
+/* == end Native board (#115) =============================================== */
