@@ -28,6 +28,8 @@ export interface NeedsYou {
   approvals: Approval[];
   /** What the agent asked the user (request_human), or what it needs after a landing failed. */
   question: string | null;
+  /** When it asked the question; null without one. */
+  askedAt: number | null;
   /** Otherwise, why it's waiting: e.g. a spending limit or the turn limit. */
   reason: string | null;
 }
@@ -59,6 +61,8 @@ export interface StatusInput {
   approvals: Approval[];
   /** The question it asked the user, while it waits for the answer. */
   question: string | null;
+  /** When it asked it. */
+  askedAt?: number | null;
   /** When the user last opened it; null for never. */
   seenAt: number | null;
 }
@@ -71,7 +75,7 @@ export function agentState(record: Pick<SessionRecord, "state">, live: boolean, 
 }
 
 export function agentStatus(input: StatusInput): AgentStatus {
-  const { record, live, approvals, question, seenAt } = input;
+  const { record, live, approvals, question, askedAt = null, seenAt } = input;
   const state = agentState(record, live, approvals.length);
   return {
     sessionId: record.id,
@@ -82,7 +86,7 @@ export function agentStatus(input: StatusInput): AgentStatus {
     state,
     live,
     unseen: state !== "running" && record.role !== "supervisor" && (seenAt === null || record.updatedAt > seenAt),
-    needs: state === "needs-you" ? { approvals, question, reason: question ? null : record.error } : null,
+    needs: state === "needs-you" ? { approvals, question, askedAt: question ? askedAt : null, reason: question ? null : record.error } : null,
     error: state === "failed" ? record.error : null,
     changedAt: record.updatedAt,
   };

@@ -30,7 +30,7 @@ const session = (s: Partial<AgentStatus> & { id?: string; updatedAt?: number }):
     title: "Card",
     live: state !== "idle",
     unseen: state !== "running",
-    needs: state === "needs-you" ? { approvals: [], question: null, reason: null } : null,
+    needs: state === "needs-you" ? { approvals: [], question: null, askedAt: null, reason: null } : null,
     error: null,
     changedAt: updatedAt,
     ...rest,

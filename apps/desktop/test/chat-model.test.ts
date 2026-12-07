@@ -1,5 +1,17 @@
 import { expect, test } from "bun:test";
-import { addUserMessage, applyMessage, EMPTY_CHAT, sessionTitle, supervisorFirst, toolLabel, toolPath, type ChatState } from "../src/renderer/chat/model";
+import type { NeedsYou } from "../src/ipc/status";
+import {
+  addUserMessage,
+  applyMessage,
+  composerPlaceholder,
+  EMPTY_CHAT,
+  sessionTitle,
+  supervisorFirst,
+  toolLabel,
+  toolPath,
+  waitingFor,
+  type ChatState,
+} from "../src/renderer/chat/model";
 
 const apply = (state: ChatState, ...messages: unknown[]) => messages.reduce<ChatState>((s, m) => applyMessage(s, m), state);
 
@@ -87,4 +99,41 @@ test("a session's title, or a stand-in when it has none", () => {
   expect(sessionTitle({ title: "Fix the login form" })).toBe("Fix the login form");
   expect(sessionTitle({ title: "" })).toBe("Untitled session");
   expect(sessionTitle({ title: "   " })).toBe("Untitled session");
+});
+
+const approval = (id: string, createdAt: number) => ({ id, sessionId: "s1", toolName: "Bash", input: {}, summary: `Bash: ${id}`, createdAt, canAlwaysAllow: false });
+const needs = (more: Partial<NeedsYou> = {}): NeedsYou => ({ approvals: [], question: null, askedAt: null, reason: null, ...more });
+
+test("what a session waits on the user for: approvals and its question, oldest first", () => {
+  expect(waitingFor(null)).toEqual([]);
+  expect(waitingFor(undefined)).toEqual([]);
+  // A limit it stopped at isn't something to answer here.
+  expect(waitingFor(needs({ reason: "Spent its $5 for today." }))).toEqual([]);
+
+  const waiting = waitingFor(needs({ approvals: [approval("a1", 10), approval("a2", 30)], question: "Which database?", askedAt: 20 }));
+  expect(waiting.map((w) => w.key)).toEqual(["approval:a1", "question:20:Which database?", "approval:a2"]);
+  expect(waiting[1]).toMatchObject({ kind: "question", question: "Which database?" });
+  expect(waiting[0]).toMatchObject({ kind: "approval", approval: { id: "a1" } });
+});
+
+test("approvals asked at the same time keep their order", () => {
+  const waiting = waitingFor(needs({ approvals: [approval("b", 5), approval("a", 5), approval("c", 5)] }));
+  expect(waiting.map((w) => w.key)).toEqual(["approval:b", "approval:a", "approval:c"]);
+});
+
+test("items the user just answered are hidden until the status catches up", () => {
+  const n = needs({ approvals: [approval("a1", 10)], question: "Which database?", askedAt: 20 });
+  expect(waitingFor(n, new Set(["approval:a1"])).map((w) => w.key)).toEqual(["question:20:Which database?"]);
+  expect(waitingFor(n, new Set(["approval:a1", "question:20:Which database?"]))).toEqual([]);
+  // Asked again later, the same question is a new item.
+  expect(waitingFor(needs({ question: "Which database?", askedAt: 99 }), new Set(["question:20:Which database?"]))).toHaveLength(1);
+});
+
+test("the composer asks for an answer while the agent waits on a question", () => {
+  const question = waitingFor(needs({ question: "Which database?", askedAt: 1 }));
+  const approvals = waitingFor(needs({ approvals: [approval("a1", 1)] }));
+  expect(composerPlaceholder(true, question)).toBe("Answer…");
+  expect(composerPlaceholder(false, question)).toBe("Answer…");
+  expect(composerPlaceholder(true, approvals)).toBe("Queue a message for after this turn…");
+  expect(composerPlaceholder(false, [])).toBe("Reply…");
 });

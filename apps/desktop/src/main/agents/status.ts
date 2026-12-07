@@ -17,7 +17,7 @@ export class AgentStatuses {
   /** Sessions to work out again at the end of this tick. */
   private queued = new Set<string>();
 
-  constructor(private readonly deps: { runtime: Pick<AgentRuntime, "on" | "isLive" | "pendingApprovals" | "question">; sessions: SessionStore }) {
+  constructor(private readonly deps: { runtime: Pick<AgentRuntime, "on" | "isLive" | "pendingApprovals" | "question" | "questionAskedAt">; sessions: SessionStore }) {
     // The runtime reports one change as several events (an approval answered is "approval-done",
     // then "running"); they're taken together, so nobody hears the steps in between.
     deps.runtime.on((event) => {
@@ -81,7 +81,7 @@ export class AgentStatuses {
 
   private statusOf(record: SessionRecord, approvals: Map<string, Approval[]>, seenAt: number | null): AgentStatus {
     const { runtime } = this.deps;
-    return agentStatus({ record, live: runtime.isLive(record.id), approvals: approvals.get(record.id) ?? [], question: runtime.question(record.id), seenAt });
+    return agentStatus({ record, live: runtime.isLive(record.id), approvals: approvals.get(record.id) ?? [], question: runtime.question(record.id), askedAt: runtime.questionAskedAt(record.id), seenAt });
   }
 
   private approvalsBySession(): Map<string, Approval[]> {

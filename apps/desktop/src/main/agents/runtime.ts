@@ -4,6 +4,7 @@ import type {
   Options,
   PermissionMode as SdkPermissionMode,
   PermissionResult,
+  PermissionUpdate,
   Query,
   SDKMessage,
   SDKUserMessage,
@@ -41,6 +42,23 @@ export interface Approval {
   input: Record<string, unknown>;
   /** Shown to the user, e.g. the command or the file. */
   summary: string;
+  /** When the agent asked. */
+  createdAt: number;
+  /** Claude Code offered rules that would allow calls like this one for the rest of the session ("Always allow"). */
+  canAlwaysAllow: boolean;
+}
+
+/**
+ * The rules Claude Code suggested for "always allow", kept to this session: the suggestions can name
+ * settings files, and the app doesn't write those behind the user's back. Only rules that allow and
+ * extra directories are kept; a suggested permission mode would change the session's mode under the app.
+ */
+export function sessionPermissions(suggestions: PermissionUpdate[] | undefined): PermissionUpdate[] {
+  return (suggestions ?? []).flatMap((u): PermissionUpdate[] => {
+    if (u.type === "addRules" && u.behavior === "allow") return [{ ...u, destination: "session" }];
+    if (u.type === "addDirectories") return [{ ...u, destination: "session" }];
+    return [];
+  });
 }
 
 export type RuntimeEvent =
@@ -206,8 +224,10 @@ export class AgentRuntime {
   private pending = new Map<string, Approval>();
   /** Sessions that asked the user something: their turn ends as "needs-you", not "idle". */
   private held = new Set<string>();
-  /** What each of those asked, until the user answers or the session stops. */
-  private questions = new Map<string, string>();
+  /** What each of those asked and when, until the user answers or the session stops. */
+  private questions = new Map<string, { text: string; at: number }>();
+  /** The "always allow" rules for each approval waiting, by its id. */
+  private alwaysRules = new Map<string, PermissionUpdate[]>();
   private listeners = new Set<(event: RuntimeEvent) => void>();
   private plan: PlanUsage | null = null;
   private planRead: Promise<void> | null = null;
@@ -309,21 +329,32 @@ export class AgentRuntime {
       return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
     };
 
-    const canUseTool: CanUseTool = async (toolName, input, { signal }) => {
+    const canUseTool: CanUseTool = async (toolName, input, { signal, suggestions }) => {
       // The hook already refuses these; this is a second check before the user is asked.
       const denied = await guardDenies(toolName, input, options.cwd);
       if (denied) return { behavior: "deny", message: denied };
       return new Promise<PermissionResult>((resolve) => {
-        const approval: Approval = { id: crypto.randomUUID(), sessionId: id, toolName, input, summary: summarizeTool(toolName, input) };
+        const always = sessionPermissions(suggestions);
+        const approval: Approval = {
+          id: crypto.randomUUID(),
+          sessionId: id,
+          toolName,
+          input,
+          summary: summarizeTool(toolName, input),
+          createdAt: (this.deps.now ?? Date.now)(),
+          canAlwaysAllow: always.length > 0,
+        };
         const finish = (result: PermissionResult) => {
           if (!approvals.delete(approval.id)) return;
           this.pending.delete(approval.id);
+          this.alwaysRules.delete(approval.id);
           this.emit({ type: "approval-done", approvalId: approval.id, sessionId: id });
           if (!approvals.size) this.setState(id, "running");
           resolve(result);
         };
         approvals.set(approval.id, finish);
         this.pending.set(approval.id, approval);
+        if (always.length) this.alwaysRules.set(approval.id, always);
         signal.addEventListener("abort", () => finish({ behavior: "deny", message: "Cancelled." }), { once: true });
         this.setState(id, "needs-you");
         this.emit({ type: "approval", approval });
@@ -434,13 +465,21 @@ export class AgentRuntime {
     await live.query.interrupt();
   }
 
-  /** Answers an approval. `message` tells the agent why, when denying. */
-  respond(approvalId: string, allow: boolean, message?: string) {
+  /**
+   * Answers an approval. `message` tells the agent why, when denying. `always` allows calls like it
+   * for the rest of the session too, when Claude Code offered a rule for that.
+   */
+  respond(approvalId: string, allow: boolean, message?: string, always = false) {
     for (const live of this.live.values()) {
       const finish = live.approvals.get(approvalId);
       if (!finish) continue;
       const approval = this.pending.get(approvalId);
-      finish(allow ? { behavior: "allow", updatedInput: approval?.input ?? {} } : { behavior: "deny", message: message || "The user said no." });
+      const rules = always ? this.alwaysRules.get(approvalId) : undefined;
+      finish(
+        allow
+          ? { behavior: "allow", updatedInput: approval?.input ?? {}, ...(rules && { updatedPermissions: rules }) }
+          : { behavior: "deny", message: message || "The user said no." },
+      );
       return true;
     }
     return false;
@@ -453,12 +492,17 @@ export class AgentRuntime {
   /** The session asked the user `question`: when its turn ends, it waits as "needs-you". */
   holdForUser(sessionId: string, question?: string) {
     this.held.add(sessionId);
-    if (question) this.questions.set(sessionId, question);
+    if (question) this.questions.set(sessionId, { text: question, at: (this.deps.now ?? Date.now)() });
   }
 
   /** The question the session asked the user and is waiting on, if any. */
   question(sessionId: string): string | null {
-    return this.questions.get(sessionId) ?? null;
+    return this.questions.get(sessionId)?.text ?? null;
+  }
+
+  /** When the session asked the question it's waiting on, if any. */
+  questionAskedAt(sessionId: string): number | null {
+    return this.questions.get(sessionId)?.at ?? null;
   }
 
   /** What the session runs with: its own choice, else its project's, else the app's. */
@@ -794,6 +838,7 @@ export class AgentRuntime {
       // without `finish`, which would set the session running again over a failure.
       for (const approvalId of live.approvals.keys()) {
         this.pending.delete(approvalId);
+        this.alwaysRules.delete(approvalId);
         this.emit({ type: "approval-done", approvalId, sessionId: id });
       }
       live.approvals.clear();

@@ -85,6 +85,8 @@ test("a question makes it need you when the turn ends, with the question attache
   await settle();
   const waiting = statuses.get(s.id)!;
   expect(waiting).toMatchObject({ state: "needs-you", needs: { approvals: [], question: "Which database?", reason: null } });
+  // When it asked, so the chat can queue the question with approvals, oldest first.
+  expect(waiting.needs!.askedAt).toBeGreaterThan(1_000);
   expect(needsYouReason(waiting)).toBe("asks: Which database?");
 
   runtime.send(s.id, "Postgres");

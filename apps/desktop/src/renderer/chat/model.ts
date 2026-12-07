@@ -4,6 +4,8 @@
  */
 
 import { blocksText, EMPTY_SUBAGENTS, noticeSubagent, parseTaskNotices, trackSubagents, type Subagents } from "../../ipc/subagents";
+import type { Approval } from "../../ipc/contract";
+import type { NeedsYou } from "../../ipc/status";
 
 export type ChatItem =
   | { kind: "user"; id: string; text: string; queued?: boolean }
@@ -246,4 +248,30 @@ export function toolLabel(name: string, input: Record<string, unknown>): string 
 export function toolPath(input: Record<string, unknown>): string | null {
   const path = input.file_path ?? input.notebook_path;
   return typeof path === "string" ? path : null;
+}
+
+/** Something the agent is waiting on the user for, pinned above the composer: a tool call to allow, or a question. */
+export type Waiting =
+  | { kind: "approval"; key: string; at: number; approval: Approval }
+  | { kind: "question"; key: string; at: number; question: string };
+
+/**
+ * What the session is waiting on the user for, oldest first, from its status (see ipc/status.ts).
+ * `answered` holds the keys of items the user has just answered, hidden until the status catches up.
+ */
+export function waitingFor(needs: NeedsYou | null | undefined, answered: ReadonlySet<string> = new Set()): Waiting[] {
+  if (!needs) return [];
+  const items: Waiting[] = needs.approvals.map((approval) => ({ kind: "approval", key: `approval:${approval.id}`, at: approval.createdAt ?? 0, approval }));
+  if (needs.question) {
+    const at = needs.askedAt ?? 0;
+    items.push({ kind: "question", key: `question:${at}:${needs.question}`, at, question: needs.question });
+  }
+  // A stable sort: approvals keep the order they came in when their times tie.
+  return items.filter((w) => !answered.has(w.key)).sort((a, b) => a.at - b.at);
+}
+
+/** The composer's placeholder: an answer when the agent asked something, else a reply, queued while it works. */
+export function composerPlaceholder(busy: boolean, waiting: readonly Waiting[]): string {
+  if (waiting.some((w) => w.kind === "question")) return "Answer…";
+  return busy ? "Queue a message for after this turn…" : "Reply…";
 }

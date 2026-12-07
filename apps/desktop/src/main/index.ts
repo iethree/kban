@@ -374,7 +374,7 @@ app.whenReady().then(async () => {
     runtime.stop(id);
   });
   handle("agents:approvals", () => runtime.pendingApprovals());
-  handle("agents:respond", (approvalId, allow, message) => runtime.respond(approvalId, allow, message));
+  handle("agents:respond", (approvalId, allow, message, always) => runtime.respond(approvalId, allow, message, always));
   handle("agents:toolCalls", (id) => sessions.toolCalls(id));
   const workers = new CardWorkers({
     runtime,

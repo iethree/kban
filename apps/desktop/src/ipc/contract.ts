@@ -66,8 +66,11 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi {
   "agents:interrupt": (sessionId: string) => void;
   "agents:stop": (sessionId: string) => void;
   "agents:approvals": () => Approval[];
-  /** Allows or denies a tool call an agent asked about. */
-  "agents:respond": (approvalId: string, allow: boolean, message?: string) => boolean;
+  /**
+   * Allows or denies a tool call an agent asked about. `always` also allows calls like it for the
+   * rest of the session, when the approval offers that (`canAlwaysAllow`).
+   */
+  "agents:respond": (approvalId: string, allow: boolean, message?: string, always?: boolean) => boolean;
   "agents:toolCalls": (sessionId: string) => { tool: string; summary: string; ok: boolean; at: number }[];
   /** The session's saved transcript, oldest first: SDK user and assistant messages. */
   "agents:history": (sessionId: string) => unknown[];

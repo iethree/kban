@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { migrate } from "../src/main/db";
-import { AgentRuntime, RuntimeError, sdkPermissionMode, summarizeTool, type QueryFn, type RuntimeEvent } from "../src/main/agents/runtime";
+import { AgentRuntime, RuntimeError, sdkPermissionMode, sessionPermissions, summarizeTool, type QueryFn, type RuntimeEvent } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { preToolUse } from "./auto-approve";
@@ -12,12 +12,30 @@ import { NO_CHOICE, type ModelChoice } from "../src/ipc/models";
  * Plays Claude Code: for each user message it optionally asks to use a tool (through canUseTool),
  * then reports a result costing $0.10 more than the last.
  */
-type Script = { askTool?: string; failAuth?: boolean; usage?: unknown; rateLimit?: unknown };
+type Script = { askTool?: string; suggestions?: unknown[]; failAuth?: boolean; usage?: unknown; rateLimit?: unknown };
 
 function fakeQuery(script: Script = {}) {
-  const calls: { options: Options; prompts: string[]; closed: boolean; interrupted: number; modes: string[]; switches: unknown[]; usageReads: number }[] = [];
+  const calls: {
+    options: Options;
+    prompts: string[];
+    closed: boolean;
+    interrupted: number;
+    modes: string[];
+    switches: unknown[];
+    usageReads: number;
+    decisions: unknown[];
+  }[] = [];
   const query: QueryFn = ({ prompt, options }) => {
-    const call = { options: options!, prompts: [] as string[], closed: false, interrupted: 0, modes: [] as string[], switches: [] as unknown[], usageReads: 0 };
+    const call = {
+      options: options!,
+      prompts: [] as string[],
+      closed: false,
+      interrupted: 0,
+      modes: [] as string[],
+      switches: [] as unknown[],
+      usageReads: 0,
+      decisions: [] as unknown[],
+    };
     calls.push(call);
     let cost = 0;
     async function* run(): AsyncGenerator<SDKMessage, void> {
@@ -25,7 +43,12 @@ function fakeQuery(script: Script = {}) {
         if (call.closed) return;
         call.prompts.push(msg.message.content as string);
         if (script.askTool) {
-          const decision = await options!.canUseTool!(script.askTool, { command: "rm -rf build" }, { signal: new AbortController().signal, toolUseID: "t1" } as never);
+          const decision = await options!.canUseTool!(
+            script.askTool,
+            { command: "rm -rf build" },
+            { signal: new AbortController().signal, toolUseID: "t1", suggestions: script.suggestions } as never,
+          );
+          call.decisions.push(decision);
           if (decision?.behavior === "allow") {
             await options!.hooks!.PostToolUse![0]!.hooks[0]!(
               { hook_event_name: "PostToolUse", tool_name: script.askTool, tool_input: { command: "rm -rf build" }, tool_use_id: "t1", tool_response: "", session_id: "x", transcript_path: "", cwd: "/" } as never,
@@ -147,6 +170,61 @@ test("asks for approval, waits as needs-you, and logs the tool call", async () =
   expect(states(events)).toEqual(["running", "needs-you", "running", "idle"]);
   expect(store.toolCalls(s.id)).toMatchObject([{ tool: "Bash", summary: "Bash: rm -rf build", ok: true }]);
   expect(runtime.respond(approval.id, true)).toBe(false);
+});
+
+test("an approval says when it was asked, and whether it can be always allowed", async () => {
+  const { runtime } = setup({ askTool: "Bash" }, undefined, undefined, () => 42);
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings: { ...settings, permissionMode: "ask" } });
+  await settle();
+  // No suggestions from Claude Code: nothing to always allow.
+  expect(runtime.pendingApprovals()[0]).toMatchObject({ createdAt: 42, canAlwaysAllow: false });
+});
+
+test("always allow passes Claude Code's suggested rules back, kept to the session", async () => {
+  const suggestions = [
+    { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf build" }], behavior: "allow", destination: "localSettings" },
+    { type: "setMode", mode: "acceptEdits", destination: "session" },
+  ];
+  const { runtime, calls } = setup({ askTool: "Bash", suggestions });
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings: { ...settings, permissionMode: "ask" } });
+  await settle();
+  const approval = runtime.pendingApprovals()[0]!;
+  expect(approval.canAlwaysAllow).toBe(true);
+  expect(runtime.respond(approval.id, true, undefined, true)).toBe(true);
+  await settle();
+  expect(calls[0]!.decisions).toEqual([
+    {
+      behavior: "allow",
+      updatedInput: { command: "rm -rf build" },
+      updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf build" }], behavior: "allow", destination: "session" }],
+    },
+  ]);
+});
+
+test("a plain allow doesn't add rules, even when Claude Code suggested some", async () => {
+  const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "session" }];
+  const { runtime, calls } = setup({ askTool: "Bash", suggestions });
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings: { ...settings, permissionMode: "ask" } });
+  await settle();
+  runtime.respond(runtime.pendingApprovals()[0]!.id, true);
+  await settle();
+  expect(calls[0]!.decisions).toEqual([{ behavior: "allow", updatedInput: { command: "rm -rf build" } }]);
+});
+
+test("session permissions keep only allow rules and directories, for this session", () => {
+  expect(sessionPermissions(undefined)).toEqual([]);
+  expect(
+    sessionPermissions([
+      { type: "addRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "userSettings" },
+      { type: "addRules", rules: [{ toolName: "Bash" }], behavior: "deny", destination: "session" },
+      { type: "addDirectories", directories: ["/tmp"], destination: "projectSettings" },
+      { type: "setMode", mode: "bypassPermissions", destination: "session" },
+      { type: "removeRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "session" },
+    ]),
+  ).toEqual([
+    { type: "addRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "session" },
+    { type: "addDirectories", directories: ["/tmp"], destination: "session" },
+  ]);
 });
 
 test("a denied tool call is not logged as run", async () => {

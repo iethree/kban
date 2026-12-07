@@ -1,16 +1,17 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type Ref } from "react";
 import { Bot, ChevronRight, CircleStop, ExternalLink, GitFork, Maximize2, Plus, Radar, SendHorizontal, X } from "lucide-react";
 import { Markdown } from "@kban/board-ui/Markdown";
 import { RunBadge, timeAgo } from "@kban/board-ui/ui";
-import type { AgentStatus, Approval, DesktopProject, SessionRecord } from "../../ipc/contract";
+import type { AgentStatus, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { isAgentTool, trackSubagents, usageLabel, type Subagent, type Subagents, type SubagentStatus } from "../../ipc/subagents";
 import { kban } from "../bridge";
 import { useAgentStatuses, useMarkSeen } from "../statuses";
-import { sessionTitle, supervisorFirst, toolLabel, toolPath, type ChatItem, type ChatState } from "./model";
+import { composerPlaceholder, sessionTitle, supervisorFirst, toolLabel, toolPath, waitingFor, type ChatItem, type ChatState } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
 import { UsageMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
+import { WaitingForYou } from "./WaitingForYou";
 
 /** The project's agent sessions, and a chat with the one picked: streaming replies, tool calls and approvals. */
 export function ChatPanel({
@@ -254,8 +255,9 @@ function SessionChat({
   defaults: ModelChoice;
   onFork: (at?: string) => void;
 }) {
-  const { chat, record, approvals, context, send } = useSession(session);
-  useMarkSeen(session.id, useAgentStatuses().get(session.id));
+  const { chat, record, context, send } = useSession(session);
+  const status = useAgentStatuses().get(session.id);
+  useMarkSeen(session.id, status);
   const current = record ?? session;
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -263,12 +265,19 @@ function SessionChat({
   const busy = record?.state === "running" || record?.state === "needs-you";
   // The subagent being looked at, in place of the session's own chat.
   const [agentView, setAgentView] = useState<string | null>(initialAgent ?? null);
+  // What the agent waits on the user for, from its status; ones just answered hide until that catches up.
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
+  const waiting = waitingFor(status?.needs, answered);
+  const question = waiting.find((w) => w.kind === "question");
+  const answerInput = useRef<HTMLTextAreaElement>(null);
+  const answerId = useId();
+  const dismiss = (key: string) => setAnswered((keys) => new Set(keys).add(key));
 
   // Follow new output, unless the user scrolled up to read.
   useEffect(() => {
     const el = scroller.current;
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
-  }, [chat.items, chat.threads, approvals, agentView]);
+  }, [chat.items, chat.threads, agentView]);
 
   const openAgent = useCallback((toolUseId: string) => {
     stuck.current = true;
@@ -302,9 +311,6 @@ function SessionChat({
             chat.items.map((item) => <Item key={item.id} item={item} onOpen={open} onFork={onFork} />)
           )}
         </ThreadContext.Provider>
-        {approvals.map((a) => (
-          <ApprovalCard key={a.id} approval={a} />
-        ))}
         {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p className="chat-failed">{record.error}</p>}
       </div>
       {error && <p className="form-error chat-error">{error}</p>}
@@ -327,12 +333,26 @@ function SessionChat({
           </button>
         )}
       </div>
-      {!agentView && (
+      <WaitingForYou
+        items={waiting}
+        answerId={answerId}
+        onRespond={(approval, answer) => {
+          dismiss(`approval:${approval.id}`);
+          void kban.invoke("agents:respond", approval.id, answer.allow, answer.reason, answer.always);
+        }}
+        onFocusAnswer={() => answerInput.current?.focus()}
+      />
+      {/* A question is answered here even while a subagent is being looked at. */}
+      {(!agentView || question) && (
         <Composer
-          placeholder={busy ? "Queue a message for after this turn…" : "Reply…"}
+          placeholder={composerPlaceholder(busy, waiting)}
           busy={busy}
+          inputRef={answerInput}
+          describedBy={question ? answerId : undefined}
           onSend={async (text) => {
             setError(null);
+            // Any message answers the question: the runtime takes it as the reply.
+            if (question) dismiss(question.key);
             const result = await send(text);
             if (!result.ok) setError(result.error);
           }}
@@ -543,26 +563,20 @@ function SubagentView({
 
 const clip = (text: string, max = 4000) => (text.length > max ? `${text.slice(0, max)}\n… ${text.length - max} more characters` : text);
 
-function ApprovalCard({ approval }: { approval: Approval }) {
-  const [reason, setReason] = useState("");
-  return (
-    <div className="chat-approval" role="alertdialog" aria-label={`Allow ${approval.toolName}?`}>
-      <strong>Allow {approval.toolName}?</strong>
-      <pre className="chat-output">{approval.summary}</pre>
-      <input className="chat-approval-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason, if you say no (optional)" />
-      <div className="chat-approval-actions">
-        <button type="button" className="btn btn-sm" onClick={() => void kban.invoke("agents:respond", approval.id, false, reason || undefined)}>
-          Deny
-        </button>
-        <button type="button" className="btn btn-primary btn-sm" onClick={() => void kban.invoke("agents:respond", approval.id, true)}>
-          Allow
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function Composer({ placeholder, busy, onSend }: { placeholder: string; busy: boolean; onSend: (text: string) => void }) {
+function Composer({
+  placeholder,
+  busy,
+  onSend,
+  inputRef,
+  describedBy,
+}: {
+  placeholder: string;
+  busy: boolean;
+  onSend: (text: string) => void;
+  inputRef?: Ref<HTMLTextAreaElement>;
+  /** The id of what this composer answers, e.g. the agent's question. */
+  describedBy?: string;
+}) {
   const [text, setText] = useState("");
   const submit = () => {
     const value = text.trim();
@@ -579,8 +593,11 @@ function Composer({ placeholder, busy, onSend }: { placeholder: string; busy: bo
       }}
     >
       <textarea
+        ref={inputRef}
         value={text}
         placeholder={placeholder}
+        aria-label={placeholder.replace(/…$/, "")}
+        aria-describedby={describedBy}
         rows={3}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
