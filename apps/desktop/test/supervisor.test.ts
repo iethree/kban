@@ -10,7 +10,19 @@ import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
 import { autoApproved, preToolUse } from "./auto-approve";
-import { COMPACT_COMMAND, describeBoard, shouldCompact, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, SUPERVISOR_TOOLS, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
+import {
+  COMPACT_COMMAND,
+  describeBoard,
+  notAskedFor,
+  shouldCompact,
+  Supervisor,
+  SUPERVISOR_BUILTIN_TOOLS,
+  SUPERVISOR_TOOL_NAMES,
+  SUPERVISOR_TOOLS,
+  supervisorRules,
+  untrustedBoard,
+  type SupervisorToolHandlers,
+} from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { makeRepo, sh } from "./git-repo";
 
@@ -49,6 +61,8 @@ function board() {
 function fakeQuery() {
   const calls: { options: Options; messages: string[]; flagSettings: unknown[] }[] = [];
   const context = { tokens: 0 };
+  /** Runs inside each turn, before it ends: tool calls made here happen during that turn. */
+  const hooks: { during?: (text: string) => Promise<void> } = {};
   const query: QueryFn = ({ prompt, options }) => {
     const call = { options: options!, messages: [] as string[], flagSettings: [] as unknown[] };
     calls.push(call);
@@ -63,6 +77,7 @@ function fakeQuery() {
           const usage = { input_tokens: context.tokens, output_tokens: 0 };
           yield { type: "assistant", parent_tool_use_id: null, message: { model: "claude-opus-5-5", usage, content: [] } } as unknown as SDKMessage;
         }
+        await hooks.during?.(text);
         yield { type: "result", subtype: "success", total_cost_usd: 0.01, is_error: false } as unknown as SDKMessage;
       }
     }
@@ -74,7 +89,7 @@ function fakeQuery() {
       close: () => {},
     }) as unknown as Query;
   };
-  return { query, calls, context };
+  return { query, calls, context, hooks };
 }
 
 function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
@@ -444,4 +459,142 @@ test("a landing that conflicts reaches the supervisor, which can have the worker
 
   await supervisor.pause("p1");
   expect(await tools().retry_landing({ card: 1 })).toContain("paused");
+});
+
+/** Resolves with what `fn` returns, run inside the session's next turn (before it ends). */
+function inTurn<T>(hooks: { during?: (text: string) => Promise<void> }, fn: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    hooks.during = async () => {
+      hooks.during = undefined;
+      try {
+        resolve(await fn());
+      } catch (err) {
+        reject(err);
+      }
+    };
+  });
+}
+
+const addColumns = (b: ReturnType<typeof board>) => {
+  b.access.dispatch("p1", { type: "addColumn", id: "backlog", name: "Backlog", index: 0 });
+  b.access.dispatch("p1", { type: "addColumn", id: "cancelled", name: "Cancelled" });
+};
+
+test("card_create adds a card signed by the supervisor, in the to-do column unless told otherwise", async () => {
+  const { supervisor, board, tools, supervisorCall } = setup();
+  addColumns(board);
+  supervisor.play("p1");
+  supervisor.boardChanged("p1", board.doc);
+  await settle();
+  const before = supervisorCall().messages.length;
+
+  expect(await tools().card_create({ title: " Fix CI ", description: "The lint job fails.", priority: "high", size: "s" })).toBe(
+    "Added #4 Fix CI to Todo. You may not start it until the user tells you to, or starts it in the app.",
+  );
+  const card = Object.values(board.doc.cards).find((c) => c.number === 4)!;
+  expect(card).toMatchObject({ title: "Fix CI", description: "The lint job fails.", priority: "high", size: "s", assignee: "" });
+  expect(board.doc.columns.find((c) => c.id === "todo")!.cardIds).toContain(card.id);
+  expect(card.comments).toMatchObject([{ author: "claude", by: "agent", text: "Created by the supervisor." }]);
+
+  expect(await tools().card_create({ title: "Later", column: "backlog" })).toStartWith("Added #5 Later to Backlog.");
+  expect(await tools().card_create({ title: "x", column: "Nowhere" })).toBe('There\'s no column "Nowhere". Columns: Backlog, Todo, In progress, Done, Cancelled.');
+  expect(await tools().card_create({ title: "x", column: "Done" })).toStartWith("Refused: you can't add cards to Done.");
+  expect(await tools().card_create({ title: "x", column: "cancelled" })).toStartWith("Refused: you can't add cards to Cancelled.");
+  expect(Object.keys(board.doc.cards)).toHaveLength(5);
+
+  // Its own card arriving in the to-do column isn't news to it; a person's is.
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c9", title: "Search", description: "" } } as Op);
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  const sent = supervisorCall().messages.slice(before).join("\n");
+  expect(sent).toContain("Search: added to the to-do column");
+  expect(sent).not.toContain("Fix CI");
+
+  board.setOnline(false);
+  expect(await tools().card_create({ title: "x" })).toContain("offline");
+});
+
+test("card_update changes and moves cards, signed, but not someone else's or into done or cancelled", async () => {
+  const { supervisor, board, tools } = setup();
+  addColumns(board);
+  supervisor.play("p1");
+  await settle();
+
+  expect(await tools().card_update({ card: 1, title: "Fix login on Safari", priority: "high", column: "progress" })).toBe(
+    "Updated #1: changed its title, priority and moved it from Todo to In progress.",
+  );
+  expect(board.doc.cards.c1).toMatchObject({ title: "Fix login on Safari", priority: "high" });
+  expect(board.doc.columns.find((c) => c.id === "doing")!.cardIds).toContain("c1");
+  expect(board.doc.cards.c1!.comments!.at(-1)).toMatchObject({ author: "claude", by: "agent", text: "The supervisor changed its title, priority and moved it from Todo to In progress." });
+  expect(await tools().card_update({ card: 2, description: "Export as CSV." })).toBe("Updated #2: changed its description.");
+  expect(board.doc.cards.c2!.description).toBe("Export as CSV.");
+
+  expect(await tools().card_update({ card: 2, column: "Nowhere" })).toStartWith('There\'s no column "Nowhere".');
+  expect(await tools().card_update({ card: 2, column: "Done" })).toStartWith("Refused: you can't move cards to Done.");
+  expect(await tools().card_update({ card: 2, column: "Cancelled" })).toStartWith("Refused: you can't move cards to Cancelled.");
+  expect(await tools().card_update({ card: 2, column: "Todo" })).toBe("Nothing to change.");
+  expect(await tools().card_update({ card: 2 })).toBe("Nothing to change.");
+  expect(await tools().card_update({ card: 9, title: "x" })).toBe("There's no card #9.");
+
+  board.access.dispatch("p1", { type: "claimCard", id: "c2", assignee: "alex" });
+  expect(await tools().card_update({ card: 2, title: "Mine now" })).toBe("Refused: #2 is claimed by alex. Leave it.");
+  expect(board.doc.cards.c2!.title).toBe("Add export");
+  // Its own claim is fine.
+  board.access.dispatch("p1", { type: "claimCard", id: "c3", assignee: "claude" });
+  expect(await tools().card_update({ card: 3, size: "xs" })).toBe("Updated #3: changed its size.");
+
+  board.access.dispatch("p1", { type: "moveCard", id: "c3", columnId: "done", index: 0 });
+  expect(await tools().card_update({ card: 3, column: "Todo" })).toBe("Refused: #3 is in Done. Only the user reopens or changes it.");
+  expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c3");
+});
+
+test("card_comment leaves a comment under the agent's name", async () => {
+  const { supervisor, board, tools } = setup();
+  supervisor.play("p1");
+  await settle();
+  expect(await tools().card_comment({ card: 1, text: " Blocked on #2. " })).toBe("Commented on #1.");
+  expect(board.doc.cards.c1!.comments).toMatchObject([{ author: "claude", by: "agent", text: "Blocked on #2." }]);
+  expect(await tools().card_comment({ card: 9, text: "x" })).toBe("There's no card #9.");
+});
+
+test("the supervisor starts cards it created only for work the user asked for in a message", async () => {
+  const { supervisor, board, tools, hooks, sessions } = setup();
+  const number = (reply: string) => Number(/#(\d+)/.exec(reply)![1]);
+
+  // A turn the app started (here, the first prompt; likewise news and workers' questions).
+  const ownIdea = inTurn(hooks, () => tools().card_create({ title: "Refactor everything" }));
+  const { sessionId } = supervisor.play("p1");
+  const idea = number(await ownIdea);
+  await settle();
+  expect(await tools().spawn_worker({ card: idea })).toBe(notAskedFor(idea));
+  const ideaCard = Object.values(board.doc.cards).find((c) => c.number === idea)!;
+  // Kept in the app's database, so a restart doesn't make it look like a person's card.
+  expect(sessions.supervisorCard("p1", ideaCard.id)).toEqual({ asked: false });
+  expect(sessions.supervisorCard("p1", "c1")).toBeNull();
+
+  // A turn the user's message started: cards made in it may start then or later.
+  const asked = inTurn(hooks, () => tools().card_create({ title: "Fix the CI failure" }));
+  supervisor.fromUser(sessionId!, "Fix the CI failure");
+  const ci = number(await asked);
+  expect(board.doc.cards[Object.values(board.doc.cards).find((c) => c.number === ci)!.id]!.comments![0]!.text).toBe(
+    "Created by the supervisor, for work the user asked for.",
+  );
+  await settle();
+  expect(await tools().spawn_worker({ card: ci })).toContain(`Started a worker on #${ci}`);
+
+  // The user saying go starts one it made earlier.
+  const go = inTurn(hooks, () => tools().spawn_worker({ card: idea }));
+  supervisor.fromUser(sessionId!, `Go ahead with #${idea}`);
+  expect(await go).toContain(`Started a worker on #${idea}`);
+
+  // People's cards start as before.
+  expect(await tools().spawn_worker({ card: 1 })).toContain("Started a worker on #1");
+});
+
+test("the supervisor's prompt describes its card tools and their limits", () => {
+  const rules = supervisorRules(DEFAULT_PROJECT_SETTINGS);
+  expect(rules).toContain("card_create");
+  expect(rules).toContain("Don't invent work");
+  expect(rules).toContain("only if the user asked for that work in a message");
+  expect(SUPERVISOR_TOOL_NAMES).toEqual(expect.arrayContaining(["mcp__kban_supervisor__card_create", "mcp__kban_supervisor__card_update", "mcp__kban_supervisor__card_comment"]));
 });

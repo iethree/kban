@@ -98,7 +98,7 @@ test("migrate is idempotent", () => {
   const db = new Database(":memory:");
   migrate(db);
   migrate(db);
-  expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(10);
+  expect((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(11);
 });
 
 test("creates a protected board for a new repository and links it", async () => {

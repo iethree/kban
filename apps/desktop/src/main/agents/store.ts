@@ -265,6 +265,19 @@ export class SessionStore implements LandingJournal {
     this.db.prepare("DELETE FROM landings WHERE repo = ? AND branch = ?").run(repo, branch);
   }
 
+  /** Records a card the project's supervisor created; `asked`: the user asked for that work in a message. */
+  addSupervisorCard(projectId: string, cardId: string, asked: boolean) {
+    this.db
+      .prepare("INSERT OR REPLACE INTO supervisor_cards (project_id, card_id, asked, created_at) VALUES (?, ?, ?, ?)")
+      .run(projectId, cardId, asked ? 1 : 0, this.now());
+  }
+
+  /** A card the project's supervisor created, or null if a person (or another agent) made it. */
+  supervisorCard(projectId: string, cardId: string): { asked: boolean } | null {
+    const row = this.db.prepare("SELECT asked FROM supervisor_cards WHERE project_id = ? AND card_id = ?").get(projectId, cardId) as { asked: number } | undefined;
+    return row ? { asked: !!row.asked } : null;
+  }
+
   logToolCall(call: { sessionId: string; toolUseId: string; tool: string; summary: string; ok: boolean; durationMs?: number }) {
     this.db
       .prepare(

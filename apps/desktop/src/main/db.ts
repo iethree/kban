@@ -115,6 +115,15 @@ const MIGRATIONS = [
      landed_commit TEXT,
      PRIMARY KEY (repo, branch)
    )`,
+  // Cards a supervisor created, and whether the user asked for that work: the supervisor may start
+  // only those (see Supervisor). Kept so a restart doesn't make its own cards look like a person's.
+  `CREATE TABLE supervisor_cards (
+     project_id TEXT NOT NULL,
+     card_id TEXT NOT NULL,
+     asked INTEGER NOT NULL,
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (project_id, card_id)
+   )`,
 ];
 
 /** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */

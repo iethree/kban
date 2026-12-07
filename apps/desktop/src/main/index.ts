@@ -409,8 +409,11 @@ app.whenReady().then(async () => {
   });
   handle("agents:send", (id, text) => {
     try {
-      if (runtime.isLive(id)) runtime.send(id, text);
-      else {
+      // The supervisor notes that this message is the user's: it may start cards made for it.
+      if (runtime.isLive(id)) {
+        if (sessions.get(id)?.role === "supervisor") supervisor.fromUser(id, text);
+        else runtime.send(id, text);
+      } else {
         // A finished or stopped session: pick it up again with this message.
         const session = sessions.get(id);
         if (session?.role === "director") {
@@ -421,7 +424,7 @@ app.whenReady().then(async () => {
         if (session.role === "supervisor") {
           // The supervisor only runs with its tools: start it again, then pass the message on.
           const state = supervisor.play(session.projectId);
-          if (state.sessionId) runtime.send(state.sessionId, text);
+          if (state.sessionId) supervisor.fromUser(state.sessionId, text);
         } else if (session.cardId && session.role === "worker") workers.resume(session, text);
         else runtime.start({ projectId: session.projectId, cwd: session.cwd, settings: settings.project(session.projectId), resume: id, prompt: text });
       }
