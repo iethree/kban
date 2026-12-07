@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, ExternalLink, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
+import { Bot, CodeXml, ExternalLink, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
+import { CodePanel } from "./code/CodePanel";
 import { loadPanes, setPane, type Pane, type Panes } from "./panes";
 import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneSplit, type SplitPane } from "./PaneSplit";
@@ -41,6 +42,7 @@ const PANE_BUTTONS = [
   { pane: "board", label: "the board", icon: SquareKanban },
   { pane: "chat", label: "agents", icon: Bot },
   { pane: "terminal", label: "the terminal", icon: SquareTerminal },
+  { pane: "code", label: "the code", icon: CodeXml },
 ] as const;
 
 /** Each pane's narrowest and default widths. The board takes the rest of the window when it's shown. */
@@ -48,9 +50,10 @@ const PANE_SIZES: Record<Pane, Omit<SplitPane, "node">> = {
   board: { id: "board", label: "board", min: 320, width: 640 },
   chat: { id: "chat", label: "agents", min: 280, width: 380 },
   terminal: { id: "terminal", label: "terminal", min: 260, width: 540 },
+  code: { id: "code", label: "code", min: 360, width: 640 },
 };
 
-/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat and terminal panes. */
+/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal and code panes. */
 export function ProjectView({
   project,
   view,
@@ -275,6 +278,10 @@ export function ProjectView({
         panes.terminal && {
           ...PANE_SIZES.terminal,
           node: <TerminalPanel key={project.id} project={project} onClose={() => showPane("terminal", false)} />,
+        },
+        panes.code && {
+          ...PANE_SIZES.code,
+          node: <CodePanel key={project.id} project={project} onClose={() => showPane("code", false)} />,
         },
           ] as (SplitPane | false)[]).filter((pane): pane is SplitPane => !!pane)}
         />

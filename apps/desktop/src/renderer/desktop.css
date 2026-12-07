@@ -839,6 +839,166 @@ body.is-resizing-panes .desk-split-pane {
   background: transparent !important;
 }
 
+/* The code pane: the repository's files on the left, the one picked on the right. */
+.code-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.code-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(140px, 32%) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.code-tree {
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0;
+  border-right: 1px solid var(--border);
+}
+
+.code-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 8px 3px 6px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.code-tree-item:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.code-tree-item.is-selected {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+
+.code-tree-item svg {
+  flex: none;
+}
+
+.code-tree-chevron {
+  flex: none;
+  width: 12px;
+  transition: transform 0.1s;
+}
+
+.code-tree-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.code-tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-tree-note {
+  margin: 0;
+  padding: 3px 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.code-tree-note.is-error {
+  color: var(--danger);
+}
+
+.code-view {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.code-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.code-view-path {
+  flex: 1;
+  overflow: hidden;
+  font-family: "SF Mono", Menlo, Monaco, monospace;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-view-size {
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.code-view-note {
+  margin: 10px 12px !important;
+  color: var(--text-3);
+}
+
+.code-scroll {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  min-height: 0;
+  overflow: auto;
+}
+
+.code-gutter,
+.code-text {
+  margin: 0;
+  padding: 8px 0;
+  font-family: "SF Mono", Menlo, Monaco, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 4;
+}
+
+.code-gutter {
+  position: sticky;
+  left: 0;
+  flex: none;
+  min-height: 100%;
+  padding: 8px 10px 8px 12px;
+  background: var(--bg);
+  color: var(--text-3);
+  text-align: right;
+  user-select: none;
+}
+
+.code-text {
+  flex: 1;
+  padding-right: 16px;
+  white-space: pre;
+  user-select: text;
+}
+
 .btn.is-active {
   background: color-mix(in srgb, var(--text) 10%, transparent);
 }

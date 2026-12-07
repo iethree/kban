@@ -148,9 +148,11 @@ test("the shell gets a UTF-8 locale when the app has none, but keeps the user's"
 });
 
 test("hiding the last pane shows the board", () => {
-  expect(setPane({ board: true, chat: false, terminal: false }, "board", false)).toEqual({ board: true, chat: false, terminal: false });
-  expect(setPane({ board: false, chat: true, terminal: false }, "chat", false)).toEqual({ board: true, chat: false, terminal: false });
-  expect(setPane({ board: true, chat: true, terminal: false }, "board", false)).toEqual({ board: false, chat: true, terminal: false });
+  expect(setPane({ board: true, chat: false, terminal: false, code: false }, "board", false)).toEqual({ board: true, chat: false, terminal: false, code: false });
+  expect(setPane({ board: false, chat: true, terminal: false, code: false }, "chat", false)).toEqual({ board: true, chat: false, terminal: false, code: false });
+  expect(setPane({ board: true, chat: true, terminal: false, code: false }, "board", false)).toEqual({ board: false, chat: true, terminal: false, code: false });
+  expect(setPane({ board: true, chat: false, terminal: false, code: true }, "board", false)).toEqual({ board: false, chat: false, terminal: false, code: true });
+  expect(setPane({ board: false, chat: false, terminal: false, code: true }, "code", false)).toEqual({ board: true, chat: false, terminal: false, code: false });
 });
 
 const BOARD = { id: "board", min: 320, width: 640 };
@@ -200,13 +202,13 @@ test("saved widths are read back, ignoring anything that isn't a width", () => {
 test("panes saved in localStorage are read, and the old chat setting is read when there's nothing saved", () => {
   const store = new Map<string, string>();
   const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) };
-  expect(loadPanes(storage)).toEqual({ board: true, chat: true, terminal: false });
+  expect(loadPanes(storage)).toEqual({ board: true, chat: true, terminal: false, code: false });
   store.set("kban.chatOpen", "0");
-  expect(loadPanes(storage)).toEqual({ board: true, chat: false, terminal: false });
-  store.set("kban.panes", JSON.stringify({ board: false, chat: false, terminal: true }));
-  expect(loadPanes(storage)).toEqual({ board: false, chat: false, terminal: true });
-  store.set("kban.panes", JSON.stringify({ board: false, chat: false, terminal: false }));
-  expect(loadPanes(storage)).toEqual({ board: true, chat: false, terminal: false });
+  expect(loadPanes(storage)).toEqual({ board: true, chat: false, terminal: false, code: false });
+  store.set("kban.panes", JSON.stringify({ board: false, chat: false, terminal: true, code: false }));
+  expect(loadPanes(storage)).toEqual({ board: false, chat: false, terminal: true, code: false });
+  store.set("kban.panes", JSON.stringify({ board: false, chat: false, terminal: false, code: false }));
+  expect(loadPanes(storage)).toEqual({ board: true, chat: false, terminal: false, code: false });
   store.set("kban.panes", "{not json");
-  expect(loadPanes(storage)).toEqual({ board: true, chat: true, terminal: false });
+  expect(loadPanes(storage)).toEqual({ board: true, chat: true, terminal: false, code: false });
 });

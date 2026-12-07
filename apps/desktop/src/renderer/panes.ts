@@ -1,8 +1,8 @@
-/** Which panes a project shows side by side: its board, the agent chat and a terminal. */
-export type Pane = "board" | "chat" | "terminal";
+/** Which panes a project shows side by side: its board, the agent chat, a terminal and the code. */
+export type Pane = "board" | "chat" | "terminal" | "code";
 export type Panes = Record<Pane, boolean>;
 
-export const PANES: readonly Pane[] = ["board", "chat", "terminal"];
+export const PANES: readonly Pane[] = ["board", "chat", "terminal", "code"];
 
 const KEY = "kban.panes";
 /** Where the chat's open state was kept before there were other panes. */
@@ -97,10 +97,10 @@ export function loadPanes(storage: Storage): Panes {
   try {
     const saved = JSON.parse(storage.getItem(KEY) ?? "null") as Partial<Panes> | null;
     if (saved && typeof saved === "object") {
-      return setPane({ board: saved.board !== false, chat: saved.chat === true, terminal: saved.terminal === true }, "board", saved.board !== false);
+      return setPane({ board: saved.board !== false, chat: saved.chat === true, terminal: saved.terminal === true, code: saved.code === true }, "board", saved.board !== false);
     }
-    return { board: true, chat: storage.getItem(LEGACY_CHAT_KEY) !== "0", terminal: false };
+    return { board: true, chat: storage.getItem(LEGACY_CHAT_KEY) !== "0", terminal: false, code: false };
   } catch {
-    return { board: true, chat: true, terminal: false };
+    return { board: true, chat: true, terminal: false, code: false };
   }
 }
