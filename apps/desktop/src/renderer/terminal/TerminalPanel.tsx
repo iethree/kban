@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { RotateCcw, X } from "lucide-react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import type { DesktopProject } from "../../ipc/contract";
 import type { TerminalApi, TerminalAttach, TerminalEvents, TerminalSize } from "../../ipc/terminal";
 import { kban } from "../bridge";
+import { openWebLink } from "./links";
 
 /** The app's colours, so the terminal follows light and dark mode like the rest of the window. */
 function themeOf(el: HTMLElement): ITheme {
@@ -76,9 +78,13 @@ export function TerminalPanel({ project, onClose }: { project: DesktopProject; o
       allowProposedApi: false,
       macOptionIsMeta: true,
       theme: themeOf(el),
+      // OSC 8 hyperlinks (e.g. from `ls --hyperlink`, gh): web pages open in the browser, nothing else opens.
+      linkHandler: { activate: (_event, uri) => void openWebLink(uri) },
     });
     const f = new FitAddon();
     t.loadAddon(f);
+    // URLs printed as plain text: clicking one opens it in the browser.
+    t.loadAddon(new WebLinksAddon((_event, uri) => void openWebLink(uri)));
     t.open(el);
     term.current = t;
     try {
