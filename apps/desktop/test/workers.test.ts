@@ -218,8 +218,9 @@ test("every worker gets its own worktree, never the user's checkout, and card_do
   expect(second.cwd).toBe(wt.path);
   expect((calls[1]!.options.systemPrompt as { append: string }).append).toContain("worktree on branch kban/2-second-card");
 
-  // Without a commit, it can't land: it goes back to the worker to commit.
-  expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("didn't land");
+  // With uncommitted changes, it can't land: it goes back to the worker to commit.
+  writeFileSync(join(wt.path, "b.txt"), "b\n");
+  expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("uncommitted changes");
   expect(board.doc.cards.c2!.description).toContain("Landing failed");
 
   // Neither worker can push, or touch main or the main checkout from its worktree.
@@ -234,7 +235,6 @@ test("every worker gets its own worktree, never the user's checkout, and card_do
   expect(await bash(0, "git commit -m 'first card'", wt1.path)).toBeNull();
   for (const call of calls) expect(Object.values(call.options.env!)).toContain("url.kban-push-blocked::.pushInsteadOf");
 
-  writeFileSync(join(wt.path, "b.txt"), "b\n");
   sh(wt.path, "add", ".");
   sh(wt.path, "commit", "-qm", "second card");
   expect(await allHandlers[1]!.card_done({ summary: "Added b" })).toContain("Moved #2");
@@ -251,6 +251,24 @@ test("every worker gets its own worktree, never the user's checkout, and card_do
   expect(sh(repo, "log", "--format=%s", "-2").split("\n")).toEqual(["first card", "second card"]);
   expect(sh(repo, "status", "--porcelain")).toBe("");
   expect(existsSync(wt1.path)).toBe(false);
+});
+
+test("a card that changes no files is done without a commit, and its worktree and branch go", async () => {
+  const { workers, board, sessions, allHandlers, repo, calls } = setup();
+  const session = await workers.start("p1", "c1");
+  await settle();
+  expect((calls[0]!.options.systemPrompt as { append: string }).append).toContain("needs no commit");
+  const wt = sessions.worktree(session.id)!;
+  const head = sh(repo, "rev-parse", "main");
+
+  expect(await allHandlers[0]!.card_done({ summary: "Reviewed: looks fine" })).toContain("Moved #1");
+  expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c1");
+  expect(board.doc.cards.c1!.description).toContain("Reviewed: looks fine\n\nNo commit: nothing to land.");
+  expect(board.doc.cards.c1!.description).not.toContain("Landing failed");
+  expect(sh(repo, "rev-parse", "main")).toBe(head);
+  expect(existsSync(wt.path)).toBe(false);
+  expect(sh(repo, "branch", "--list", wt.branch)).toBe("");
+  expect(sessions.worktree(session.id)).toBeNull();
 });
 
 test("a worker whose worktree can't be made doesn't start in the user's checkout", async () => {

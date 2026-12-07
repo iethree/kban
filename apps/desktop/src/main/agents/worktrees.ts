@@ -534,7 +534,7 @@ export class LandingQueue {
     }
     const status = await gitStatus(w.path);
     if (status.stdout) {
-      return { ok: false, reason: "dirty", forWorker: true, message: "The worktree has uncommitted changes. Commit them (one commit for the card) first." };
+      return { ok: false, reason: "dirty", forWorker: true, message: "The worktree has uncommitted changes. Commit them (one commit for the card) first, or, if the card changes no files, remove them." };
     }
     const head = await must(w.path, ["rev-parse", "HEAD"]);
     const commits = Number(await must(w.path, ["rev-list", "--count", `${w.target}..HEAD`]));

@@ -602,6 +602,16 @@ export class CardWorkers {
               deps.sessions.worktreeLanded(project.repoPath, worktree.branch, result.commit);
               // Whatever the landing couldn't remove, and the record of it, goes now.
               void this.sweep(project.id);
+            } else if (result.reason === "no-commit") {
+              // Nothing to land (a card for planning, review, a deploy...): card_done finishes it without
+              // a commit, and the worktree, clean and with no commits, goes now.
+              this.retries.delete(this.retryKey(project.repoPath, worktree.branch));
+              deps.sessions.setWorktree(sessionId, null);
+              const trees = new Worktrees(project.repoPath);
+              await this.serially(project.id, async () => {
+                await trees.discard({ path: worktree.path, branch: worktree.branch, checkedOut: true });
+                await this.forgetGone(project.id, trees);
+              }).catch((err) => console.warn(`kban: removing #${cardNumberOf(worktree.branch)}'s worktree failed:`, err));
             }
             return result;
           }
@@ -673,7 +683,13 @@ export function boardTools(
         const landed = await ctx.land();
         // The app is quitting; the landing is finished or undone when it opens again, and this worker resumed.
         if (!landed.ok && landed.reason === "interrupted") return landed.message;
-        if (!landed.ok) {
+        if (landed.ok) {
+          const pushNote = landed.pushError ? ` The push failed: ${landed.pushError}` : landed.pushed ? " Pushed." : "";
+          summary = `${summary.trim()}\n\nLanded ${landed.commit.slice(0, 7)}.${pushNote}`;
+        } else if (landed.reason === "no-commit") {
+          // A clean worktree with no commit: the card changed nothing in the repository (planning, a review, a deploy...).
+          summary = `${summary.trim()}\n\nNo commit: nothing to land.`;
+        } else {
           const retry = ctx.landingFailed?.(landed) ?? null;
           if (retry) {
             const why = landed.reason === "conflict" ? "rebase and resolve" : "fix";
@@ -684,8 +700,6 @@ export function boardTools(
           ctx.runtime.holdForUser(ctx.sessionId(), `The commit didn't land: ${landed.message}`);
           return `Your commit didn't land: ${landed.message}\nThe user has been told. End your turn; they'll reply with what to do.`;
         }
-        const pushNote = landed.pushError ? ` The push failed: ${landed.pushError}` : landed.pushed ? " Pushed." : "";
-        summary = `${summary.trim()}\n\nLanded ${landed.commit.slice(0, 7)}.${pushNote}`;
       }
       append(summary, "done");
       const done = doneColumnOf(doc.columns);
@@ -778,12 +792,12 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
     "You are a worker started by the kban desktop app to finish one card on a kanban board.",
     "- Do only what the card asks. Read the code first, then make the change, with tests where the project has them.",
     "- Run the project's tests and type checks before you finish.",
-    "- Finish with exactly one git commit for this card: stage only your changes, and don't combine it with other work.",
+    "- If the card changes files, finish with exactly one git commit for this card: stage only your changes, and don't combine it with other work. A card that changes nothing in the repository (planning, a review, an investigation, a deploy, opening a pull request) needs no commit: leave the worktree clean and call card_done.",
     worktree
       ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge or push, and don't rebase unless card_done or the supervisor asks you to: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it. If that conflicts, card_done gives it back to you with the files to resolve: rebase your own branch then, never ${worktree.target}.`
       : "- Commit on the branch that's checked out. Don't push, merge or rebase.",
     worktree?.reused ? reusedNote(worktree) : "",
-    "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash) when you've finished.",
+    "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash, if you made one) when you've finished.",
     "- If the change needs something from the user after it lands that you can't do yourself (deploying, a release, setting a secret, running a migration against a real database, a manual check), call card_follow_up to make a card for it, assigned to them, saying exactly what to do and why. Mention the new card in your card_done summary. Don't make follow-up cards for work you could do yourself.",
     "- If you're blocked or need a decision, use ask_supervisor, or request_human for things only the user can decide, then end your turn.",
     extra ?? "",

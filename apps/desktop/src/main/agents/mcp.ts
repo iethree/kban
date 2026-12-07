@@ -18,7 +18,7 @@ export function boardMcpServer(sdk: typeof Sdk, handlers: BoardToolHandlers) {
       ),
       tool(
         "card_done",
-        "Finish your card: log a short summary (include the commit hash) and move it to the done column. Call this once, after committing.",
+        "Finish your card: log a short summary (include the commit hash, if any) and move it to the done column. Call this once, after committing; a card that changes no files needs no commit.",
         { summary: z.string().min(1).max(4000) },
         async (args) => text(await handlers.card_done(args)),
       ),
