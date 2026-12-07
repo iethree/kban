@@ -355,6 +355,8 @@ export class AgentRuntime {
       ...sdkPermissionMode(options.settings.permissionMode),
       canUseTool,
       includePartialMessages: true,
+      // A subagent's text and thinking too, so the chat can show what it did, not only its tool calls.
+      forwardSubagentText: true,
       hooks: {
         ...options.extra?.hooks,
         PreToolUse: [

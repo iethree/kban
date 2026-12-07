@@ -28,6 +28,7 @@ import { startUpdateChecks } from "./updates";
 import { registerTerminals } from "./terminal-ipc";
 import { pathInside, vscodeUrl } from "./editor";
 import { registerFiles } from "./files";
+import { subagentsOf } from "../ipc/subagents";
 import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -460,7 +461,31 @@ app.whenReady().then(async () => {
   handle("agents:history", async (id) => {
     const session = sessions.get(id);
     if (!session) return [];
-    return sdk.getSessionMessages(id, { dir: session.cwd });
+    const dir = session.cwd;
+    const messages: unknown[] = await sdk.getSessionMessages(id, { dir });
+    // Each subagent's transcript is saved apart from the session's; its messages carry the id of the
+    // tool call that spawned it, so the chat files them under that call.
+    const agents = await sdk.listSubagents(id, { dir }).catch(() => []);
+    for (const agentId of agents) messages.push(...(await sdk.getSubagentMessages(id, agentId, { dir }).catch(() => [])));
+    return messages;
+  });
+  handle("agents:subagents", async (ids) => {
+    const found: Record<string, ReturnType<typeof subagentsOf>> = {};
+    await Promise.all(
+      ids.map(async (id) => {
+        const session = sessions.get(id);
+        if (!session) return;
+        try {
+          // Only a session that saved subagent transcripts has its own transcript read.
+          if (!(await sdk.listSubagents(id, { dir: session.cwd })).length) return;
+          const top = subagentsOf(await sdk.getSessionMessages(id, { dir: session.cwd })).filter((s) => !s.parentToolUseId);
+          if (top.length) found[id] = top;
+        } catch (err) {
+          console.warn("Couldn't read a session's subagents", err);
+        }
+      }),
+    );
+    return found;
   });
   handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
   handle("agents:planUsage", () => runtime.planUsage());

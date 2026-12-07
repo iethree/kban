@@ -106,6 +106,7 @@ test("starts a session with the local Claude Code, runs a turn and records its c
   expect(opts.cwd).toBe("/repo");
   expect(opts.permissionMode).toBe("auto");
   expect(opts.includePartialMessages).toBe(true);
+  expect(opts.forwardSubagentText).toBe(true);
   // Claude Code on this Mac, with its own sign-in: the app adds no credentials.
   expect(opts.pathToClaudeCodeExecutable).toBe("/usr/local/bin/claude");
   expect(opts.env!.CLAUDE_AGENT_SDK_CLIENT_APP).toBe("kban-desktop/test");

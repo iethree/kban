@@ -7,6 +7,7 @@ import type { SupervisorState } from "../main/agents/supervisor";
 import type { OverviewColumn, ProjectOverview } from "../main/overview";
 import type { EffortLevel, ModelChoice } from "./models";
 import type { PlanUsage } from "./usage";
+import type { Subagent } from "./subagents";
 import { TERMINAL_CHANNELS, TERMINAL_EVENTS, type TerminalApi, type TerminalEvents } from "./terminal";
 import { FILES_CHANNELS, type FilesApi } from "./files";
 
@@ -64,6 +65,8 @@ export interface MainApi extends TerminalApi, FilesApi {
   "agents:toolCalls": (sessionId: string) => { tool: string; summary: string; ok: boolean; at: number }[];
   /** The session's saved transcript, oldest first: SDK user and assistant messages. */
   "agents:history": (sessionId: string) => unknown[];
+  /** The subagents each of these sessions spawned (top level only), from their saved transcripts. Sessions with none are left out. */
+  "agents:subagents": (sessionIds: string[]) => Record<string, Subagent[]>;
   /** Claims the card and starts a worker on it. `force` takes over a card someone else claimed. */
   "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string };
   /** Picks the session's own model or effort (null: the project's default) and applies it to a running session. */
@@ -243,6 +246,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:respond",
   "agents:toolCalls",
   "agents:history",
+  "agents:subagents",
   "agents:startCard",
   "agents:setModel",
   "overview:get",

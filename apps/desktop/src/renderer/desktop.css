@@ -1272,6 +1272,177 @@ body.is-resizing-panes .desk-split-pane {
   border-top: 1px dashed var(--border);
 }
 
+/* A notice from Claude Code about a background task, e.g. a command that finished. */
+.chat-notice {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Subagents: an Agent tool call shows the subagent it spawned. */
+.chat-agent {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
+.chat-agent.is-running {
+  border-style: dashed;
+}
+
+.chat-agent-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.chat-agent-description {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-status {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.chat-agent-status.is-running {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  animation: desk-pulse 1.6s ease-in-out infinite;
+}
+
+.chat-agent-status.is-done {
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  color: #16a34a;
+}
+
+.chat-agent-status.is-failed {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+.chat-agent-meta {
+  margin: 4px 0 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.chat-agent-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 420px;
+  margin-top: 6px;
+  padding: 6px 0 6px 10px;
+  overflow-y: auto;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
+.chat-agent-empty {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.chat-agent-report {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+/* One subagent's transcript, opened in the chat's place. */
+.chat-agent-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-agent-back {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.chat-agent-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-agent-title svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.chat-agent-title strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-prompt {
+  max-height: 240px;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+
+/* A session's subagents, under it in the sessions list. */
+.chat-session-agents {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 22px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent.is-more {
+  color: var(--text-3);
+}
+
+.chat-session-agent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-failed {
   margin: 0;
   padding: 8px 10px;
