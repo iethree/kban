@@ -3,6 +3,7 @@ import type { Card, Doc } from "@kban/shared/types";
 import { todoColumnOf } from "@kban/shared/workflow";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import { applyContext, type ContextUsage } from "../../ipc/usage";
+import { supervisorBashHook } from "./gh-policy";
 import { RuntimeError, type AgentRuntime, type RuntimeEvent } from "./runtime";
 import type { SessionStore } from "./store";
 import type { BoardAccess, CardWorkers } from "./workers";
@@ -46,6 +47,8 @@ export const untrustedBoard = (card: number) =>
 
 /** The supervisor reads the repository but never changes it: workers do that. */
 export const SUPERVISOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
+/** Its other tools: Bash, which may run only a read-only gh command (see gh-policy.ts). */
+export const SUPERVISOR_TOOLS = [...SUPERVISOR_BUILTIN_TOOLS, "Bash"];
 
 export interface SupervisorDeps {
   runtime: AgentRuntime;
@@ -154,7 +157,8 @@ export class Supervisor {
       appendSystemPrompt: supervisorRules(settings),
       autoApprove: [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES],
       extra: {
-        tools: SUPERVISOR_BUILTIN_TOOLS,
+        tools: SUPERVISOR_TOOLS,
+        hooks: { PreToolUse: [{ matcher: "Bash", hooks: [supervisorBashHook] }] },
         mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId)) },
         ...(settings.supervisorCompactTokens !== null && { settings: compactSettings(settings.supervisorCompactTokens) }),
       },
@@ -511,6 +515,7 @@ export function supervisorRules(settings: ProjectSettings): string {
     "- Read the board with board_read. Pick cards that are ready (in the to-do column, unclaimed), most important first, and start a worker on each with spawn_worker.",
     `- At most ${settings.maxWorkers} workers run at once; spawn_worker refuses beyond that. Cards that touch the same files are better run one after another.`,
     "- You can read the repository (Read, Grep, Glob) to judge a card, but you can't change it.",
+    "- You can look at GitHub yourself with Bash, which runs one read-only gh command at a time: CI runs and their logs (gh run list, gh run view --log-failed), pull requests (gh pr list/view/diff/checks), issues, workflows, releases, and gh api with GET. Nothing else runs in Bash: no other programs, pipes or chaining (use gh's --jq to filter). Anything that changes GitHub (comments, reruns, merges, pushes) is refused: ask the user, or hand it to a worker.",
     "- When a card is added to the to-do column you'll get a message. Decide what to do with it: start it now if a worker slot is free and it's ready, wait for a running worker it would clash with, or leave it if it's blocked or unclear.",
     "- When workers finish or fail you'll get a message. Check workers_status, then start the next card or help the stuck one with message_worker.",
     "- Work lands on the branch the project had checked out by rebasing: when a worker calls card_done, the app rebases its commit, runs the tests and fast-forwards the branch. If the rebase conflicts or the tests break, the app gives the commit back to the worker to rebase and fix itself (it knows the change), and tells you. When a worker's commit didn't land and it has stopped (say the user sorted out what blocked it, or the branch has moved on), have it rebase and land again with retry_landing. Each card gets a few tries; after that it's the user's call, so tell them and leave it. You never rebase, merge or push anything yourself.",

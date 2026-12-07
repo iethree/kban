@@ -9,8 +9,8 @@ import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
-import { autoApproved } from "./auto-approve";
-import { COMPACT_COMMAND, describeBoard, shouldCompact, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
+import { autoApproved, preToolUse } from "./auto-approve";
+import { COMPACT_COMMAND, describeBoard, shouldCompact, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, SUPERVISOR_TOOLS, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { makeRepo, sh } from "./git-repo";
 
@@ -131,8 +131,13 @@ test("play starts a read-only supervisor with its board tools", async () => {
   expect(state.status).toBe("running");
   expect(sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", title: "Supervisor", cwd: repo, cardId: null });
   const opts = supervisorCall().options;
-  expect(opts.tools).toEqual(SUPERVISOR_BUILTIN_TOOLS);
-  expect(await autoApproved(opts, [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES, "Bash"])).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
+  expect(opts.tools).toEqual(SUPERVISOR_TOOLS);
+  expect(await autoApproved(opts, [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES, "Bash", "Write"])).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
+  // Bash runs a read-only gh command without asking, and nothing else.
+  expect(await preToolUse(opts, "Bash", { command: "gh run view 12 --log-failed" }, repo)).toEqual({ decision: "allow" });
+  expect(await preToolUse(opts, "Bash", { command: "gh pr merge 3" }, repo)).toMatchObject({ decision: "deny", reason: expect.stringContaining("Blocked by the kban app") });
+  expect(await preToolUse(opts, "Bash", { command: "ls" }, repo)).toMatchObject({ decision: "deny" });
+  expect((opts.systemPrompt as { append: string }).append).toContain("read-only gh command");
   expect((opts.systemPrompt as { append: string }).append).toContain("At most 5 workers");
 });
 
