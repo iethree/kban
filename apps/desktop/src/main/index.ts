@@ -26,6 +26,7 @@ import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { startUpdateChecks } from "./updates";
 import { registerTerminals } from "./terminal-ipc";
+import { pathInside, vscodeUrl } from "./editor";
 import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -455,6 +456,18 @@ app.whenReady().then(async () => {
     }
     const error = await shell.openPath(full);
     return error ? { ok: false, error } : { ok: true };
+  });
+  handle("app:openInVSCode", async (projectId, path) => {
+    const project = registry.get(projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    const full = pathInside(project.repoPath, typeof path === "string" ? path : ".");
+    if (!full) return { ok: false, error: "Only files in the project's repository can be opened." };
+    try {
+      await shell.openExternal(vscodeUrl(full));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Couldn't open VS Code. Is it installed?" };
+    }
   });
   // Sessions that were working when the app quit carry on (workers once their board is online);
   // supervisors wait for play.

@@ -83,6 +83,8 @@ export interface MainApi extends TerminalApi {
   "supervisor:stop": (projectId: string) => SupervisorState;
   /** Opens a file or folder in the repository with its default app. Paths outside the repository are refused. */
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
+  /** Opens the repository, or a file or folder in it (relative to it), in VS Code. Paths outside the repository are refused. */
+  "app:openInVSCode": (projectId: string, path?: string) => { ok: true } | { ok: false; error: string };
 }
 
 export type { Approval, OverviewColumn, ProjectOverview, RuntimeEvent, SessionRecord, SupervisorState };
@@ -248,6 +250,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "supervisor:pause",
   "supervisor:stop",
   "app:openPath",
+  "app:openInVSCode",
   ...TERMINAL_CHANNELS,
 ] satisfies InvokeChannel[];
 export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state", "app:focusSession", ...TERMINAL_EVENTS] satisfies EventName[];

@@ -1400,6 +1400,15 @@ body.is-resizing-panes .desk-split-pane {
   background: #ef4444;
 }
 
+.desk-open-editor-error {
+  max-width: 220px;
+  overflow: hidden;
+  color: #ef4444;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .desk-supervisor-error {
   max-width: 220px;
   overflow: hidden;

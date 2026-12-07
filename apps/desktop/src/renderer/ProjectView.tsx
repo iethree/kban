@@ -8,6 +8,7 @@ import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneSplit, type SplitPane } from "./PaneSplit";
 import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
+import { OpenInVSCode } from "./OpenInVSCode";
 import { LIMITS } from "@kban/shared/types";
 import { projectPath, type ProjectRoute } from "@kban/shared/urls";
 import { ActivityView } from "@kban/board-ui/ActivityView";
@@ -176,6 +177,7 @@ export function ProjectView({
                 </button>
               ))}
             </div>
+            <OpenInVSCode projectId={project.id} />
             <a className="btn btn-sm btn-ghost" href={`${project.origin}${base}`} target="_blank" rel="noreferrer" title="Open on the web">
               <ExternalLink size={14} />
             </a>
