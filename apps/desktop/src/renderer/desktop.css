@@ -1350,9 +1350,20 @@ body.is-resizing-panes .desk-split-pane {
   outline: none;
 }
 
+/* Two pickers are too wide to share a line with the label, so they go under it. */
+.settings-model-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
 .settings-model {
-  flex: none;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.settings-model .model-picker-field select {
+  max-width: 240px;
 }
 
 .settings-model .model-picker-field {

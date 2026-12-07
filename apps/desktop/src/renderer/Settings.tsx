@@ -366,7 +366,7 @@ function ModelRow({
   onChange: (patch: Partial<ModelChoice>) => void;
 }) {
   return (
-    <div className="settings-row">
+    <div className="settings-row settings-model-row">
       <span>
         <strong>Model and reasoning effort</strong>
         <span className="settings-detail">{detail}</span>
