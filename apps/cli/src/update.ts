@@ -14,7 +14,7 @@ import { verifyRelease } from "./signature";
  * The public half of the key the deploy signs releases with (base64, raw 32-byte Ed25519; see ./signature.ts).
  * Empty until a key is made: until then this copy refuses every update.
  */
-export const UPDATE_PUBLIC_KEY: string = "";
+export const UPDATE_PUBLIC_KEY: string = "OD7Z1FCa2g6jSO9EzdzkuqAt7DhT0smbUpXlljlb7pM=";
 
 /**
  * The placeholder the Worker replaces with its origin when serving /kban.js. Built in pieces so that
