@@ -164,3 +164,14 @@ export function monogram(title: string): string {
   const letters = words.slice(0, 2).map((w) => [...w.replace(/^[^\p{L}\p{N}]+/u, "")][0] ?? "");
   return letters.join("").toUpperCase() || "?";
 }
+
+/**
+ * The project `step` places after (1) or before (-1) `current` in `ids`, wrapping round. From no
+ * project (e.g. the all-projects board), the first or the last.
+ */
+export function stepProject(ids: readonly string[], current: string | null, step: 1 | -1): string | null {
+  if (!ids.length) return null;
+  const at = current ? ids.indexOf(current) : -1;
+  if (at === -1) return step === 1 ? ids[0]! : ids.at(-1)!;
+  return ids[(at + step + ids.length) % ids.length]!;
+}

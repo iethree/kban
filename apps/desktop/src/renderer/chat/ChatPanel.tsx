@@ -6,6 +6,7 @@ import type { AgentStatus, DesktopProject, SessionRecord } from "../../ipc/contr
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { isAgentTool, trackSubagents, usageLabel, type Subagent, type Subagents, type SubagentStatus } from "../../ipc/subagents";
 import { kban } from "../bridge";
+import { showSessionMenu } from "./session-menu";
 import { useAgentStatuses, useMarkSeen } from "../statuses";
 import { ImageSource, Thumbnails } from "../images";
 import {
@@ -186,7 +187,7 @@ function SessionList({
         const status = statuses.get(s.id);
         return (
           <li key={s.id} className={[s.role === "supervisor" && "is-supervisor", status?.unseen && "is-unseen"].filter(Boolean).join(" ") || undefined}>
-            <button type="button" onClick={() => onOpen(s.id)}>
+            <button type="button" onClick={() => onOpen(s.id)} onContextMenu={(e) => showSessionMenu(e, s, statuses, () => onOpen(s.id))}>
               {s.role === "supervisor" && (
                 <span className="chat-session-role">
                   <Radar size={12} aria-hidden />

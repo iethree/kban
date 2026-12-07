@@ -80,6 +80,7 @@ export function SortableCard({ card, labelColors, onOpen }: { card: Card; labelC
       {...listeners}
       aria-roledescription="Draggable card"
       aria-label={card.title || "Untitled card"}
+      data-card-id={card.id}
       onClick={() => onOpen(card.id)}
       onKeyDown={(e) => {
         if (e.key === "Enter") {

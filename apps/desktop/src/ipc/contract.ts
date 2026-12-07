@@ -108,6 +108,46 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
   /** Opens the repository, or a file or folder (as for "app:openPath"), in VS Code. */
   "app:openInVSCode": (projectId: string, path?: string) => { ok: true } | { ok: false; error: string };
+  /** Shows a native context menu at the pointer; returns the id of the item picked, or null. */
+  "app:contextMenu": (items: ContextMenuItem[]) => string | null;
+  /** Asks the user to confirm, in a sheet on the window; true if they did. */
+  "app:confirm": (request: ConfirmRequest) => boolean;
+  /** What the window shows, so the menu bar can check and enable its items. Fields left out stay as they were. */
+  "app:setMenuState": (patch: Partial<MenuState>) => void;
+  /** Closes the window that asked. */
+  "app:closeWindow": () => void;
+}
+
+/** An item in a context menu. Items with an `id` send it back when picked. */
+export type ContextMenuItem =
+  | { type: "separator" }
+  | { id?: string; label: string; enabled?: boolean; checked?: boolean; submenu?: ContextMenuItem[] };
+
+export interface ConfirmRequest {
+  message: string;
+  detail?: string;
+  /** The confirming button's label, e.g. "Delete". */
+  confirm: string;
+  /** Return doesn't confirm a destructive action; the user picks the button. */
+  destructive?: boolean;
+}
+
+/** A project's sections, as the View menu lists them. */
+export type ProjectSection = "board" | "list" | "docs" | "activity" | "stats";
+
+/** What the main window shows, for the menu bar. */
+export interface MenuState {
+  /** A project is on screen (not the all-projects board). */
+  project: boolean;
+  /** How many projects the app has. */
+  projects: number;
+  /** The project's section on screen; null without a project. */
+  section: ProjectSection | null;
+  /** The project's panes; null without a project. */
+  panes: WorkspacePanes | null;
+  sidebarCollapsed: boolean;
+  /** A pane was closed and can be opened again. */
+  canReopenPane: boolean;
 }
 
 export type { Approval, OverviewColumn, ProjectOverview, RuntimeEvent, SessionRecord, SupervisorState };
@@ -249,7 +289,25 @@ export interface MainEvents extends TerminalEvents {
 /** A newer release of the app than the one running. */
 export type AvailableUpdate = { version: string };
 
-export type MenuCommand = "add-project" | "toggle-sidebar";
+/** What the menu bar asks the main window to do. */
+export type MenuCommand =
+  | "add-project"
+  | "toggle-sidebar"
+  | "new-card"
+  | "new-chat"
+  | "find"
+  | "close-pane"
+  | "reopen-pane"
+  | "switch-project"
+  | "previous-project"
+  | "next-project"
+  | "all-projects"
+  | "open-in-vscode"
+  | "reveal-project"
+  | "open-on-web"
+  | "remove-project"
+  | `section:${ProjectSection}`
+  | `pane:${keyof WorkspacePanes}`;
 
 export type InvokeChannel = keyof MainApi;
 export type EventName = keyof MainEvents;
@@ -300,6 +358,10 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "supervisor:stop",
   "app:openPath",
   "app:openInVSCode",
+  "app:contextMenu",
+  "app:confirm",
+  "app:setMenuState",
+  "app:closeWindow",
   ...TERMINAL_CHANNELS,
   ...FILES_CHANNELS,
   ...GITHUB_CHANNELS,

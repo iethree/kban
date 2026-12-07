@@ -110,6 +110,18 @@ await build({
       notarize: signed && !!process.env.APPLE_API_KEY,
     },
     dmg: { title: "kban ${version}" },
+    // Electron's build-time switches (https://github.com/electron/fuses), set before signing: the app
+    // can't be started as plain Node or with a debugger or NODE_OPTIONS, and loads only its own
+    // app.asar, checked against the hash in the signed Info.plist.
+    electronFuses: {
+      runAsNode: false,
+      enableNodeOptionsEnvironmentVariable: false,
+      enableNodeCliInspectArguments: false,
+      enableEmbeddedAsarIntegrityValidation: true,
+      onlyLoadAppFromAsar: true,
+      enableCookieEncryption: true,
+      grantFileProtocolExtraPrivileges: false,
+    },
     ...(publish ? { publish } : {}),
   },
   publish: "never",

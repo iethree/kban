@@ -6,6 +6,7 @@ import { COLUMN_ICONS, COLUMN_ICON_LABEL, columnIcon } from "@kban/shared/column
 import { LIMITS, type Card, type Column, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
 import { useReadOnly } from "./lib/readonly";
+import { useConfirm } from "./platform";
 import { SortableCard } from "./Card";
 import { EditableText, Menu, MenuItem, MenuSeparator, StatusIcon, useAutosize } from "./ui";
 
@@ -39,6 +40,7 @@ export const BoardColumn = memo(function BoardColumn({
   const { setNodeRef, isOver } = useDroppable({ id: column.id });
   const [composing, setComposing] = useState(false);
   const readOnly = useReadOnly();
+  const confirm = useConfirm();
   const visible = cardIds.filter((id) => cards[id]);
   const name = column.name || "Untitled";
 
@@ -57,7 +59,7 @@ export const BoardColumn = memo(function BoardColumn({
 
   if (collapsed) {
     return (
-      <section ref={setNodeRef} className={`column is-collapsed${isOver ? " is-over" : ""}`} aria-label={name}>
+      <section ref={setNodeRef} className={`column is-collapsed${isOver ? " is-over" : ""}`} aria-label={name} data-column-id={column.id}>
         <button
           type="button"
           ref={toggleRef}
@@ -76,7 +78,7 @@ export const BoardColumn = memo(function BoardColumn({
   }
 
   return (
-    <section ref={setNodeRef} className={`column${isOver ? " is-over" : ""}`} aria-label={name}>
+    <section ref={setNodeRef} className={`column${isOver ? " is-over" : ""}`} aria-label={name} data-column-id={column.id}>
       <header className="column-header">
         {readOnly ? (
           <span className="column-icon-btn is-static" title={COLUMN_ICON_LABEL[columnIcon(column)]}>
@@ -137,10 +139,10 @@ export const BoardColumn = memo(function BoardColumn({
               <MenuItem
                 danger
                 icon={<Trash2 size={14} />}
-                onSelect={() => {
+                onSelect={async () => {
                   const n = visible.length;
-                  if (n && !confirm(`Delete “${column.name}” and its ${n} card${n === 1 ? "" : "s"}? This can't be undone.`))
-                    return;
+                  const message = `Delete “${column.name}” and its ${n} card${n === 1 ? "" : "s"}?`;
+                  if (n && !(await confirm({ message, detail: "This can't be undone.", confirm: "Delete" }))) return;
                   dispatch({ type: "deleteColumn", id: column.id });
                 }}
               >

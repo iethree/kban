@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { ArrowDownUp, Check, CircleArrowDown, FolderGit2, LayoutGrid, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from "lucide-react";
 import type { AgentStatus, AvailableUpdate, DesktopProject } from "../ipc/contract";
 import { kban } from "./bridge";
@@ -20,6 +20,7 @@ import {
   saveSort,
   shiftProject,
   sortProjects,
+  stepProject,
   type ProjectActivity,
   type ProjectSort,
 } from "./sidebar";
@@ -175,7 +176,8 @@ export interface ProjectSidebarProps {
   onSelect: (projectId: string) => void;
   onOverview: () => void;
   onAdd: () => void;
-  onRemove: (project: DesktopProject) => void;
+  /** Right-click on a project. */
+  onContextMenu: (project: DesktopProject, event: MouseEvent) => void;
 }
 
 /**
@@ -183,7 +185,7 @@ export interface ProjectSidebarProps {
  * with the arrow keys moves the focused one), and collapse the sidebar to a rail of monograms. A dot
  * beside each project shows its agents' status (see `projectActivity`).
  */
-export function ProjectSidebar({ projects, selected, overview, collapsed, onToggleCollapsed, onSelect, onOverview, onAdd, onRemove }: ProjectSidebarProps) {
+export function ProjectSidebar({ projects, selected, overview, collapsed, onToggleCollapsed, onSelect, onOverview, onAdd, onContextMenu }: ProjectSidebarProps) {
   const statuses = useAgentStatuses();
   const openProjectId = overview ? null : selected;
   const seen = useSeen(projects, openProjectId, statuses);
@@ -242,6 +244,28 @@ export function ProjectSidebar({ projects, selected, overview, collapsed, onTogg
     arrange(shiftProject(sorted.map((p) => p.id), visible.map((p) => p.id), id, e.key === "ArrowUp" ? -1 : 1));
   };
 
+  // Project > Switch Project… focuses the filter (Return opens the first match); Previous and Next go
+  // up and down the list as it's sorted.
+  const filter = useRef<HTMLInputElement>(null);
+  const [focusFilter, setFocusFilter] = useState(false);
+  useEffect(() => {
+    if (!focusFilter || collapsed) return;
+    setFocusFilter(false);
+    filter.current?.focus();
+    filter.current?.select();
+  }, [focusFilter, collapsed]);
+  const onCommand = useRef<(command: string) => void>(() => {});
+  onCommand.current = (command) => {
+    if (command === "switch-project") {
+      if (collapsed) onToggleCollapsed();
+      setFocusFilter(true);
+    } else if (command === "previous-project" || command === "next-project") {
+      const id = stepProject(sorted.map((p) => p.id), openProjectId, command === "next-project" ? 1 : -1);
+      if (id) onSelect(id);
+    }
+  };
+  useEffect(() => kban.on("menu:command", (command) => onCommand.current(command)), []);
+
   const onSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
       setQuery("");
@@ -281,6 +305,7 @@ export function ProjectSidebar({ projects, selected, overview, collapsed, onTogg
             <label className="desk-search">
               <Search size={12} aria-hidden />
               <input
+                ref={filter}
                 type="text"
                 value={query}
                 placeholder="Filter"
@@ -332,10 +357,7 @@ export function ProjectSidebar({ projects, selected, overview, collapsed, onTogg
               onDragEnd={endDrag}
               onKeyDown={onProjectKeyDown(p.id)}
               onClick={() => onSelect(p.id)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                onRemove(p);
-              }}
+              onContextMenu={(e) => onContextMenu(p, e)}
               title={collapsed ? p.title : p.repoPath}
             >
               {collapsed ? (

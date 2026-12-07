@@ -3,7 +3,7 @@ import { ArrowLeft, Ellipsis, FileText, Plus, Trash2 } from "lucide-react";
 import { LIMITS, type Doc, type Op, type ProjectDocument } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
 import { useReadOnly } from "./lib/readonly";
-import { usePlatform } from "./platform";
+import { useConfirm, usePlatform } from "./platform";
 import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { MarkdownField } from "./Markdown";
 import { Menu, MenuItem, timeAgo, useAutosize } from "./ui";
@@ -124,6 +124,7 @@ function DocumentEditor({
   useAutosize(titleRef, title.value);
   const readOnly = useReadOnly();
   const { navigate } = usePlatform();
+  const confirm = useConfirm();
 
   return (
     <article className="doc-editor">
@@ -145,8 +146,8 @@ function DocumentEditor({
             <MenuItem
               danger
               icon={<Trash2 size={14} />}
-              onSelect={() => {
-                if (!confirm(`Delete “${d.title || "Untitled"}”? This can't be undone.`)) return;
+              onSelect={async () => {
+                if (!(await confirm({ message: `Delete “${d.title || "Untitled"}”?`, detail: "This can't be undone.", confirm: "Delete" }))) return;
                 dispatch({ type: "deleteDocument", id: d.id });
                 navigate(backHref);
               }}

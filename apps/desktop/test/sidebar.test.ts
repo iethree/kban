@@ -14,6 +14,7 @@ import {
   saveSort,
   shiftProject,
   sortProjects,
+  stepProject,
 } from "../src/renderer/sidebar";
 
 const project = (id: string, title: string, repoPath = `/repos/${id}`): DesktopProject => ({ id, title, repoPath, origin: "", hasKey: false, url: "" });
@@ -177,4 +178,15 @@ test("the project shown stays; at startup the remembered one opens; otherwise th
   // The project shown was removed: the first, not the one remembered from the last launch.
   expect(pickProject(list, "gone", "b")).toBe("a");
   expect(pickProject([], null, "b")).toBeNull();
+});
+
+test("Previous and Next Project go round the list; from the all-projects board, to its ends", () => {
+  const ids = ["a", "b", "c"];
+  expect(stepProject(ids, "a", 1)).toBe("b");
+  expect(stepProject(ids, "c", 1)).toBe("a");
+  expect(stepProject(ids, "a", -1)).toBe("c");
+  expect(stepProject(ids, null, 1)).toBe("a");
+  expect(stepProject(ids, null, -1)).toBe("c");
+  expect(stepProject(ids, "gone", 1)).toBe("a");
+  expect(stepProject([], "a", 1)).toBeNull();
 });

@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { Pause, Play, Square } from "lucide-react";
 import type { SupervisorState } from "../ipc/contract";
 import { kban } from "./bridge";
+import { confirmStopSupervisor, liveWorkers } from "./chat/session-menu";
+import { useAgentStatuses } from "./statuses";
 
 const LABEL: Record<SupervisorState["status"], string> = {
   stopped: "Supervisor stopped",
@@ -17,6 +19,7 @@ export function SupervisorControls({ projectId, disabled, onFocus }: { projectId
   const [state, setState] = useState<SupervisorState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const statuses = useAgentStatuses();
 
   useEffect(() => {
     let live = true;
@@ -71,7 +74,9 @@ export function SupervisorControls({ projectId, disabled, onFocus }: { projectId
         type="button"
         className="btn btn-sm btn-ghost"
         disabled={busy || status === "stopped"}
-        onClick={() => void run(() => kban.invoke("supervisor:stop", projectId))}
+        onClick={async () => {
+          if (await confirmStopSupervisor(liveWorkers(statuses, projectId))) void run(() => kban.invoke("supervisor:stop", projectId));
+        }}
         title="Stop the supervisor and its workers"
       >
         <Square size={13} />

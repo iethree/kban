@@ -3,6 +3,7 @@ import { Bot, MessageSquare } from "lucide-react";
 import type { Card } from "@kban/shared/types";
 import type { SessionRecord } from "../../ipc/contract";
 import { kban } from "../bridge";
+import { confirmTakeOver } from "../board-menu";
 import { useAgentStatuses } from "../statuses";
 import { StatusBadge } from "./ChatPanel";
 
@@ -46,7 +47,15 @@ export function CardAgent({ projectId, card, onOpenSession }: { projectId: strin
         </button>
       )}
       {(!latest || state === "idle" || state === "failed") && (
-        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void start(claimedByOther && confirm(`#${card.number} is claimed by ${card.assignee}. Start an agent on it anyway?`))}>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={busy}
+          onClick={async () => {
+            if (claimedByOther && !(await confirmTakeOver(card))) return;
+            void start(claimedByOther);
+          }}
+        >
           <Bot size={13} />
           {latest ? "Start a new agent" : "Start agent"}
         </button>

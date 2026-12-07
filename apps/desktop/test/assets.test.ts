@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolveAsset } from "../src/main/assets";
+import { rendererCsp, resolveAsset } from "../src/main/assets";
 
 const root = "/app/dist/renderer";
 
@@ -19,4 +19,14 @@ test("refuses paths outside the renderer folder and other hosts", () => {
   expect(resolveAsset(root, "app://kban/%2e%2e/%2e%2e/etc/passwd.txt")?.path).toBe(`${root}/etc/passwd.txt`);
   expect(resolveAsset(root, "app://other/index.html")).toBeNull();
   expect(resolveAsset(root, "app://kban/%E0%A4%A.js")).toBeNull();
+});
+
+test("the pages connect nowhere and show images only from the app and the boards' servers", () => {
+  const csp = rendererCsp(["https://kban.example", "https://kban.example/p/x", "http://localhost:8787", "javascript:alert(1)", "not a url"]);
+  const directives = Object.fromEntries(csp.split("; ").map((d) => [d.split(" ")[0], d.split(" ").slice(1)]));
+  expect(directives["img-src"]).toEqual(["'self'", "data:", "https://kban.example", "http://localhost:8787"]);
+  expect(directives["connect-src"]).toEqual(["'self'"]);
+  expect(directives["script-src"]).toEqual(["'self'"]);
+  expect(csp).not.toContain("https:;");
+  expect(directives["object-src"]).toEqual(["'none'"]);
 });

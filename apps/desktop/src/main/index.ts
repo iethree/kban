@@ -1,15 +1,17 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
-import { writeFile } from "node:fs/promises";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
+import { stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ORIGIN } from "@kban/shared/domains";
 import { pathToFileURL } from "node:url";
 import type { DesktopProject, EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
 import type { Op } from "@kban/shared/types";
-import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
+import { APP_ORIGIN, APP_SCHEME, rendererCsp, resolveAsset } from "./assets";
 import { BoardSync, projectGet, projectUpload } from "./board-sync";
 import { migrate } from "./db";
 import { buildMenu } from "./menu";
+import { contextMenuTemplate, textMenuTemplate } from "./context-menu";
+import { shouldReveal } from "./open-path";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { SettingsStore } from "./settings";
 import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
@@ -79,6 +81,7 @@ function broadcast<E extends EventName>(event: E, payload: MainEvents[E]) {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let onMainWindowClosed = () => {};
 let settingsWindow: BrowserWindow | null = null;
 
 /** Links to the web open in the browser; the app never opens other windows or leaves its origin. */
@@ -91,6 +94,16 @@ function keepInApp(win: BrowserWindow) {
     if (isAppUrl(url)) return;
     event.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
+  });
+  // Right-clicks the page leaves alone: the text menu, in fields, on selections and on links.
+  win.webContents.on("context-menu", (_event, params) => {
+    const contents = win.webContents;
+    const template = textMenuTemplate(params, {
+      replaceMisspelling: (word) => contents.replaceMisspelling(word),
+      learnSpelling: (word) => contents.session.addWordToSpellCheckerDictionary(word),
+      copyLink: (url) => clipboard.writeText(url),
+    });
+    if (template.length) Menu.buildFromTemplate(template).popup({ window: win });
   });
 }
 
@@ -145,7 +158,9 @@ function createWindow() {
   });
   mainWindow = win;
   win.on("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow !== win) return;
+    mainWindow = null;
+    onMainWindowClosed();
   });
 
   keepInApp(win);
@@ -166,17 +181,47 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // The boards' servers, which pages may show images from; set once the projects are loaded.
+  let imageOrigins: () => string[] = () => [];
   protocol.handle(APP_SCHEME, (request) => {
     const asset = resolveAsset(RENDERER, request.url);
     if (!asset) return new Response("Not found", { status: 404 });
-    return net.fetch(pathToFileURL(asset.path).toString()).then(
-      (res) => new Response(res.body, { status: res.status, headers: { "Content-Type": asset.type } }),
-    );
+    const headers: Record<string, string> = { "Content-Type": asset.type };
+    if (asset.type.startsWith("text/html")) headers["Content-Security-Policy"] = rendererCsp(imageOrigins());
+    return net.fetch(pathToFileURL(asset.path).toString()).then((res) => new Response(res.body, { status: res.status, headers }));
   });
 
   handle("app:info", () => ({ version: app.getVersion(), platform: process.platform }));
   handle("app:update", () => availableUpdate());
   handle("app:checkForUpdates", () => void checkForUpdates({ manual: true }));
+  // The window the user is working in: the one a renderer's menu or question belongs to.
+  const activeWindow = () => BrowserWindow.getFocusedWindow() ?? mainWindow;
+  handle("app:contextMenu", (items) => {
+    const win = activeWindow();
+    if (!win) return null;
+    return new Promise<string | null>((done) => {
+      let picked: string | null = null;
+      const menu = Menu.buildFromTemplate(contextMenuTemplate(items, (id) => ((picked = id), done(id))));
+      // Electron calls the item's click before the close callback, but leave a moment to be sure.
+      menu.popup({ window: win, callback: () => setTimeout(() => done(picked), 0) });
+    });
+  });
+  handle("app:confirm", async (request) => {
+    const win = activeWindow();
+    const options: Electron.MessageBoxOptions = {
+      type: "warning",
+      message: String(request.message),
+      ...(request.detail ? { detail: String(request.detail) } : {}),
+      buttons: [String(request.confirm), "Cancel"],
+      // Return shouldn't confirm something that can't be taken back.
+      defaultId: request.destructive ? 1 : 0,
+      cancelId: 1,
+      noLink: true,
+    };
+    const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return response === 0;
+  });
+  handle("app:closeWindow", () => activeWindow()?.close());
 
   const db = new DatabaseSync(join(app.getPath("userData"), "kban.db"));
   migrate(db);
@@ -187,6 +232,7 @@ app.whenReady().then(async () => {
   };
   const registry = new ProjectRegistry(db, sealer, process.env.KBAN_ORIGIN || ORIGIN);
   await registry.unsealKeys();
+  imageOrigins = () => [process.env.KBAN_ORIGIN || ORIGIN, ...registry.list().map((p) => p.origin)];
   handle("projects:list", () => registry.list());
   handle("projects:chooseFolder", async () => {
     const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
@@ -545,6 +591,13 @@ app.whenReady().then(async () => {
   handle("app:openPath", async (projectId, path) => {
     const found = await openable(projectId, path);
     if (!found.ok) return found;
+    // Paths come from agents' tool calls: anything macOS would run is shown in the Finder instead.
+    const info = await stat(found.full).catch(() => null);
+    if (!info) return { ok: false, error: "That file isn't there any more." };
+    if (shouldReveal(found.full, { isDirectory: info.isDirectory(), mode: info.mode })) {
+      shell.showItemInFolder(found.full);
+      return { ok: true };
+    }
     const error = await shell.openPath(found.full);
     return error ? { ok: false, error } : { ok: true };
   });
@@ -631,7 +684,9 @@ app.whenReady().then(async () => {
     void children.stopAll().then(() => app.quit());
   });
 
-  buildMenu(() => mainWindow, openSettings);
+  const menu = buildMenu(() => mainWindow, openSettings);
+  onMainWindowClosed = () => menu.reset();
+  handle("app:setMenuState", (patch) => menu.update(patch));
   createWindow();
 
   app.on("activate", () => {

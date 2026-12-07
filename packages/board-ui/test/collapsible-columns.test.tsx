@@ -62,6 +62,12 @@ describe("collapsed columns", () => {
     expect(html).toContain("First card");
   });
 
+  test("columns and cards carry their ids, for the desktop app's context menus", () => {
+    expect(render(true)).toContain('data-column-id="col1"');
+    expect(render(false)).toContain('data-column-id="col1"');
+    expect(render(false)).toContain('data-card-id="a"');
+  });
+
   test("read-only viewers can still collapse columns", () => {
     const html = render(false, true);
     expect(html).toContain('aria-label="Collapse In review"');

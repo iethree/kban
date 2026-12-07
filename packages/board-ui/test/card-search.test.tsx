@@ -33,13 +33,13 @@ const doc = {
   cards: { c1: card(1, "Fix login"), c2: card(2, "Search cards"), c3: card(3, "Login page copy") },
 };
 
-function mount() {
+function mount(openRequest: object | null = null) {
   const opened: string[] = [];
   const pane = document.createElement("div");
   document.body.append(pane);
   const root = createRoot(pane);
   // Contained, so it opens with show(), which happy-dom supports, rather than showModal().
-  act(() => root.render(<CardSearch contained doc={doc} onOpenCard={(id) => opened.push(id)} />));
+  act(() => root.render(<CardSearch contained doc={doc} onOpenCard={(id) => opened.push(id)} openRequest={openRequest} />));
   const key = (init: KeyboardEventInit, target: EventTarget = document.body) =>
     act(() => {
       target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
@@ -91,4 +91,13 @@ test("says so when nothing matches", () => {
   s.type("zzz");
   expect(s.pane.querySelector(".search-empty")?.textContent).toBe("No cards match.");
   s.cleanup();
+});
+
+test("a new open request opens the search, e.g. from the desktop app's Find menu item", () => {
+  const s = mount({});
+  expect(s.input()).not.toBeNull();
+  s.cleanup();
+  const closed = mount(null);
+  expect(closed.input()).toBeNull();
+  closed.cleanup();
 });
