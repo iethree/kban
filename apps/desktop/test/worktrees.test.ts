@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -384,6 +384,26 @@ test("inventory finds card worktrees and branches, strays and folders in the app
   expect(existsSync(join(root, "empty"))).toBe(false);
   expect(readFileSync(join(root, "lost", "notes.txt"), "utf8")).toBe("draft\n");
   expect(existsSync(card.path)).toBe(true);
+});
+
+test("looking at worktrees never locks or rewrites their index, so a landing's rebase there can't collide with it", async () => {
+  // The sweep after one card lands runs while the next card's landing rebases in its worktree. A
+  // plain `git status` refreshes the index under index.lock, and the rebase fails if it finds the lock.
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const card = await trees.create(32, "Card");
+  const root = await trees.root();
+  sh(dir, "worktree", "add", "-q", "--detach", join(root, "detached"), "main");
+  // Files whose timestamps changed but not their contents: status would write fresh stat data.
+  const later = new Date(Date.now() + 60_000);
+  for (const path of [card.path, join(root, "detached")]) utimesSync(join(path, "a.txt"), later, later);
+  const index = (path: string) => readFileSync(sh(path, "rev-parse", "--path-format=absolute", "--git-path", "index"));
+  const before = [index(card.path), index(join(root, "detached"))];
+
+  const found = await trees.inventory();
+  expect(found.find((f) => f.path === card.path)).toMatchObject({ kind: "card", dirty: false });
+  expect(found.find((f) => f.path.endsWith("detached"))).toMatchObject({ kind: "stray", dirty: false });
+  expect([index(card.path), index(join(root, "detached"))]).toEqual(before);
 });
 
 test("tidy keeps a stray with uncommitted changes, or commits on no branch", async () => {

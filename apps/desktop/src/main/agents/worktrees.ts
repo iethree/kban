@@ -10,6 +10,15 @@ export function git(cwd: string, args: string[], timeoutMs = 120_000): Promise<G
   return children.run("git", args, { cwd, timeoutMs, maxBuffer: 16 * 1024 * 1024 });
 }
 
+/**
+ * `git status --porcelain` in `cwd`, without the optional index refresh. A plain status takes the
+ * index lock to save fresh stat data, so a rebase or commit in the same worktree at that moment
+ * fails (a sweep looks at every worktree while another card's landing rebases in its own).
+ */
+function gitStatus(cwd: string): Promise<GitResult> {
+  return git(cwd, ["--no-optional-locks", "status", "--porcelain"]);
+}
+
 async function must(cwd: string, args: string[]): Promise<string> {
   const r = await git(cwd, args);
   if (!r.ok) throw new Error(`git ${args.join(" ")}: ${r.stderr || r.stdout}`);
@@ -201,7 +210,7 @@ export class Worktrees {
   async unlanded(w: Pick<Leftover, "path" | "branch" | "checkedOut">): Promise<Unlanded> {
     const name = w.branch.replace(/^refs\/heads\//, "");
     const count = await must(this.repo, ["rev-list", "--count", `refs/heads/${name}`, "--not", `--exclude=${name}`, "--branches"]);
-    const status = w.checkedOut ? await git(w.path, ["status", "--porcelain"]) : null;
+    const status = w.checkedOut ? await gitStatus(w.path) : null;
     // If git can't read the worktree's status, assume it holds something.
     return { commits: Number(count) || 0, dirty: !!status && (!status.ok || !!status.stdout) };
   }
@@ -285,7 +294,7 @@ export class Worktrees {
 
   /** What a stray holds: uncommitted changes, and, when detached, commits no branch has. */
   private async strayWork(path: string, branch: string | null): Promise<Unlanded> {
-    const status = await git(path, ["status", "--porcelain"]);
+    const status = await gitStatus(path);
     const count = branch ? null : await git(path, ["rev-list", "--count", "HEAD", "--not", "--branches"]);
     return { commits: count ? (count.ok ? Number(count.stdout) || 0 : 1) : 0, dirty: !status.ok || !!status.stdout };
   }
@@ -323,7 +332,7 @@ export class Worktrees {
     }
     let tip: string | null = null;
     if (f.checkedOut && existsSync(f.path)) {
-      const status = await git(f.path, ["status", "--porcelain"]);
+      const status = await gitStatus(f.path);
       if (status.stdout) {
         await must(f.path, ["add", "-A"]);
         const message = ["commit", "--no-verify", "--quiet", "-m", "kban: uncommitted changes, kept when the worktree was deleted"];
@@ -523,7 +532,7 @@ export class LandingQueue {
         message: "A rebase is under way in the worktree. Finish it (resolve the conflicts, git add, git rebase --continue) or undo it (git rebase --abort) first.",
       };
     }
-    const status = await git(w.path, ["status", "--porcelain"]);
+    const status = await gitStatus(w.path);
     if (status.stdout) {
       return { ok: false, reason: "dirty", forWorker: true, message: "The worktree has uncommitted changes. Commit them (one commit for the card) first." };
     }
