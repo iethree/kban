@@ -3,10 +3,11 @@
 # The version is the next patch after the newest desktop-v* tag (apps/desktop/scripts/next-version.ts);
 # raise "version" in apps/desktop/package.json to start a new minor or major series. Each run publishes
 # a GitHub release tagged desktop-v<version>, marked latest, with the dmg, the zip and latest-mac.yml.
-# Installed apps check the repository's latest release every six hours (apps/desktop/src/main/updates.ts).
+# Installed apps check the repository's latest release at launch and every hour, and install it when the
+# user says so (apps/desktop/src/main/updater.ts).
 #
-# Builds are unsigned for now: electron-builder skips signing, and unsigned apps offer the download
-# instead of installing updates themselves. To sign and notarize, give the Package step CSC_LINK,
+# Builds are signed ad hoc for now, so macOS refuses a downloaded copy until its quarantine is removed;
+# updates the app installs itself aren't quarantined. To sign with a Developer ID and notarize, give the Package step CSC_LINK,
 # CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER from secrets
 # (see apps/desktop/scripts/package.ts) and drop CSC_IDENTITY_AUTO_DISCOVERY.
 name: Desktop build
@@ -80,7 +81,7 @@ jobs:
             echo 'xattr -dr com.apple.quarantine /Applications/kban.app'
             echo '```'
             echo
-            echo "Installed copies offer this version within six hours."
+            echo "Installed copies offer this version when they next open, and show it beside Settings within the hour."
             echo
             echo "## Changes"
             echo

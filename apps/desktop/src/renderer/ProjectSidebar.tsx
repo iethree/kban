@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
-import { ArrowDownUp, Check, FolderGit2, LayoutGrid, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from "lucide-react";
-import type { AgentStatus, DesktopProject } from "../ipc/contract";
+import { ArrowDownUp, Check, CircleArrowDown, FolderGit2, LayoutGrid, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from "lucide-react";
+import type { AgentStatus, AvailableUpdate, DesktopProject } from "../ipc/contract";
 import { kban } from "./bridge";
 import { useAgentStatuses } from "./statuses";
 import {
@@ -82,6 +82,33 @@ const DOT_LABEL: Record<Exclude<ProjectActivity, null>, string> = {
 function ActivityDot({ activity }: { activity: ProjectActivity }) {
   if (!activity) return null;
   return <span className={`desk-project-dot is-${activity}`} role="img" aria-label={DOT_LABEL[activity]} title={DOT_LABEL[activity]} />;
+}
+
+/** The newer release the main process last found (it checks hourly), or null. */
+function useAvailableUpdate(): AvailableUpdate | null {
+  const [update, setUpdate] = useState<AvailableUpdate | null>(null);
+  useEffect(() => {
+    let live = true;
+    const off = kban.on("app:update", setUpdate);
+    void kban.invoke("app:update").then((u) => live && setUpdate(u));
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  return update;
+}
+
+/** Beside Settings when there's a newer release: a click offers to install it. */
+function UpdateButton() {
+  const update = useAvailableUpdate();
+  if (!update) return null;
+  const label = `kban ${update.version} is available`;
+  return (
+    <button type="button" className="desk-project desk-update" onClick={() => void kban.invoke("app:checkForUpdates")} aria-label={label} title={`${label}. Click to update.`}>
+      <CircleArrowDown size={15} strokeWidth={1.75} />
+    </button>
+  );
 }
 
 /** The sort menu: a button in the section header and a short list of orders. */
@@ -333,16 +360,19 @@ export function ProjectSidebar({ projects, selected, overview, collapsed, onTogg
             <Plus size={15} strokeWidth={1.75} />
           </button>
         )}
-        <button
-          type="button"
-          className="desk-project"
-          onClick={() => void kban.invoke("settings:open")}
-          aria-label={collapsed ? "Settings" : undefined}
-          title={collapsed ? "Settings" : undefined}
-        >
-          <Settings size={15} strokeWidth={1.75} />
-          {!collapsed && <span>Settings</span>}
-        </button>
+        <div className="desk-settings-row">
+          <button
+            type="button"
+            className="desk-project"
+            onClick={() => void kban.invoke("settings:open")}
+            aria-label={collapsed ? "Settings" : undefined}
+            title={collapsed ? "Settings" : undefined}
+          >
+            <Settings size={15} strokeWidth={1.75} />
+            {!collapsed && <span>Settings</span>}
+          </button>
+          <UpdateButton />
+        </div>
       </div>
     </aside>
   );

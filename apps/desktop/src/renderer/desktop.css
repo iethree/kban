@@ -526,6 +526,25 @@ textarea,
   width: 100%;
 }
 
+/* Settings, and beside it the update icon when there's a newer release. */
+.desk-settings-row {
+  display: flex;
+  gap: 2px;
+}
+
+.desk-sidebar-footer .desk-project.desk-update {
+  flex: none;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+  color: var(--accent);
+}
+
+.desk-sidebar.is-collapsed .desk-settings-row {
+  flex-direction: column;
+  gap: 1px;
+}
+
 /* -- Collapsed sidebar: a rail of monograms ---------------------------------- */
 
 .desk-sidebar.is-collapsed .desk-section {

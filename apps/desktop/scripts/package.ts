@@ -1,16 +1,18 @@
 // Packages the desktop app for macOS: release/kban-<version>-arm64.dmg and .zip. Run from apps/desktop.
 //
 // Signing and notarizing happen when the environment has them (electron-builder reads these):
-//   CSC_LINK / CSC_KEY_PASSWORD, or a "Developer ID Application" identity in the Keychain
+//   CSC_LINK / CSC_KEY_PASSWORD, or CSC_NAME for a "Developer ID Application" identity in the Keychain
 //   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER   (notarization)
-// Without them the build is unsigned: fine on this Mac, but Gatekeeper blocks it elsewhere.
+// Without them the build is signed ad hoc: fine on this Mac, but Gatekeeper blocks it elsewhere. Either
+// way its signature verifies, which the app checks before installing an update (src/main/updates.ts).
 //
 // Where the app looks for updates. Without either, the app never checks.
 //   KBAN_UPDATE_GITHUB=<owner>/<repo>   the repository's latest GitHub release (what CI uses)
-//   KBAN_UPDATE_URL                     a folder holding latest-mac.yml, the zip and the dmg
+//   KBAN_UPDATE_URL                     an https folder holding latest-mac.yml, the zip and the dmg
 // KBAN_VERSION: the version to build (CI sets it from scripts/next-version.ts). Defaults to package.json's.
 import { $ } from "bun";
 import { build, Platform } from "electron-builder";
+import { folderFeed, githubFeed } from "../src/main/build-info";
 import { appIconPng } from "../src/main/icon";
 import { TAG_PREFIX } from "./next-version";
 
@@ -30,7 +32,7 @@ const STAGE = "release/app";
 await $`rm -rf release`;
 await $`mkdir -p ${STAGE}`;
 await $`cp -R dist ${STAGE}/dist`;
-const runtimeDeps = ["@anthropic-ai/claude-agent-sdk", "zod", "electron-updater", "node-pty"];
+const runtimeDeps = ["@anthropic-ai/claude-agent-sdk", "zod", "node-pty"];
 await Bun.write(
   `${STAGE}/package.json`,
   JSON.stringify(
@@ -40,15 +42,9 @@ await Bun.write(
       version,
       description: "Kanban boards with local agents",
       main: "dist/main.cjs",
-      // Read by src/main/updates.ts: macOS installs updates only into signed apps, so an unsigned
-      // build sends people to this link ({version} is the new version) to download it instead.
+      // Where src/main/updater.ts looks for new releases; without it, the app never checks.
       kban: {
-        signed,
-        download: updateGithub
-          ? `https://github.com/${updateGithub}/releases/tag/${TAG_PREFIX}{version}`
-          : updateUrl
-            ? `${updateUrl.replace(/\/$/, "")}/kban-{version}-arm64.dmg`
-            : null,
+        updates: updateGithub ? githubFeed(updateGithub, TAG_PREFIX) : updateUrl ? folderFeed(updateUrl) : null,
       },
       dependencies: Object.fromEntries(await Promise.all(runtimeDeps.map(async (d) => [d, await installed(d)]))),
     },
@@ -69,6 +65,8 @@ for (const size of [16, 32, 128, 256, 512]) {
 await $`iconutil -c icns ${ICONSET} -o ${STAGE}/build/icon.icns`;
 await $`rm -rf ${ICONSET}`;
 
+// electron-builder writes latest-mac.yml (the zip's name and hash, which the app reads) only for a build
+// with somewhere to publish. It never publishes itself: CI uploads the release.
 const [owner, repo] = updateGithub?.split("/") ?? [];
 const publish = updateGithub
   ? [{ provider: "github" as const, owner, repo, releaseType: "release" as const }]
@@ -101,9 +99,10 @@ await build({
     mac: {
       icon: "build/icon.icns",
       category: "public.app-category.developer-tools",
-      hardenedRuntime: true,
-      // Unsigned unless the environment provides an identity (see above).
-      identity: signed ? undefined : null,
+      // The hardened runtime is what notarization needs; an ad hoc signature can't load node-pty under it.
+      hardenedRuntime: signed,
+      // Ad hoc unless the environment provides an identity (see above).
+      identity: signed ? undefined : "-",
       notarize: signed && !!process.env.APPLE_API_KEY,
     },
     dmg: { title: "kban ${version}" },
@@ -113,4 +112,4 @@ await build({
 });
 
 const feed = updateGithub ? `GitHub releases of ${updateGithub}` : updateUrl;
-console.log(`\nBuilt kban ${version} in release/dist-mac (${signed ? "signed" : "unsigned"}${feed ? `, updates from ${feed}` : ", no update feed"}).`);
+console.log(`\nBuilt kban ${version} in release/dist-mac (${signed ? "signed" : "signed ad hoc"}${feed ? `, updates from ${feed}` : ", no update feed"}).`);

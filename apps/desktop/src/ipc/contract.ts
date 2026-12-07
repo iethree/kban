@@ -23,6 +23,10 @@ export type { AgentState, AgentStatus, ConnectionState, EffortLevel, ModelChoice
 /** Calls the renderer can make, as `channel: (args) => result`. Results arrive as promises. */
 export interface MainApi extends TerminalApi, FilesApi, GithubApi {
   "app:info": () => { version: string; platform: string };
+  /** The newer release the last update check found, or null. Changes follow as `app:update`. */
+  "app:update": () => AvailableUpdate | null;
+  /** Checks for updates now and offers to install one; the answer is a dialog. */
+  "app:checkForUpdates": () => void;
   /** What the main window had open when the app last ran, to open it again. */
   "app:workspace": () => Workspace;
   /** Remembers the fields in `patch` for the next launch, and returns the result. */
@@ -225,7 +229,12 @@ export interface MainEvents extends TerminalEvents {
   "supervisor:state": SupervisorState;
   /** Show this session, e.g. after a click on a notification or the menu bar. */
   "app:focusSession": { projectId: string; sessionId: string };
+  /** An update check found a newer release, or (null) found none. */
+  "app:update": AvailableUpdate | null;
 }
+
+/** A newer release of the app than the one running. */
+export type AvailableUpdate = { version: string };
 
 export type MenuCommand = "add-project" | "toggle-sidebar";
 
@@ -235,6 +244,8 @@ export type EventName = keyof MainEvents;
 /** Every channel, so the preload bridge can refuse anything else. */
 export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "app:info",
+  "app:update",
+  "app:checkForUpdates",
   "app:workspace",
   "app:setWorkspace",
   "projects:list", "projects:chooseFolder", "projects:add", "projects:remove",
@@ -279,7 +290,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   ...FILES_CHANNELS,
   ...GITHUB_CHANNELS,
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "agent:status", "supervisor:state", "app:focusSession", "app:toast", ...TERMINAL_EVENTS] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "agent:status", "supervisor:state", "app:focusSession", "app:toast", "app:update", ...TERMINAL_EVENTS] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {

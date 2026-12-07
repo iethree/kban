@@ -1,27 +1,45 @@
 /**
  * What scripts/package.ts records about a packaged build, in the `kban` field of the app's
- * package.json. Builds from before it existed, and runs from source, read as unsigned with no link.
+ * package.json. Builds without it, and runs from source, have no update feed and never check.
  */
 export type BuildInfo = {
-  /** Signed with a Developer ID. macOS installs updates only into signed apps. */
-  signed: boolean;
-  /** Where to download a version by hand; "{version}" stands for the version. */
-  download: string | null;
+  updates: UpdateFeed | null;
 };
+
+/** Where releases are found (see src/main/updates.ts). In the templates, "{version}" stands for a release's version. */
+export type UpdateFeed = {
+  /** The newest release's latest-mac.yml. */
+  latest: string;
+  /** The folder holding a release's files, ending in "/". */
+  files: string;
+  /** A release's page, for people. */
+  page: string;
+};
+
+const https = (value: unknown): value is string => typeof value === "string" && /^https:\/\//.test(value);
 
 export function parseBuildInfo(packageJson: string): BuildInfo {
   try {
-    const field = JSON.parse(packageJson)?.kban;
-    return {
-      signed: field?.signed === true,
-      download: typeof field?.download === "string" && /^https:\/\//.test(field.download) ? field.download : null,
-    };
+    const updates = JSON.parse(packageJson)?.kban?.updates;
+    if (!https(updates?.latest) || !https(updates.files) || !updates.files.endsWith("/") || !https(updates.page)) return { updates: null };
+    return { updates: { latest: updates.latest, files: updates.files, page: updates.page } };
   } catch {
-    return { signed: false, download: null };
+    return { updates: null };
   }
 }
 
-/** The download link for `version`, or null without a template. */
-export function downloadLink(info: BuildInfo, version: string): string | null {
-  return info.download ? info.download.replaceAll("{version}", encodeURIComponent(version)) : null;
+/** The feed for a repository's GitHub releases, tagged `<tagPrefix><version>`. */
+export function githubFeed(repo: string, tagPrefix: string): UpdateFeed {
+  const base = `https://github.com/${repo}/releases`;
+  return {
+    latest: `${base}/latest/download/latest-mac.yml`,
+    files: `${base}/download/${tagPrefix}{version}/`,
+    page: `${base}/tag/${tagPrefix}{version}`,
+  };
+}
+
+/** The feed for a folder holding the newest release's latest-mac.yml, zip and dmg. */
+export function folderFeed(url: string): UpdateFeed {
+  const base = url.replace(/\/?$/, "/");
+  return { latest: `${base}latest-mac.yml`, files: base, page: `${base}kban-{version}-arm64.dmg` };
 }
