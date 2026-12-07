@@ -2208,6 +2208,27 @@ button.gh-card:hover {
   resize: none;
 }
 
+/* In a wide pane, messages keep to a column narrow enough to read, centred; the composer and
+   what's pinned above it line up with them. Padding, not a width, so the log still scrolls at the
+   pane's edge and narrow panes are unchanged. */
+.chat {
+  --chat-measure: 680px;
+  --chat-gutter: calc((100% - var(--chat-measure)) / 2);
+}
+
+.chat-log {
+  padding-inline: max(14px, var(--chat-gutter));
+}
+
+.chat-controls {
+  padding-inline: max(10px, var(--chat-gutter));
+}
+
+.chat-waiting,
+.chat-composer {
+  margin-inline: max(10px, var(--chat-gutter));
+}
+
 .card-agent {
   display: flex;
   flex-direction: column;
