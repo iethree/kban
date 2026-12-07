@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, CodeXml, ExternalLink, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
+import { Bot, CodeXml, ExternalLink, GitPullRequest, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { CodePanel } from "./code/CodePanel";
+import { GithubPanel } from "./github/GithubPanel";
 import { loadPanes, setPane, type Pane, type Panes } from "./panes";
 import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneSplit, type SplitPane } from "./PaneSplit";
@@ -43,6 +44,7 @@ const PANE_BUTTONS = [
   { pane: "chat", label: "agents", icon: Bot },
   { pane: "terminal", label: "the terminal", icon: SquareTerminal },
   { pane: "code", label: "the code", icon: CodeXml },
+  { pane: "github", label: "pull requests", icon: GitPullRequest },
 ] as const;
 
 /** Each pane's narrowest and default widths. The board takes the rest of the window when it's shown. */
@@ -51,9 +53,10 @@ const PANE_SIZES: Record<Pane, Omit<SplitPane, "node">> = {
   chat: { id: "chat", label: "agents", min: 280, width: 380 },
   terminal: { id: "terminal", label: "terminal", min: 260, width: 540 },
   code: { id: "code", label: "code", min: 360, width: 640 },
+  github: { id: "github", label: "pull requests", min: 280, width: 400 },
 };
 
-/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal and code panes. */
+/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal, code and pull request panes. */
 export function ProjectView({
   project,
   view,
@@ -110,6 +113,10 @@ export function ProjectView({
     },
     [showPane],
   );
+  const cardFor = useCallback((number: number) => {
+    const card = Object.values(docRef.current?.cards ?? {}).find((c) => c.number === number);
+    return card ? { id: card.id, title: card.title } : null;
+  }, []);
   const openCardEntry = useMemo(() => {
     if (!doc || !openCardId) return null;
     const card = doc.cards[openCardId];
@@ -282,6 +289,21 @@ export function ProjectView({
         panes.code && {
           ...PANE_SIZES.code,
           node: <CodePanel key={project.id} project={project} onClose={() => showPane("code", false)} />,
+        },
+        panes.github && {
+          ...PANE_SIZES.github,
+          node: (
+            <GithubPanel
+              key={project.id}
+              project={project}
+              onClose={() => showPane("github", false)}
+              cardFor={cardFor}
+              onOpenCard={(id) => {
+                showPane("board", true);
+                openCard(id);
+              }}
+            />
+          ),
         },
           ] as (SplitPane | false)[]).filter((pane): pane is SplitPane => !!pane)}
         />

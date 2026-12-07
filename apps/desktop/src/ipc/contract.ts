@@ -10,6 +10,7 @@ import type { PlanUsage } from "./usage";
 import type { Subagent } from "./subagents";
 import { TERMINAL_CHANNELS, TERMINAL_EVENTS, type TerminalApi, type TerminalEvents } from "./terminal";
 import { FILES_CHANNELS, type FilesApi } from "./files";
+import { GITHUB_CHANNELS, type GithubApi } from "./github";
 
 export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
 
@@ -19,7 +20,7 @@ export type { ConnectionState, EffortLevel, ModelChoice, PlanUsage };
  */
 
 /** Calls the renderer can make, as `channel: (args) => result`. Results arrive as promises. */
-export interface MainApi extends TerminalApi, FilesApi {
+export interface MainApi extends TerminalApi, FilesApi, GithubApi {
   "app:info": () => { version: string; platform: string };
   /** What the main window had open when the app last ran, to open it again. */
   "app:workspace": () => Workspace;
@@ -137,6 +138,8 @@ export interface WorkspacePanes {
   terminal: boolean;
   /** Browse and read the repository's files. */
   code: boolean;
+  /** The open pull requests for the repository's branches. */
+  github: boolean;
 }
 
 /** What the main window has open, kept in the main process so the next launch opens it again. */
@@ -260,6 +263,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "app:openInVSCode",
   ...TERMINAL_CHANNELS,
   ...FILES_CHANNELS,
+  ...GITHUB_CHANNELS,
 ] satisfies InvokeChannel[];
 export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "supervisor:state", "app:focusSession", ...TERMINAL_EVENTS] satisfies EventName[];
 

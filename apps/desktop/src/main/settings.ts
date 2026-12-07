@@ -43,9 +43,9 @@ export const EMPTY_WORKSPACE: Workspace = { projectId: null, overview: false, pa
 function normalizePanes(raw: unknown): WorkspacePanes | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  const panes = { board: r.board === true, chat: r.chat === true, terminal: r.terminal === true, code: r.code === true };
+  const panes = { board: r.board === true, chat: r.chat === true, terminal: r.terminal === true, code: r.code === true, github: r.github === true };
   // A project is never blank: with nothing else shown, show the board.
-  return panes.board || panes.chat || panes.terminal || panes.code ? panes : { ...panes, board: true };
+  return panes.board || panes.chat || panes.terminal || panes.code || panes.github ? panes : { ...panes, board: true };
 }
 
 /** A workspace from storage or the window, with anything missing or malformed taken from `base`. */

@@ -89,21 +89,22 @@ test("the workspace starts empty, and remembers the project, overview and panes"
   const { settings } = store();
   expect(settings.workspace()).toEqual({ projectId: null, overview: false, panes: null });
   settings.setWorkspace({ projectId: "p1" });
-  settings.setWorkspace({ panes: { board: true, chat: false, terminal: true, code: false } });
-  expect(settings.workspace()).toEqual({ projectId: "p1", overview: false, panes: { board: true, chat: false, terminal: true, code: false } });
-  expect(settings.setWorkspace({ overview: true, projectId: null })).toEqual({ projectId: null, overview: true, panes: { board: true, chat: false, terminal: true, code: false } });
+  settings.setWorkspace({ panes: { board: true, chat: false, terminal: true, code: false, github: false } });
+  expect(settings.workspace()).toEqual({ projectId: "p1", overview: false, panes: { board: true, chat: false, terminal: true, code: false, github: false } });
+  expect(settings.setWorkspace({ overview: true, projectId: null })).toEqual({ projectId: null, overview: true, panes: { board: true, chat: false, terminal: true, code: false, github: false } });
 });
 
 test("a malformed workspace falls back to what was there", () => {
-  const base = { projectId: "p1", overview: true, panes: { board: false, chat: true, terminal: false, code: false } };
+  const base = { projectId: "p1", overview: true, panes: { board: false, chat: true, terminal: false, code: false, github: false } };
   expect(normalizeWorkspace({ projectId: 7, overview: "yes" }, base)).toEqual({ ...base, projectId: null });
   expect(normalizeWorkspace({}, base)).toEqual(base);
   // Hiding every pane shows the board again.
-  expect(normalizeWorkspace({ panes: { board: false, chat: false, terminal: false, code: false } }).panes).toEqual({ board: true, chat: false, terminal: false, code: false });
+  expect(normalizeWorkspace({ panes: { board: false, chat: false, terminal: false, code: false, github: false } }).panes).toEqual({ board: true, chat: false, terminal: false, code: false, github: false });
   expect(normalizeWorkspace({ panes: "all" }, base).panes).toBeNull();
   // The code pane alone is enough; panes saved before it existed don't show it.
-  expect(normalizeWorkspace({ panes: { code: true } }).panes).toEqual({ board: false, chat: false, terminal: false, code: true });
-  expect(normalizeWorkspace({ panes: { board: true, chat: true, terminal: false } }).panes).toEqual({ board: true, chat: true, terminal: false, code: false });
+  expect(normalizeWorkspace({ panes: { code: true } }).panes).toEqual({ board: false, chat: false, terminal: false, code: true, github: false });
+  expect(normalizeWorkspace({ panes: { github: true } }).panes).toEqual({ board: false, chat: false, terminal: false, code: false, github: true });
+  expect(normalizeWorkspace({ panes: { board: true, chat: true, terminal: false } }).panes).toEqual({ board: true, chat: true, terminal: false, code: false, github: false });
 });
 
 test("an unreadable stored workspace is empty", () => {

@@ -29,6 +29,7 @@ import { registerTerminals } from "./terminal-ipc";
 import { pathInside, vscodeUrl } from "./editor";
 import { registerFiles } from "./files";
 import { subagentsOf } from "../ipc/subagents";
+import { registerGithub } from "./github";
 import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -197,6 +198,7 @@ app.whenReady().then(async () => {
     initDir: join(app.getPath("userData"), "shell-init"),
   });
   registerFiles({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
+  registerGithub({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
 
   // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
   let boardConnected: (projectId: string) => void = () => {};
