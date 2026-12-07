@@ -290,9 +290,15 @@ textarea,
   background: var(--state-failed);
 }
 
+/* Running: the board's dot-matrix equalizer (`.run-eq`, from board-ui) in place of the dot. It stands still
+   under reduced motion (see board-ui's reduced-motion rules). */
 .desk-project .desk-project-dot.is-running {
-  background: var(--state-running);
-  animation: desk-pulse 1.6s ease-in-out infinite;
+  display: inline-flex;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  border-radius: 0;
+  background: none;
 }
 
 .desk-project .desk-project-dot.is-unseen {
@@ -586,6 +592,12 @@ textarea,
   top: -2px;
   right: -2px;
   margin: 0;
+}
+
+/* The equalizer is wider than the dot: hang it off the corner, clear of the letters. */
+.desk-project-monogram .desk-project-dot.is-running {
+  top: -4px;
+  right: -7px;
 }
 
 /* -- Settings ---------------------------------------------------------------- */
@@ -2394,8 +2406,7 @@ p.chat-empty {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .desk-toast,
-  .desk-project .desk-project-dot.is-running {
+  .desk-toast {
     animation: none;
   }
 }

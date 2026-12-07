@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { ArrowDownUp, Check, CircleArrowDown, FolderGit2, LayoutGrid, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, X } from "lucide-react";
 import type { AgentStatus, AvailableUpdate, DesktopProject } from "../ipc/contract";
+import { ActivityDot, DOT_LABEL } from "./ActivityDot";
 import { kban } from "./bridge";
 import { useAgentStatuses } from "./statuses";
 import {
@@ -21,7 +22,6 @@ import {
   shiftProject,
   sortProjects,
   stepProject,
-  type ProjectActivity,
   type ProjectSort,
 } from "./sidebar";
 
@@ -71,18 +71,6 @@ function useSeen(projects: DesktopProject[] | null, openProjectId: string | null
     }
   }, [statuses, openProjectId, seen, mark]);
   return seen;
-}
-
-const DOT_LABEL: Record<Exclude<ProjectActivity, null>, string> = {
-  "needs-you": "An agent needs you",
-  failed: "An agent failed",
-  running: "Agents working",
-  unseen: "Finished work you haven't seen",
-};
-
-function ActivityDot({ activity }: { activity: ProjectActivity }) {
-  if (!activity) return null;
-  return <span className={`desk-project-dot is-${activity}`} role="img" aria-label={DOT_LABEL[activity]} title={DOT_LABEL[activity]} />;
 }
 
 /** The newer release the main process last found (it checks hourly), or null. */
