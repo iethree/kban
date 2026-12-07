@@ -31,6 +31,7 @@ import { vscodeUrl } from "./editor";
 import { FilesError, registerFiles, resolveOpenable, tempRoots } from "./files";
 import { subagentsOf } from "../ipc/subagents";
 import { registerGithub } from "./github";
+import { registerWorktrees } from "./worktrees-ipc";
 import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -409,6 +410,17 @@ app.whenReady().then(async () => {
     hasKey: (id) => registry.key(id) !== null,
     agentName: "claude",
     mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
+  });
+  registerWorktrees({
+    handle,
+    workers,
+    projectIds: () => registry.list().map((p) => p.id),
+    confirm: async ({ message, detail }) => {
+      const options = { type: "warning" as const, message, detail, buttons: ["Delete", "Cancel"], defaultId: 1, cancelId: 1 };
+      const win = BrowserWindow.getFocusedWindow();
+      return (await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options))).response === 0;
+    },
+    trash: (path) => shell.trashItem(path),
   });
   // Landings a crash or quit cut short are finished or undone before anything else lands.
   void workers.recoverLandings().catch((err) => console.warn("kban: recovering landings failed:", err));

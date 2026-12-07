@@ -350,3 +350,154 @@ test("on start, a landing that reached the target is kept; others, and ones whos
   expect(sh(dir, "rev-parse", "main")).toBe(landedHead);
   expect(sh(notYet.path, "rev-parse", "HEAD")).toBe(notYetHead);
 });
+
+test("inventory finds card worktrees and branches, strays and folders in the app's folder", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const card = await trees.create(30, "Card");
+  const branchOnly = await trees.create(31, "Branch only");
+  commitIn(branchOnly.path, "a.txt", "one\nmore\n", "card work");
+  sh(dir, "worktree", "remove", branchOnly.path);
+  const root = await trees.root();
+  sh(dir, "worktree", "add", "-q", "--detach", join(root, "detached"), "main");
+  sh(dir, "worktree", "add", "-q", "-b", "mine", join(root, "on-mine"), "main");
+  mkdirSync(join(root, "empty"));
+  mkdirSync(join(root, "lost"));
+  writeFileSync(join(root, "lost", "notes.txt"), "draft\n");
+
+  const found = await trees.inventory();
+  const by = (path: string) => found.find((f) => f.path.endsWith(path));
+  expect(by(card.path.split("/").pop()!)).toMatchObject({ kind: "card", cardNumber: 30, checkedOut: true, commits: 0, dirty: false });
+  expect(found.find((f) => f.branch === branchOnly.branch)).toMatchObject({ kind: "card", cardNumber: 31, checkedOut: false, commits: 1 });
+  expect(by("detached")).toMatchObject({ kind: "stray", branch: null, checkedOut: true, commits: 0, dirty: false });
+  expect(by("on-mine")).toMatchObject({ kind: "stray", branch: "mine", checkedOut: true });
+  expect(by("empty")).toMatchObject({ kind: "folder", dirty: false });
+  expect(by("lost")).toMatchObject({ kind: "folder", dirty: true });
+  expect(found).toHaveLength(6);
+
+  // A sweep that keeps the cards tidies what holds nothing: the strays and the empty folder.
+  const kept = await trees.sweep((n) => n !== null);
+  expect(kept.map((f) => f.path.split("/").pop())).toEqual(["lost"]);
+  expect(existsSync(join(root, "detached"))).toBe(false);
+  expect(existsSync(join(root, "on-mine"))).toBe(false);
+  expect(sh(dir, "branch", "--list", "mine")).toContain("mine");
+  expect(existsSync(join(root, "empty"))).toBe(false);
+  expect(readFileSync(join(root, "lost", "notes.txt"), "utf8")).toBe("draft\n");
+  expect(existsSync(card.path)).toBe(true);
+});
+
+test("tidy keeps a stray with uncommitted changes, or commits on no branch", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const root = await trees.root();
+  mkdirSync(root, { recursive: true });
+  sh(dir, "worktree", "add", "-q", "--detach", join(root, "committed"), "main");
+  commitIn(join(root, "committed"), "a.txt", "one\ndetached\n", "detached work");
+  sh(dir, "worktree", "add", "-q", "--detach", join(root, "dirty"), "main");
+  writeFileSync(join(root, "dirty", "new.txt"), "x\n");
+
+  const found = await trees.inventory();
+  expect(found.map((f) => [f.path.split("/").pop(), f.commits, f.dirty])).toEqual([
+    ["committed", 1, false],
+    ["dirty", 0, true],
+  ]);
+  for (const f of found) await trees.tidy(f);
+  expect(existsSync(join(root, "committed"))).toBe(true);
+  expect(existsSync(join(root, "dirty", "new.txt"))).toBe(true);
+});
+
+test("deleting a worktree with unlanded work archives its commits and uncommitted changes first", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const w = await trees.create(40, "Abandoned");
+  commitIn(w.path, "a.txt", "one\nabandoned\n", "abandoned work");
+  writeFileSync(join(w.path, "draft.txt"), "draft\n");
+  const [found] = await trees.inventory();
+  expect(found).toMatchObject({ commits: 1, dirty: true });
+
+  const ref = await trees.deleteArchived(found!, 1_700_000_000_000);
+  expect(ref).toBe("refs/kban/archive/40-abandoned-1700000000000");
+  expect(existsSync(w.path)).toBe(false);
+  expect(sh(dir, "branch", "--list", "kban/*")).toBe("");
+  expect(sh(dir, "log", "--format=%s", "-2", ref!).split("\n")).toEqual(["kban: uncommitted changes, kept when the worktree was deleted", "abandoned work"]);
+  expect(sh(dir, "show", `${ref}:draft.txt`)).toBe("draft");
+  expect(await trees.archives()).toEqual([{ ref: ref!, name: "40-abandoned", at: 1_700_000_000_000 }]);
+  expect(sh(dir, "status", "--porcelain")).toBe("");
+});
+
+test("deleting work that some branch has keeps no archive; a branch with no worktree is archived too", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const landed = await trees.create(41, "Landed");
+  commitIn(landed.path, "a.txt", "one\nlanded\n", "landed work");
+  sh(dir, "merge", "-q", "--ff-only", landed.branch);
+  const alone = await trees.create(42, "Alone");
+  commitIn(alone.path, "b.txt", "bee\nalone\n", "alone work");
+  sh(dir, "worktree", "remove", alone.path);
+
+  const found = await trees.inventory();
+  expect(await trees.deleteArchived(found.find((f) => f.cardNumber === 41)!)).toBeNull();
+  const ref = await trees.deleteArchived(found.find((f) => f.cardNumber === 42)!, 5);
+  expect(ref).toBe("refs/kban/archive/42-alone-5");
+  expect(sh(dir, "log", "--format=%s", "-1", ref!)).toBe("alone work");
+  expect(sh(dir, "branch", "--list", "kban/*")).toBe("");
+});
+
+test("deleting a folder git doesn't know moves it to the trash", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const root = await trees.root();
+  mkdirSync(join(root, "lost"), { recursive: true });
+  writeFileSync(join(root, "lost", "notes.txt"), "draft\n");
+  const trashed: string[] = [];
+  const [found] = await trees.inventory();
+  expect(await trees.deleteArchived(found!, 1, async (p) => void trashed.push(p))).toBeNull();
+  expect(trashed).toEqual([found!.path]);
+});
+
+test("archived work is pruned once it's older than the limit", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const head = sh(dir, "rev-parse", "HEAD");
+  sh(dir, "update-ref", "refs/kban/archive/1-old-1000", head);
+  sh(dir, "update-ref", "refs/kban/archive/2-new-9000", head);
+  expect(await trees.pruneArchives(5000, 10_000)).toEqual(["refs/kban/archive/1-old-1000"]);
+  expect((await trees.archives()).map((a) => a.name)).toEqual(["2-new"]);
+});
+
+test("a card branch the user checked out elsewhere is left alone", async () => {
+  const dir = repo();
+  const trees = new Worktrees(dir);
+  const w = await trees.create(43, "Elsewhere");
+  sh(dir, "worktree", "remove", w.path);
+  const mine = `${dir}-mine`;
+  dirs.push(mine);
+  sh(dir, "worktree", "add", "-q", mine, w.branch);
+
+  const [found] = await trees.inventory();
+  expect(found).toMatchObject({ kind: "card", elsewhere: true, commits: 0, dirty: false });
+  await trees.sweep(() => false);
+  expect(existsSync(mine)).toBe(true);
+  await expect(trees.deleteArchived(found!)).rejects.toThrow("outside the app's worktrees");
+});
+
+test("the app's records of worktrees: made, last used, landed, forgotten", () => {
+  let now = 100;
+  const db = new Database(":memory:");
+  migrate(db);
+  const store = new SessionStore(db, () => now);
+  const w = { repo: "/r", branch: "kban/1-a", projectId: "p1", cardId: "c1", cardNumber: 1, path: "/r/.git/kban-worktrees/1-a", target: "main" };
+  store.trackWorktree(w);
+  now = 200;
+  store.touchWorktree("/r", "kban/1-a");
+  expect(store.trackedWorktrees("/r")).toEqual([{ ...w, createdAt: 100, lastUsedAt: 200, landedAt: null, landedCommit: null }]);
+  now = 300;
+  store.worktreeLanded("/r", "kban/1-a", "abc");
+  expect(store.trackedWorktrees()[0]).toMatchObject({ createdAt: 100, lastUsedAt: 300, landedAt: 300, landedCommit: "abc" });
+  // Picked up again for another run: it's no longer landed, and keeps when it was made.
+  now = 400;
+  store.trackWorktree(w);
+  expect(store.trackedWorktrees()[0]).toMatchObject({ createdAt: 100, lastUsedAt: 400, landedAt: null });
+  store.forgetWorktree("/r", "kban/1-a");
+  expect(store.trackedWorktrees()).toEqual([]);
+});

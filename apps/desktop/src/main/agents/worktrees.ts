@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { slugify } from "@kban/shared/urls";
 import { children, type ChildProcesses, type RunResult } from "./processes";
 
@@ -43,9 +43,39 @@ export interface Leftover {
   checkedOut: boolean;
 }
 
-const hasWork = (u: Unlanded) => u.commits > 0 || u.dirty;
+/**
+ * Something in the repository that the app made for a card, or left in its worktrees folder:
+ * - "card": a kban/<number>-<slug> branch, with its worktree when it's checked out;
+ * - "stray": a git worktree in the app's folder that isn't on a card branch (detached, or on a
+ *   branch the app didn't make);
+ * - "folder": a folder in the app's folder that git doesn't know as a worktree.
+ */
+export interface Found extends Unlanded {
+  kind: "card" | "stray" | "folder";
+  path: string;
+  /** Null for a detached stray or a folder. */
+  branch: string | null;
+  cardNumber: number | null;
+  /** A git worktree at `path` (always false for a folder). */
+  checkedOut: boolean;
+  /** Checked out outside the app's worktrees folder (by the user): the app leaves it alone. */
+  elsewhere?: boolean;
+}
 
-function samePath(a: string, b: string): boolean {
+/** Work kept under refs/kban/archive/ when a worktree holding unlanded work was deleted. */
+export interface Archived {
+  ref: string;
+  /** The branch or folder it came from, without kban/. */
+  name: string;
+  /** When it was archived. */
+  at: number;
+}
+
+export const ARCHIVE_PREFIX = "refs/kban/archive/";
+
+export const hasWork = (u: Unlanded) => u.commits > 0 || u.dirty;
+
+export function samePath(a: string, b: string): boolean {
   const real = (p: string) => {
     try {
       return realpathSync(p);
@@ -54,6 +84,27 @@ function samePath(a: string, b: string): boolean {
     }
   };
   return a === b || real(a) === real(b);
+}
+
+function isEmpty(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `path` is in the folder `root` (not `root` itself), comparing real paths. */
+function inside(path: string, root: string): boolean {
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  for (const [p, r] of [[path, root], [real(path), real(root)]] as const) if (p.startsWith(r.endsWith("/") ? r : `${r}/`)) return true;
+  return false;
 }
 
 /**
@@ -73,7 +124,8 @@ export class Worktrees {
     return r.ok ? r.stdout : null;
   }
 
-  private async root(): Promise<string> {
+  /** The folder the app's worktrees live in, inside the repository's .git folder. */
+  async root(): Promise<string> {
     const commonDir = resolve(this.repo, await must(this.repo, ["rev-parse", "--git-common-dir"]));
     return join(commonDir, "kban-worktrees");
   }
@@ -172,17 +224,151 @@ export class Worktrees {
   }
 
   /**
-   * Discards (as above) every card worktree for which `keep(cardNumber)` is false. Returns the ones
-   * that hold work that hasn't landed, which were kept.
+   * Discards (as above) every card worktree for which `keep` is false, and tidies strays and
+   * folders in the app's worktrees folder (see `tidy`) unless `keep` says otherwise (its card
+   * number is null for those). Returns the ones that hold work that hasn't landed, which were kept.
    */
-  async sweep(keep: (cardNumber: number) => boolean): Promise<(Leftover & Unlanded)[]> {
-    const kept: (Leftover & Unlanded)[] = [];
-    for (const leftover of await this.leftovers()) {
-      if (keep(leftover.cardNumber)) continue;
-      const work = await this.discard(leftover);
-      if (hasWork(work)) kept.push({ ...leftover, ...work });
+  async sweep(keep: (cardNumber: number | null, found: Found) => boolean): Promise<Found[]> {
+    const kept: Found[] = [];
+    for (const found of await this.inventory()) {
+      if (keep(found.cardNumber, found)) continue;
+      const work = await this.tidy(found);
+      if (hasWork(work)) kept.push({ ...found, ...work });
     }
     return kept;
+  }
+
+  /**
+   * Everything the app made in the repository: card branches and their worktrees (as `leftovers`),
+   * and strays and folders in its worktrees folder that aren't a card's (see Found), each with
+   * what it holds that hasn't landed.
+   */
+  async inventory(): Promise<Found[]> {
+    const found: Found[] = [];
+    const root = await this.root();
+    for (const leftover of await this.leftovers()) {
+      const elsewhere = leftover.checkedOut && !inside(leftover.path, root);
+      found.push({ kind: "card", ...leftover, ...(await this.unlanded(leftover)), ...(elsewhere ? { elsewhere } : {}) });
+    }
+    const known: string[] = [];
+    for (const entry of await this.list()) {
+      known.push(entry.path);
+      if (!inside(entry.path, root)) continue;
+      if (entry.branch && found.some((f) => f.branch === entry.branch)) continue;
+      found.push({ kind: "stray", path: entry.path, branch: entry.branch, cardNumber: null, checkedOut: true, ...(await this.strayWork(entry.path, entry.branch)) });
+    }
+    let names: string[] = [];
+    try {
+      names = readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name);
+    } catch {}
+    for (const name of names) {
+      const path = join(root, name);
+      if (known.some((k) => samePath(k, path))) continue;
+      // Uncommitted files git can't reach any more, unless the folder is empty.
+      found.push({ kind: "folder", path, branch: null, cardNumber: null, checkedOut: false, commits: 0, dirty: !isEmpty(path) });
+    }
+    return found;
+  }
+
+  /** The repository's worktrees from `git worktree list`, after pruning ones whose folder is gone. */
+  private async list(): Promise<{ path: string; branch: string | null }[]> {
+    await git(this.repo, ["worktree", "prune"]);
+    const entries: { path: string; branch: string | null }[] = [];
+    for (const line of (await must(this.repo, ["worktree", "list", "--porcelain"])).split("\n")) {
+      if (line.startsWith("worktree ")) entries.push({ path: line.slice("worktree ".length), branch: null });
+      else if (line.startsWith("branch refs/heads/") && entries.length) entries.at(-1)!.branch = line.slice("branch refs/heads/".length);
+    }
+    return entries;
+  }
+
+  /** What a stray holds: uncommitted changes, and, when detached, commits no branch has. */
+  private async strayWork(path: string, branch: string | null): Promise<Unlanded> {
+    const status = await git(path, ["status", "--porcelain"]);
+    const count = branch ? null : await git(path, ["rev-list", "--count", "HEAD", "--not", "--branches"]);
+    return { commits: count ? (count.ok ? Number(count.stdout) || 0 : 1) : 0, dirty: !status.ok || !!status.stdout };
+  }
+
+  /**
+   * Removes what `f` is if nothing would be lost (see `discard` for card branches): a stray with
+   * no uncommitted changes or commits of its own, an empty folder. Returns what was kept.
+   */
+  async tidy(f: Found): Promise<Unlanded> {
+    if (f.elsewhere) return { commits: f.commits, dirty: f.dirty };
+    if (f.kind === "card" && f.branch) return this.discard({ ...f, branch: f.branch });
+    if (f.kind === "folder") {
+      if (!isEmpty(f.path)) return { commits: 0, dirty: true };
+      rmSync(f.path, { recursive: true, force: true });
+      return { commits: 0, dirty: false };
+    }
+    const work = await this.strayWork(f.path, f.branch);
+    if (hasWork(work)) return work;
+    await git(this.repo, ["worktree", "remove", "--force", f.path]);
+    await git(this.repo, ["worktree", "prune"]);
+    return work;
+  }
+
+  /**
+   * Deletes what `f` is even though it holds work that hasn't landed, keeping that work under
+   * refs/kban/archive/<name>-<time> (uncommitted changes are committed there first), so it can be
+   * got back until `pruneArchives` drops it. A folder git doesn't know goes to `trash`. Returns the
+   * archive ref, or null when there was nothing to keep. Only for the user's explicit choice.
+   */
+  async deleteArchived(f: Found, now = Date.now(), trash: (path: string) => Promise<void> = async (p) => rmSync(p, { recursive: true, force: true })): Promise<string | null> {
+    if (f.elsewhere) throw new Error(`${f.branch} is checked out at ${f.path}, outside the app's worktrees. Switch that checkout to another branch first.`);
+    if (f.kind === "folder") {
+      if (existsSync(f.path)) await trash(f.path);
+      return null;
+    }
+    let tip: string | null = null;
+    if (f.checkedOut && existsSync(f.path)) {
+      const status = await git(f.path, ["status", "--porcelain"]);
+      if (status.stdout) {
+        await must(f.path, ["add", "-A"]);
+        const message = ["commit", "--no-verify", "--quiet", "-m", "kban: uncommitted changes, kept when the worktree was deleted"];
+        // Without a git identity configured, as the app.
+        if (!(await git(f.path, message)).ok) await must(f.path, ["-c", "user.name=kban", "-c", "user.email=kban@localhost", ...message]);
+      }
+      const head = await git(f.path, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+      if (head.ok) tip = head.stdout;
+    } else if (f.branch) {
+      tip = await must(this.repo, ["rev-parse", `refs/heads/${f.branch}`]);
+    }
+    // Kept only when no branch that stays has it, so landed work isn't archived as clutter.
+    let ref: string | null = null;
+    if (tip && Number(await must(this.repo, ["rev-list", "--count", tip, "--not", ...(f.kind === "card" && f.branch ? [`--exclude=${f.branch}`] : []), "--branches"]))) {
+      const name = (f.branch ?? basename(f.path)).replace(/^kban\//, "").replace(/[^\w.-]+/g, "-");
+      ref = `${ARCHIVE_PREFIX}${name}-${now}`;
+      await must(this.repo, ["update-ref", ref, tip]);
+    }
+    if (f.checkedOut) {
+      await git(this.repo, ["worktree", "remove", "--force", f.path]);
+      await git(this.repo, ["worktree", "prune"]);
+    }
+    if (f.kind === "card" && f.branch) await git(this.repo, ["branch", "-D", f.branch]);
+    return ref;
+  }
+
+  /** Work kept by `deleteArchived`, newest first. */
+  async archives(): Promise<Archived[]> {
+    const refs = (await must(this.repo, ["for-each-ref", "--format=%(refname)", ARCHIVE_PREFIX])).split("\n").filter(Boolean);
+    return refs
+      .map((ref) => {
+        const m = /^(.*)-(\d+)$/.exec(ref.slice(ARCHIVE_PREFIX.length));
+        return { ref, name: m?.[1] ?? ref.slice(ARCHIVE_PREFIX.length), at: Number(m?.[2] ?? 0) };
+      })
+      .sort((a, b) => b.at - a.at);
+  }
+
+  /** Drops archived work older than `maxAgeMs`. Returns the refs dropped. */
+  async pruneArchives(maxAgeMs: number, now = Date.now()): Promise<string[]> {
+    const dropped: string[] = [];
+    for (const a of await this.archives()) {
+      if (now - a.at <= maxAgeMs) continue;
+      if ((await git(this.repo, ["update-ref", "-d", a.ref])).ok) dropped.push(a.ref);
+    }
+    return dropped;
   }
 
   /** Deletes the worktree and its branch, whatever is in them: only for work that has landed. */

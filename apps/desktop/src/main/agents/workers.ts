@@ -6,7 +6,9 @@ import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { BudgetError, RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord, SessionStore } from "./store";
-import { LandingQueue, Worktrees, type LandResult, type Worktree } from "./worktrees";
+import { ARCHIVE_DAYS, type CleanUpResult, type DeleteWorktreeResult, type ProjectWorktrees, type WorktreeView } from "../../ipc/worktrees";
+import { describeWorktree, keptBecause, worktreeId } from "./worktree-views";
+import { hasWork, LandingQueue, samePath, Worktrees, type Found, type LandResult, type Worktree } from "./worktrees";
 
 /** What a worker can do on the board, as MCP tools. Each returns the text the agent sees. */
 export interface BoardToolHandlers {
@@ -284,6 +286,7 @@ export class CardWorkers {
       const inColumn = deps.board.doc(projectId)?.columns.find((c) => c.cardIds.includes(cardId));
       if (progress && inColumn && inColumn.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
       deps.sessions.setWorktree(session.id, worktree);
+      deps.sessions.trackWorktree({ repo: project.repoPath, projectId, cardId, cardNumber: card.number, path: worktree.path, branch: worktree.branch, target: worktree.target });
       wiring.bind(session.id);
       return session;
     } finally {
@@ -306,6 +309,10 @@ export class CardWorkers {
     if (failed && failed.id !== session.id) this.deps.runtime.stop(failed.id);
     const settings = this.deps.settings(session.projectId);
     const worktree = this.deps.sessions.worktree(session.id);
+    if (worktree && !existsSync(worktree.path)) {
+      throw new RuntimeError("This worker's worktree has been cleaned up. Start the card again for a new one.");
+    }
+    if (worktree) this.deps.sessions.touchWorktree(project.repoPath, worktree.branch);
     const wiring = this.wiring(project, session.cardId, worktree, settings);
     wiring.bind(session.id);
     return this.deps.runtime.start({
@@ -343,22 +350,137 @@ export class CardWorkers {
     const { deps } = this;
     const project = deps.project(projectId);
     if (!project || !deps.board.online(projectId) || !deps.board.doc(projectId)?.initialized) return;
+    const trees = new Worktrees(project.repoPath);
     // Worked out for each worktree as it comes, so a card started meanwhile keeps its worktree.
-    const keep = (cardNumber: number) => {
+    const keep = (cardNumber: number | null, found: Found) => {
       const doc = deps.board.doc(projectId);
-      if (!doc) return true;
+      if (!doc || this.inUse(projectId, found)) return true;
+      if (cardNumber === null) return false;
       const done = doneColumnOf(doc.columns);
       const card = Object.values(doc.cards).find((c) => c.number === cardNumber);
-      if (card && !done?.cardIds.includes(card.id)) return true;
-      return this.liveWorkers(projectId).some((s) => {
-        const branch = deps.sessions.worktree(s.id)?.branch;
-        return (card && s.cardId === card.id) || (branch && cardNumberOf(branch) === cardNumber);
-      });
+      return !!card && !done?.cardIds.includes(card.id);
     };
-    await new Worktrees(project.repoPath).sweep(keep);
+    await trees.sweep(keep);
+    await this.forgetGone(projectId, trees);
+  }
+
+  /**
+   * After worktrees were removed: forgets the sessions' and the app's records of ones that are gone
+   * (known but missing on disk, with no branch left), and drops archived work past its time.
+   */
+  private async forgetGone(projectId: string, trees: Worktrees) {
+    const { deps } = this;
+    const repo = deps.project(projectId)?.repoPath;
+    if (!repo) return;
     for (const row of deps.sessions.worktreesOf(projectId)) {
       if (!existsSync(row.path) && !deps.runtime.isLive(row.sessionId)) deps.sessions.setWorktree(row.sessionId, null);
     }
+    const branches = new Set((await trees.leftovers()).map((l) => l.branch));
+    for (const t of deps.sessions.trackedWorktrees(repo)) {
+      if (!branches.has(t.branch) && !existsSync(t.path)) deps.sessions.forgetWorktree(repo, t.branch);
+    }
+    await trees.pruneArchives(ARCHIVE_DAYS * 24 * 60 * 60_000);
+  }
+
+  /** Whether a worker is running in `f`, or starting on its card: then nothing removes it. */
+  private inUse(projectId: string, f: Pick<Found, "path" | "branch" | "cardNumber">): boolean {
+    const { deps } = this;
+    const doc = deps.board.doc(projectId);
+    const card = f.cardNumber === null ? undefined : Object.values(doc?.cards ?? {}).find((c) => c.number === f.cardNumber);
+    if (card && this.isStarting(projectId, card.id)) return true;
+    return this.liveWorkers(projectId).some((s) => {
+      const w = deps.sessions.worktree(s.id);
+      if (card && s.cardId === card.id) return true;
+      if (w && (samePath(w.path, f.path) || w.branch === f.branch)) return true;
+      return f.cardNumber !== null && !!w && cardNumberOf(w.branch) === f.cardNumber;
+    });
+  }
+
+  /**
+   * The worktrees and branches the app made for the project's cards, and strays and folders in its
+   * worktrees folder, each with what it holds and whether cleaning up would remove it.
+   */
+  async worktrees(projectId: string): Promise<ProjectWorktrees> {
+    const project = this.deps.project(projectId);
+    if (!project) throw new RuntimeError("That project isn't in the app.");
+    const base = { projectId, title: project.title, repoPath: project.repoPath };
+    if (!existsSync(project.repoPath)) return { ...base, worktrees: [], archived: [], error: "The repository isn't where it was." };
+    const trees = new Worktrees(project.repoPath);
+    try {
+      const found = await this.serially(projectId, () => trees.inventory());
+      const doc = this.deps.board.doc(projectId);
+      const tracked = this.deps.sessions.trackedWorktrees(project.repoPath);
+      const worktrees = found.map((f) => describeWorktree(f, { doc, tracked, inUse: this.inUse(projectId, f) }));
+      return { ...base, worktrees, archived: await trees.archives() };
+    } catch (err) {
+      return { ...base, worktrees: [], archived: [], error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * Removes the project's worktrees named by `ids` (every one when null) that hold nothing that
+   * hasn't landed and that no worker uses, whatever their card's state; the rest are kept, with why.
+   */
+  cleanUp(projectId: string, ids: string[] | null): Promise<CleanUpResult> {
+    const project = this.deps.project(projectId);
+    if (!project) return Promise.reject(new RuntimeError("That project isn't in the app."));
+    const trees = new Worktrees(project.repoPath);
+    return this.serially(projectId, async () => {
+      const result: CleanUpResult = { removed: [], kept: [] };
+      const found = await trees.inventory();
+      for (const f of found) {
+        const id = worktreeId(f);
+        if (ids && !ids.includes(id)) continue;
+        // In use, checked out by the user elsewhere, or holding work that hasn't landed: not touched.
+        const why = keptBecause(f, this.inUse(projectId, f));
+        if (why) {
+          result.kept.push({ id, reason: why });
+          continue;
+        }
+        const kept = await trees.tidy(f);
+        if (hasWork(kept)) result.kept.push({ id, reason: keptBecause({ ...f, ...kept }, false)! });
+        else result.removed.push(id);
+      }
+      for (const id of ids ?? []) if (!found.some((f) => worktreeId(f) === id)) result.kept.push({ id, reason: "It isn't there any more." });
+      await this.forgetGone(projectId, trees);
+      return result;
+    });
+  }
+
+  /**
+   * Deletes one worktree (and a card's branch) even though it holds work that hasn't landed, once
+   * `confirm` says yes. The work is kept under refs/kban/archive/ for ARCHIVE_DAYS days. Refused
+   * while a worker uses it.
+   */
+  async deleteWorktree(
+    projectId: string,
+    id: string,
+    confirm: (view: WorktreeView) => Promise<boolean>,
+    trash?: (path: string) => Promise<void>,
+  ): Promise<DeleteWorktreeResult> {
+    const project = this.deps.project(projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    const trees = new Worktrees(project.repoPath);
+    const find = async () => (await trees.inventory()).find((f) => worktreeId(f) === id);
+    const before = await this.serially(projectId, find);
+    if (!before) return { ok: false, error: "That worktree isn't there any more." };
+    if (this.inUse(projectId, before)) return { ok: false, error: "A worker is using it. Stop the worker first." };
+    const doc = this.deps.board.doc(projectId);
+    const view = describeWorktree(before, { doc, tracked: this.deps.sessions.trackedWorktrees(project.repoPath), inUse: false });
+    if (!(await confirm(view))) return { ok: false, cancelled: true };
+    return this.serially(projectId, async () => {
+      // Checked again: a worker may have started on it while the user was deciding.
+      const f = await find();
+      if (!f) return { ok: false, error: "That worktree isn't there any more." };
+      if (this.inUse(projectId, f)) return { ok: false, error: "A worker started using it. Stop the worker first." };
+      try {
+        const archivedAs = await trees.deleteArchived(f, Date.now(), trash);
+        await this.forgetGone(projectId, trees);
+        return { ok: true, archivedAs };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
   }
 
   private serially<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
@@ -379,7 +501,12 @@ export class CardWorkers {
       land: worktree
         ? async () => {
             const result = await deps.land!(project.repoPath, worktree, deps.settings(project.id));
-            if (result.ok) deps.sessions.setWorktree(sessionId, null);
+            if (result.ok) {
+              deps.sessions.setWorktree(sessionId, null);
+              deps.sessions.worktreeLanded(project.repoPath, worktree.branch, result.commit);
+              // Whatever the landing couldn't remove, and the record of it, goes now.
+              void this.sweep(project.id);
+            }
             return result;
           }
         : undefined,

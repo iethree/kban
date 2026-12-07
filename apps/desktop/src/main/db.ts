@@ -99,6 +99,22 @@ const MIGRATIONS = [
   // When the user last opened each session, for the unseen state. Sessions from before count as seen.
   `ALTER TABLE sessions ADD COLUMN seen_at INTEGER;
    UPDATE sessions SET seen_at = updated_at`,
+  // Every worktree the app made for a card: when, last used, and whether its work landed. Rows go
+  // once the worktree and its branch are gone.
+  `CREATE TABLE tracked_worktrees (
+     repo TEXT NOT NULL,
+     branch TEXT NOT NULL,
+     project_id TEXT NOT NULL,
+     card_id TEXT,
+     card_number INTEGER NOT NULL,
+     path TEXT NOT NULL,
+     target TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     last_used_at INTEGER NOT NULL,
+     landed_at INTEGER,
+     landed_commit TEXT,
+     PRIMARY KEY (repo, branch)
+   )`,
 ];
 
 /** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */

@@ -533,3 +533,105 @@ test("a resume doesn't race a start: while one is under way, or another worker r
   expect(sessions.get(old.id)!.state).toBe("idle");
   expect(workers.liveWorkers("p1").map((s) => s.id)).toEqual([fresh.id]);
 });
+
+test("the worktrees list: each card's worktree with its card, what it holds, and whether a worker uses it", async () => {
+  const { workers, runtime, board, sessions, repo } = setup();
+  for (const [id, title] of [["c2", "Two"], ["c3", "Three"]])
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id, title, description: "" } } as Op);
+  await workers.start("p1", "c1");
+  const [two, three] = [await workers.start("p1", "c2"), await workers.start("p1", "c3")];
+  await settle();
+  const wt3 = sessions.worktree(three.id)!;
+  writeFileSync(join(wt3.path, "c.txt"), "c\n");
+  runtime.stop(two.id);
+  runtime.stop(three.id);
+  board.access.dispatch("p1", { type: "moveCard", id: "c2", columnId: "done", index: 0 });
+
+  const list = await workers.worktrees("p1");
+  expect(list).toMatchObject({ projectId: "p1", title: "Demo", repoPath: repo, archived: [] });
+  const byCard = (n: number) => list.worktrees.find((w) => w.card?.number === n)!;
+  expect(byCard(1)).toMatchObject({ kind: "card", onDisk: true, inUse: true, removable: false, deletable: false, keptBecause: "A worker is using it.", target: "main" });
+  expect(byCard(1).card).toEqual({ number: 1, id: "c1", title: "Fix login", state: "open" });
+  expect(byCard(1).createdAt).toBeNumber();
+  expect(byCard(2)).toMatchObject({ inUse: false, removable: true, deletable: false, keptBecause: null, card: { state: "done" } });
+  expect(byCard(3)).toMatchObject({ dirty: true, removable: false, deletable: true, keptBecause: "It has uncommitted changes." });
+});
+
+test("cleaning up by hand removes only what holds nothing unlanded and no worker uses, whatever its card's state", async () => {
+  const { workers, runtime, board, sessions } = setup();
+  for (const [id, title] of [["c2", "Two"], ["c3", "Three"]])
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id, title, description: "" } } as Op);
+  const one = await workers.start("p1", "c1");
+  const [two, three] = [await workers.start("p1", "c2"), await workers.start("p1", "c3")];
+  await settle();
+  const [wt1, wt2, wt3] = [sessions.worktree(one.id)!, sessions.worktree(two.id)!, sessions.worktree(three.id)!];
+  writeFileSync(join(wt3.path, "c.txt"), "c\n");
+  sh(wt3.path, "add", ".");
+  sh(wt3.path, "commit", "-qm", "three");
+  runtime.stop(two.id);
+  runtime.stop(three.id);
+
+  // One picked: only that one goes, though its card is still open.
+  const picked = await workers.cleanUp("p1", [`branch:${wt2.branch}`]);
+  expect(picked).toEqual({ removed: [`branch:${wt2.branch}`], kept: [] });
+  expect(existsSync(wt2.path)).toBe(false);
+  expect(sessions.worktree(two.id)).toBeNull();
+  expect(sessions.trackedWorktrees().map((t) => t.branch)).not.toContain(wt2.branch);
+  // Its session can't carry on without it, and says so. (It's taken off the session, so check by hand.)
+  sessions.setWorktree(two.id, wt2);
+  expect(() => workers.resume(sessions.get(two.id)!, "carry on")).toThrow("cleaned up");
+
+  // All at once: the running worker's and the unlanded commit stay.
+  const all = await workers.cleanUp("p1", null);
+  expect(all.removed).toEqual([]);
+  expect(all.kept).toEqual(
+    expect.arrayContaining([
+      { id: `branch:${wt1.branch}`, reason: "A worker is using it." },
+      { id: `branch:${wt3.branch}`, reason: "It has 1 commit that hasn't landed." },
+    ]),
+  );
+  expect(existsSync(wt1.path)).toBe(true);
+  expect(existsSync(join(wt3.path, "c.txt"))).toBe(true);
+});
+
+test("deleting a worktree with unlanded work asks first, refuses while a worker uses it, and archives the work", async () => {
+  const { workers, runtime, sessions, repo } = setup();
+  const one = await workers.start("p1", "c1");
+  await settle();
+  const wt = sessions.worktree(one.id)!;
+  writeFileSync(join(wt.path, "c.txt"), "c\n");
+  const id = `branch:${wt.branch}`;
+  const asked: string[] = [];
+  const confirm = (answer: boolean) => async (view: { id: string }) => (asked.push(view.id), answer);
+
+  expect(await workers.deleteWorktree("p1", id, confirm(true))).toEqual({ ok: false, error: "A worker is using it. Stop the worker first." });
+  expect(asked).toEqual([]);
+  runtime.stop(one.id);
+  expect(await workers.deleteWorktree("p1", id, confirm(false))).toEqual({ ok: false, cancelled: true });
+  expect(existsSync(join(wt.path, "c.txt"))).toBe(true);
+
+  const done = await workers.deleteWorktree("p1", id, confirm(true));
+  const ref = done.ok ? done.archivedAs! : "";
+  expect(ref).toMatch(/^refs\/kban\/archive\/1-fix-login-\d+$/);
+  expect(existsSync(wt.path)).toBe(false);
+  expect(sh(repo, "branch", "--list", wt.branch)).toBe("");
+  expect(sh(repo, "show", `${ref}:c.txt`)).toBe("c");
+  expect(sessions.trackedWorktrees()).toEqual([]);
+  expect((await workers.worktrees("p1")).archived).toHaveLength(1);
+  expect(await workers.deleteWorktree("p1", id, confirm(true))).toEqual({ ok: false, error: "That worktree isn't there any more." });
+});
+
+test("a landing is recorded on the worktree, and the record goes with the worktree", async () => {
+  const { workers, sessions, allHandlers, repo } = setup();
+  const one = await workers.start("p1", "c1");
+  await settle();
+  const wt = sessions.worktree(one.id)!;
+  expect(sessions.trackedWorktrees(repo)).toEqual([expect.objectContaining({ branch: wt.branch, projectId: "p1", cardId: "c1", cardNumber: 1, landedAt: null })]);
+  writeFileSync(join(wt.path, "c.txt"), "c\n");
+  sh(wt.path, "add", ".");
+  sh(wt.path, "commit", "-qm", "card");
+  expect(await allHandlers[0]!.card_done({ summary: "Done" })).toContain("Moved #1");
+  await workers.sweep("p1");
+  expect(sessions.trackedWorktrees(repo)).toEqual([]);
+  expect((await workers.worktrees("p1")).worktrees).toEqual([]);
+});

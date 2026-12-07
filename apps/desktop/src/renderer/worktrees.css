@@ -1,0 +1,136 @@
+/* -- Worktrees list (Settings) ------------------------------------------------ */
+
+.wt {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wt-toolbar,
+.wt-project-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wt-toolbar .btn svg {
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
+.wt-spacer {
+  flex: 1;
+}
+
+.wt-filter {
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.wt-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+.wt-project {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wt-project + .wt-project {
+  margin-top: 8px;
+}
+
+.wt-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.wt-row > input {
+  margin-top: 3px;
+}
+
+.wt-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.wt-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 550;
+}
+
+.wt-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+.wt-tag.is-busy {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.wt-tag.is-warn {
+  background: color-mix(in srgb, var(--amber) 16%, transparent);
+  color: color-mix(in srgb, var(--amber) 80%, var(--text));
+}
+
+.wt-tag.is-ok {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--green);
+}
+
+.wt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.wt-path {
+  color: var(--text-3);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.wt-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.wt-selected {
+  align-self: flex-end;
+}
+
+.wt-archived summary {
+  cursor: default;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+.wt-archived {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

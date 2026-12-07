@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Compass, FolderGit2, Palette, SquareTerminal, TriangleAlert } from "lucide-react";
+import { Compass, FolderGit2, GitBranch, Palette, SquareTerminal, TriangleAlert } from "lucide-react";
 import { PROJECT_COLORS, faviconUrl } from "@kban/shared/colors";
 import { DIRECTOR_PROJECT_ID, type AppSettingsView, type DesktopProject, type PermissionMode, type ProjectSettings } from "../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../ipc/models";
 import { kban } from "./bridge";
 import { ModelPicker } from "./chat/ModelPicker";
+import { WorktreesList } from "./WorktreesPane";
 
 type Loaded = { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[]; director: ProjectSettings };
 
@@ -62,6 +63,14 @@ export function SettingsApp() {
             <Compass size={15} strokeWidth={1.75} />
             <span>Director</span>
           </button>
+          <button
+            type="button"
+            className={`desk-project${section === "worktrees" ? " is-active" : ""}`}
+            onClick={() => setSection("worktrees")}
+          >
+            <GitBranch size={15} strokeWidth={1.75} />
+            <span>Worktrees</span>
+          </button>
         </nav>
         <div className="desk-section">Projects</div>
         <nav className="desk-projects">
@@ -86,6 +95,12 @@ export function SettingsApp() {
             <ProjectSettingsForm key={current.project.id} project={current.project} settings={current.settings} appDefaults={data.app.defaults} />
           ) : section === DIRECTOR_PROJECT_ID ? (
             <DirectorSettingsForm settings={data.director} appDefaults={data.app.defaults} />
+          ) : section === "worktrees" ? (
+            <section className="settings-pane">
+              <h1>Worktrees</h1>
+              <p className="settings-intro">Every project's worktrees and branches that agents worked in.</p>
+              <WorktreesList projectId={null} />
+            </section>
           ) : section === "appearance" ? (
             <Appearance iconColor={data.app.iconColor} />
           ) : (
@@ -357,6 +372,9 @@ function ProjectSettingsForm({
         placeholder="bun test"
         onCommit={(testCommand) => void update({ testCommand })}
       />
+
+      <h2>Worktrees</h2>
+      <WorktreesList projectId={project.id} />
     </section>
   );
 }

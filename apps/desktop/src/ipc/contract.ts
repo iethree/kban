@@ -12,6 +12,7 @@ import type { AgentState, AgentStatus, NeedsYou, StatusNotice } from "./status";
 import { TERMINAL_CHANNELS, TERMINAL_EVENTS, type TerminalApi, type TerminalEvents } from "./terminal";
 import { FILES_CHANNELS, type FilesApi } from "./files";
 import { GITHUB_CHANNELS, type GithubApi } from "./github";
+import { WORKTREES_CHANNELS, type WorktreesApi } from "./worktrees";
 
 export type { AgentState, AgentStatus, ConnectionState, EffortLevel, ModelChoice, NeedsYou, PlanUsage, StatusNotice };
 
@@ -21,7 +22,7 @@ export type { AgentState, AgentStatus, ConnectionState, EffortLevel, ModelChoice
  */
 
 /** Calls the renderer can make, as `channel: (args) => result`. Results arrive as promises. */
-export interface MainApi extends TerminalApi, FilesApi, GithubApi {
+export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi {
   "app:info": () => { version: string; platform: string };
   /** The newer release the last update check found, or null. Changes follow as `app:update`. */
   "app:update": () => AvailableUpdate | null;
@@ -297,6 +298,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   ...TERMINAL_CHANNELS,
   ...FILES_CHANNELS,
   ...GITHUB_CHANNELS,
+  ...WORKTREES_CHANNELS,
 ] satisfies InvokeChannel[];
 export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "agent:status", "supervisor:state", "app:focusSession", "app:toast", "app:update", ...TERMINAL_EVENTS] satisfies EventName[];
 
