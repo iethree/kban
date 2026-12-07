@@ -193,6 +193,16 @@ function applyStreamEvent(state: ChatState, event: NonNullable<AnyMessage["event
   return state;
 }
 
+/**
+ * The thinking item the agent is in now, which the chat shows as working: the last item, while the
+ * session (or subagent) runs. Null once anything follows it or the turn ends (the turn's result is
+ * an item too, and the status stops being "running").
+ */
+export function activeThinking(items: readonly ChatItem[], running: boolean): string | null {
+  const last = items.at(-1);
+  return running && last?.kind === "thinking" ? last.id : null;
+}
+
 /** The user's message, shown at once; `queued` while the agent is still on its current turn. */
 export function addUserMessage(state: ChatState, text: string, queued: boolean): ChatState {
   return { ...state, items: [...state.items, { kind: "user", id: `local:${crypto.randomUUID()}`, text, queued }] };

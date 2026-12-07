@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { NeedsYou } from "../src/ipc/status";
 import {
+  activeThinking,
   addUserMessage,
   applyMessage,
   composerPlaceholder,
@@ -136,4 +137,34 @@ test("the composer asks for an answer while the agent waits on a question", () =
   expect(composerPlaceholder(false, question)).toBe("Answer…");
   expect(composerPlaceholder(true, approvals)).toBe("Queue a message for after this turn…");
   expect(composerPlaceholder(false, [])).toBe("Reply…");
+});
+
+test("the latest thinking shows as active only while the agent runs and nothing follows it", () => {
+  const thinking = apply(
+    EMPTY_CHAT,
+    stream({ type: "message_start", message: { id: "m1" } }),
+    stream({ type: "content_block_start", index: 0, content_block: { type: "thinking" } }),
+    stream({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Hmm" } }),
+  );
+  expect(activeThinking(thinking.items, true)).toBe("stream:m1:0");
+  // Not while it isn't running, e.g. waiting on the user or interrupted.
+  expect(activeThinking(thinking.items, false)).toBeNull();
+
+  // Once it writes text after it, the thinking is done.
+  const writing = apply(thinking, stream({ type: "content_block_start", index: 1, content_block: { type: "text" } }));
+  expect(activeThinking(writing.items, true)).toBeNull();
+
+  // The finished message: its thinking is still the latest item, so still active.
+  const finished = apply(thinking, {
+    type: "assistant",
+    uuid: "u1",
+    parent_tool_use_id: null,
+    message: { id: "m1", content: [{ type: "thinking", thinking: "Hmm" }] },
+  });
+  expect(activeThinking(finished.items, true)).toBe("m1:0");
+
+  // The turn ending stops it.
+  const ended = apply(finished, { type: "result", subtype: "success", uuid: "r1", total_cost_usd: 0 });
+  expect(activeThinking(ended.items, true)).toBeNull();
+  expect(activeThinking([], true)).toBeNull();
 });

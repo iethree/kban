@@ -1,13 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type Ref } from "react";
 import { Bot, ChevronRight, CircleStop, ExternalLink, GitFork, Maximize2, Plus, Radar, SendHorizontal, X } from "lucide-react";
 import { Markdown } from "@kban/board-ui/Markdown";
-import { RunBadge, timeAgo } from "@kban/board-ui/ui";
+import { RunBadge, RunVisualizer, timeAgo } from "@kban/board-ui/ui";
 import type { AgentStatus, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
 import { isAgentTool, trackSubagents, usageLabel, type Subagent, type Subagents, type SubagentStatus } from "../../ipc/subagents";
 import { kban } from "../bridge";
 import { useAgentStatuses, useMarkSeen } from "../statuses";
-import { composerPlaceholder, sessionTitle, supervisorFirst, toolLabel, toolPath, waitingFor, type ChatItem, type ChatState } from "./model";
+import { activeThinking, composerPlaceholder, sessionTitle, supervisorFirst, toolLabel, toolPath, waitingFor, type ChatItem, type ChatState } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
 import { UsageMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
@@ -237,8 +237,11 @@ function backFrom(subagents: Subagents, toolUseId: string, session: string): { l
   return spawner ? { label: spawner.description, to: spawner.toolUseId } : { label: session, to: null };
 }
 
-/** What the chat's items need to show a subagent: the session's chat, and a way to open one. */
-const ThreadContext = createContext<{ chat: ChatState; openAgent: (toolUseId: string) => void } | null>(null);
+/**
+ * What the chat's items need to show a subagent: the session's chat, whether the session is running
+ * (so a subagent's thinking can show as working), and a way to open one.
+ */
+const ThreadContext = createContext<{ chat: ChatState; running: boolean; openAgent: (toolUseId: string) => void } | null>(null);
 
 function SessionChat({
   project,
@@ -263,6 +266,8 @@ function SessionChat({
   const scroller = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
   const busy = record?.state === "running" || record?.state === "needs-you";
+  // Working on a turn now, from its status (see ipc/status.ts), else its record until that arrives.
+  const running = (status?.state ?? current.state) === "running";
   // The subagent being looked at, in place of the session's own chat.
   const [agentView, setAgentView] = useState<string | null>(initialAgent ?? null);
   // What the agent waits on the user for, from its status; ones just answered hide until that catches up.
@@ -299,7 +304,7 @@ function SessionChat({
           stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
         }}
       >
-        <ThreadContext.Provider value={{ chat, openAgent }}>
+        <ThreadContext.Provider value={{ chat, running, openAgent }}>
           {agentView ? (
             <SubagentView
               toolUseId={agentView}
@@ -308,7 +313,7 @@ function SessionChat({
               onOpen={open}
             />
           ) : (
-            chat.items.map((item) => <Item key={item.id} item={item} onOpen={open} onFork={onFork} />)
+            <ItemList items={chat.items} running={running} onOpen={open} onFork={onFork} />
           )}
         </ThreadContext.Provider>
         {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p className="chat-failed">{record.error}</p>}
@@ -362,7 +367,34 @@ function SessionChat({
   );
 }
 
-function Item({ item, onOpen, onFork }: { item: ChatItem; onOpen: (path: string) => void; onFork: (at?: string) => void }) {
+/** A list of items, the session's or a subagent's; `running` while it works, to show its thinking as working. */
+function ItemList({
+  items,
+  running,
+  onOpen,
+  onFork,
+}: {
+  items: ChatItem[];
+  running: boolean;
+  onOpen: (path: string) => void;
+  onFork: (at?: string) => void;
+}) {
+  const active = activeThinking(items, running);
+  return items.map((item) => <Item key={item.id} item={item} active={item.id === active} onOpen={onOpen} onFork={onFork} />);
+}
+
+function Item({
+  item,
+  active = false,
+  onOpen,
+  onFork,
+}: {
+  item: ChatItem;
+  /** A thinking item the agent is in now. */
+  active?: boolean;
+  onOpen: (path: string) => void;
+  onFork: (at?: string) => void;
+}) {
   switch (item.kind) {
     case "user":
       return (
@@ -384,8 +416,11 @@ function Item({ item, onOpen, onFork }: { item: ChatItem; onOpen: (path: string)
       );
     case "thinking":
       return (
-        <details className="chat-thinking" open={item.streaming}>
-          <summary>Thinking</summary>
+        <details className={`chat-thinking${active ? " is-active" : ""}`} open={item.streaming}>
+          <summary>
+            {active && <RunVisualizer />}
+            <span className="chat-thinking-label">Thinking</span>
+          </summary>
           <p>{item.text}</p>
         </details>
       );
@@ -492,9 +527,7 @@ function SubagentCard({ item, onOpen, onFork }: { item: Extract<ChatItem, { kind
         <>
           <SubagentMeta agent={agent} />
           <div className="chat-agent-thread">
-            {items.map((i) => (
-              <Item key={i.id} item={i} onOpen={onOpen} onFork={onFork} />
-            ))}
+            <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={onFork} />
             {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
           </div>
           {agent.report && (
@@ -545,10 +578,8 @@ function SubagentView({
       ) : (
         <>
           {agent.prompt && <div className="chat-user chat-agent-prompt">{agent.prompt}</div>}
-          {items.map((i) => (
-            // A subagent's messages can't be forked from: it isn't a session of its own.
-            <Item key={i.id} item={i} onOpen={onOpen} onFork={() => {}} />
-          ))}
+          {/* A subagent's messages can't be forked from: it isn't a session of its own. */}
+          <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={() => {}} />
           {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
           {agent.report && (
             <div className="chat-text chat-agent-report">

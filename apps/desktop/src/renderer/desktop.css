@@ -2258,3 +2258,35 @@ p.chat-empty {
     animation: none;
   }
 }
+
+/* ------------------------------------------------ chat: thinking while the agent is in it (#110) */
+/* The latest thinking of a session that's running: the board's working equalizer (`.run-eq`, from
+   board-ui) beside a label a highlight sweeps across. Both stop once anything follows it or the
+   turn ends, when the item loses `.is-active`. */
+
+.chat-thinking.is-active .chat-thinking-label {
+  background: linear-gradient(90deg, var(--text-3) 35%, var(--text) 50%, var(--text-3) 65%) 0 0 / 250% 100% no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: chat-thinking-shimmer 1.8s linear infinite;
+}
+
+/* From the highlight off the left edge to off the right. */
+@keyframes chat-thinking-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+/* Without motion, plain text (the equalizer stands still; see board-ui's reduced-motion rules). */
+@media (prefers-reduced-motion: reduce) {
+  .chat-thinking.is-active .chat-thinking-label {
+    background: none;
+    color: var(--text-2);
+    animation: none;
+  }
+}
