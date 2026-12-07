@@ -92,7 +92,7 @@ existing ones ignoring case. Descriptions are Markdown.
 {"type": "addComment", "id": 12, "comment": {"author": "claude", "text": "Tests written, 2 failing"}}
 {"type": "readComments", "id": 12}
 {"type": "deleteComment", "id": 12, "commentId": "COMMENT_ID"}
-{"type": "appendToCard", "id": 12, "text": "**Progress:** tests written, 2 failing"}
+{"type": "appendToCard", "id": 12, "text": "Also handle the empty state."}
 {"type": "moveCard", "id": 12, "column": "In progress", "index": 0}
 {"type": "updateCard", "id": 12, "patch": {"title": "...", "description": "...", "priority": "high", "size": "m", "assignee": "", "labels": ["bug", "ui"]}}
 {"type": "setLabelColor", "name": "bug", "color": "#e5484d"}
@@ -110,8 +110,9 @@ existing ones ignoring case. Descriptions are Markdown.
   whoever works on the card. Read it, then send \`readComments\` to mark every person's comment on the card read
   (it doesn't touch the card's \`updatedAt\`). \`addComment\`: \`author\` is your name, \`comment.id\` optional
   (generated). Comments can't be edited, only deleted.
-- \`appendToCard\` adds a paragraph to the end of the description without touching the rest. Prefer it to
-  \`updateCard\` for progress notes; it can't overwrite someone else's edits.
+- \`appendToCard\` adds a paragraph to the end of the description without touching the rest, so it can't
+  overwrite someone else's edits. A description holds only the task's requirements: use \`appendToCard\` to add a
+  requirement, and \`addComment\` for progress notes, questions, answers and outcomes.
 - \`addCard\`: \`index\` optional (default: bottom), \`card.id\` optional (generated), other card fields optional.
 - \`moveCard\`: \`index\` is the card's final position in the target column (0 = top); omit it to move to the bottom.
 - \`setLabelColor\` sets the colour a label shows on every card, one of \`${LABEL_COLORS.join(", ")}\`. New labels get
@@ -178,7 +179,7 @@ Use the board as the shared source of truth for your work. Humans may be watchin
    description. Keep them short and factual: what changed, links, what's next.
    **Check for comments from people** when you start a card and between steps (\`kban comments 12\`, or the
    card's \`comments\` with no \`readAt\`); they're instructions or answers for you. Mark them read once handled.
-4. **Finish cleanly.** When a card is done, add a one-line summary of the outcome and move it to the done
+4. **Finish cleanly.** When a card is done, comment a one-line summary of the outcome and move it to the done
    column (e.g. "Done").
 5. **Say when you're blocked.** Leave the card where it is, comment explaining what you need, and raise its
    priority if it's urgent. A person's reply arrives as a comment.

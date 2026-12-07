@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Card, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
-import { doneColumnOf, logEntry, progressColumnOf, todoColumnOf } from "@kban/shared/workflow";
+import { doneColumnOf, progressColumnOf, todoColumnOf } from "@kban/shared/workflow";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { BudgetError, RuntimeError, type AgentRuntime } from "./runtime";
@@ -249,11 +249,10 @@ export class CardWorkers {
     entry.used = attempt;
     this.retries.set(key, entry);
     if (deps.board.online(projectId) && deps.board.doc(projectId)?.cards[cardId]) {
-      deps.board.dispatch(projectId, {
-        type: "appendToCard",
-        id: cardId,
-        text: logEntry(`Landing retried: the worker rebases onto ${worktree.target} and lands again (attempt ${attempt} of ${MAX_LANDING_RETRIES}).`, deps.agentName, Date.now()),
-      });
+      deps.board.dispatch(
+        projectId,
+        agentComment(cardId, deps.agentName, `Landing retried: the worker rebases onto ${worktree.target} and lands again (attempt ${attempt} of ${MAX_LANDING_RETRIES}).`),
+      );
     }
     return `Asked the worker on #${number} to rebase onto ${worktree.target} and land again (attempt ${attempt} of ${MAX_LANDING_RETRIES}). You'll hear how it goes.`;
   }
@@ -643,6 +642,13 @@ export class CardWorkers {
   }
 }
 
+/** An agent's comment on a card. Agents report progress, questions and outcomes in comments, never by editing the description. */
+export const agentComment = (cardId: string, author: string, text: string): Op => ({
+  type: "addComment",
+  id: cardId,
+  comment: { id: newId(), author, by: "agent", text: text.trim() },
+});
+
 /** The board tools for one worker on one card. */
 export function boardTools(
   ctx: Omit<WorkerDeps, "land"> & {
@@ -657,12 +663,13 @@ export function boardTools(
 ): BoardToolHandlers {
   const { board, projectId, cardId, agentName } = ctx;
   const card = () => board.doc(projectId)?.cards[cardId];
-  const append = (text: string, label = "") => board.dispatch(projectId, { type: "appendToCard", id: cardId, text: logEntry(text, agentName, Date.now(), label) });
+  /** A comment on the card under the agent's name. Notes never go in the description: that holds only the task. */
+  const append = (text: string, label = "") => board.dispatch(projectId, agentComment(cardId, agentName, label ? `**${label}:** ${text.trim()}` : text));
   const offline = "The board is offline, so nothing was written. Try again in a minute.";
 
   const askHuman = async (question: string) => {
     if (!board.online(projectId)) return offline;
-    append(`**Question:** ${question}`);
+    append(question, "Question");
     ctx.runtime.holdForUser(ctx.sessionId(), question);
     return "Your question is on the card and in the app. End your turn now; the answer will come as your next message.";
   };
@@ -701,7 +708,7 @@ export function boardTools(
           return `Your commit didn't land: ${landed.message}\nThe user has been told. End your turn; they'll reply with what to do.`;
         }
       }
-      append(summary, "done");
+      append(summary, "Done");
       const done = doneColumnOf(doc.columns);
       if (done) board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: done.id, index: 0 });
       return `Moved #${card()?.number} to ${done?.name ?? "done"}. You're finished: end your turn.`;
@@ -797,7 +804,7 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
       ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge or push, and don't rebase unless card_done or the supervisor asks you to: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it. If that conflicts, card_done gives it back to you with the files to resolve: rebase your own branch then, never ${worktree.target}.`
       : "- Commit on the branch that's checked out. Don't push, merge or rebase.",
     worktree?.reused ? reusedNote(worktree) : "",
-    "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash, if you made one) when you've finished.",
+    "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash, if you made one) when you've finished. Both post comments on the card. Never edit the card's description: it holds only the task's requirements.",
     "- If the change needs something from the user after it lands that you can't do yourself (deploying, a release, setting a secret, running a migration against a real database, a manual check), call card_follow_up to make a card for it, assigned to them, saying exactly what to do and why. Mention the new card in your card_done summary. Don't make follow-up cards for work you could do yourself.",
     "- If you're blocked or need a decision, use ask_supervisor, or request_human for things only the user can decide, then end your turn.",
     extra ?? "",
