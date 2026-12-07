@@ -413,3 +413,30 @@ test("shouldCompact asks once past the point, and again only after a compaction 
   expect(shouldCompact(ctx(900_000), null, null)).toBe(false);
   expect(shouldCompact(null, 300_000, null)).toBe(false);
 });
+
+test("a landing that conflicts reaches the supervisor, which can have the worker rebase and land again with retry_landing", async () => {
+  const { supervisor, tools, sessions, workers, workerHandlers, supervisorCall, calls, repo } = setup();
+  supervisor.play("p1");
+  expect(await tools().spawn_worker({ card: 1 })).toContain("Started a worker on #1");
+  const [one] = workers.liveWorkers("p1");
+  const wt = sessions.worktree(one!.id)!;
+  writeFileSync(join(wt.path, "a.txt"), "mine\n");
+  sh(wt.path, "add", ".");
+  sh(wt.path, "commit", "-qm", "card work");
+  writeFileSync(join(repo, "a.txt"), "theirs\n");
+  sh(repo, "commit", "-qam", "other work");
+
+  expect(await workerHandlers[0]!.card_done({ summary: "Done" })).toContain("git rebase main");
+  await settle(20);
+  const update = supervisorCall().messages.find((m) => m.includes("didn't land"));
+  expect(update).toContain("#1 Fix login: its commit didn't land (rebasing onto main conflicts in a.txt); given back to its worker to fix (attempt 1 of 3)");
+
+  expect(await tools().retry_landing({ card: 1 })).toContain("Asked the worker on #1 to rebase onto main and land again (attempt 2 of 3)");
+  const worker = calls.find((c) => c.options.mcpServers?.kban)!;
+  expect(worker.messages.at(-1)).toContain("From the supervisor: Your commit didn't land: Rebasing onto main conflicts in a.txt.");
+  expect(await tools().retry_landing({ card: 9 })).toContain("no card #9");
+  expect((supervisorCall().options.systemPrompt as { append: string }).append).toContain("retry_landing");
+
+  await supervisor.pause("p1");
+  expect(await tools().retry_landing({ card: 1 })).toContain("paused");
+});

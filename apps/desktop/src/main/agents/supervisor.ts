@@ -26,6 +26,7 @@ export interface SupervisorToolHandlers {
   message_worker(args: { card: number; text: string }): Promise<string>;
   stop_worker(args: { card: number }): Promise<string>;
   answer_worker(args: { card: number; answer: string }): Promise<string>;
+  retry_landing(args: { card: number }): Promise<string>;
 }
 
 export const SUPERVISOR_TOOL_NAMES = [
@@ -36,6 +37,7 @@ export const SUPERVISOR_TOOL_NAMES = [
   "message_worker",
   "stop_worker",
   "answer_worker",
+  "retry_landing",
 ].map((t) => `mcp__kban_supervisor__${t}`);
 
 /** spawn_worker's refusal on a board the app has no key for. */
@@ -95,6 +97,10 @@ export class Supervisor {
   constructor(private readonly deps: SupervisorDeps) {
     deps.runtime.on((event) => this.onRuntimeEvent(event));
     deps.workers.askSupervisor = (projectId, cardId, question) => this.ask(projectId, cardId, question);
+    deps.workers.landingNews = (projectId, cardId, news) => {
+      const card = this.deps.board.doc(projectId)?.cards[cardId];
+      this.notify(projectId, `- #${card?.number ?? "?"} ${card?.title ?? ""}: ${news}`);
+    };
   }
 
   onChange(listener: (state: SupervisorState) => void) {
@@ -411,6 +417,12 @@ export class Supervisor {
         q.resolve(answer);
         return `Answered the worker on #${card}.`;
       },
+      retry_landing: async ({ card }) => {
+        if (!running()) return "The supervisor is paused, so no landing is retried now.";
+        const c = byNumber(card);
+        if (!c) return `There's no card #${card}.`;
+        return deps.workers.retryLanding(projectId, c.id);
+      },
     };
   }
 
@@ -501,6 +513,7 @@ export function supervisorRules(settings: ProjectSettings): string {
     "- You can read the repository (Read, Grep, Glob) to judge a card, but you can't change it.",
     "- When a card is added to the to-do column you'll get a message. Decide what to do with it: start it now if a worker slot is free and it's ready, wait for a running worker it would clash with, or leave it if it's blocked or unclear.",
     "- When workers finish or fail you'll get a message. Check workers_status, then start the next card or help the stuck one with message_worker.",
+    "- Work lands on the branch the project had checked out by rebasing: when a worker calls card_done, the app rebases its commit, runs the tests and fast-forwards the branch. If the rebase conflicts or the tests break, the app gives the commit back to the worker to rebase and fix itself (it knows the change), and tells you. When a worker's commit didn't land and it has stopped (say the user sorted out what blocked it, or the branch has moved on), have it rebase and land again with retry_landing. Each card gets a few tries; after that it's the user's call, so tell them and leave it. You never rebase, merge or push anything yourself.",
     "- Answer workers' questions with answer_worker when the board, the docs or the code settle them. Anything that needs the user's judgement: say so in your answer, and they'll ask the user.",
     "- Don't start cards that are blocked, unclear or claimed by someone else. When nothing is left to start and no workers run, say what's done and what's left, then end your turn.",
   ].join("\n");

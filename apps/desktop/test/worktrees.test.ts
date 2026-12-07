@@ -501,3 +501,63 @@ test("the app's records of worktrees: made, last used, landed, forgotten", () =>
   store.forgetWorktree("/r", "kban/1-a");
   expect(store.trackedWorktrees()).toEqual([]);
 });
+
+test("a conflict names the files for the worker, which rebases its own branch; landing again goes through", async () => {
+  const dir = repo();
+  const w = await new Worktrees(dir).create(20, "Card");
+  commitIn(w.path, "a.txt", "mine\n", "card work");
+  commitIn(dir, "a.txt", "theirs\n", "other work");
+
+  const queue = new LandingQueue(dir);
+  expect(await queue.land(w)).toMatchObject({ ok: false, reason: "conflict", files: ["a.txt"], forWorker: true });
+
+  // The worker rebases in its worktree and resolves the conflict, keeping both sides.
+  spawnSync("git", ["rebase", "main"], { cwd: w.path });
+  writeFileSync(join(w.path, "a.txt"), "theirs\nmine\n");
+  sh(w.path, "add", "a.txt");
+  spawnSync("git", ["-c", "core.editor=true", "rebase", "--continue"], { cwd: w.path });
+
+  expect(await queue.land(w)).toMatchObject({ ok: true, commits: 1 });
+  expect(sh(dir, "log", "--format=%s", "-3").split("\n")).toEqual(["card work", "other work", "start"]);
+  expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("theirs\nmine\n");
+});
+
+test("a rebase left under way in the worktree goes back to the worker to finish", async () => {
+  const dir = repo();
+  const w = await new Worktrees(dir).create(21, "Card");
+  commitIn(w.path, "a.txt", "mine\n", "card work");
+  commitIn(dir, "a.txt", "theirs\n", "other work");
+  spawnSync("git", ["rebase", "main"], { cwd: w.path });
+  const before = sh(dir, "rev-parse", "main");
+
+  const result = await new LandingQueue(dir).land(w);
+  expect(result).toMatchObject({ ok: false, reason: "dirty", forWorker: true, message: expect.stringContaining("git rebase --continue") });
+  expect(sh(dir, "rev-parse", "main")).toBe(before);
+  // The worker's rebase is left as it was, for it to finish.
+  expect(existsSync(join(sh(w.path, "rev-parse", "--absolute-git-dir"), "rebase-merge"))).toBe(true);
+});
+
+test("a branch that moves while landing is rebased onto again; one that keeps moving gives up", async () => {
+  const dir = repo();
+  const w = await new Worktrees(dir).create(22, "Card");
+  commitIn(w.path, "a.txt", "one\ntwo\n", "card work");
+  // The user commits while the tests run, after the rebase: the fast-forward fails, and the landing rebases again.
+  let runs = 0;
+  const queue = new LandingQueue(dir, async () => {
+    if (runs++ === 0) commitIn(dir, "b.txt", "bee\nsea\n", "user work");
+    return { ok: true, output: "" };
+  });
+  expect(await queue.land(w, { testCommand: "bun test" })).toMatchObject({ ok: true, commits: 1 });
+  expect(runs).toBe(2);
+  expect(sh(dir, "log", "--format=%s", "-3").split("\n")).toEqual(["card work", "user work", "start"]);
+
+  const w2 = await new Worktrees(dir).create(23, "Card");
+  commitIn(w2.path, "c.txt", "c\n", "more card work");
+  let n = 0;
+  const busy = new LandingQueue(dir, async () => {
+    commitIn(dir, "b.txt", `moved ${n++}\n`, "user work");
+    return { ok: true, output: "" };
+  });
+  expect(await busy.land(w2, { testCommand: "bun test" })).toMatchObject({ ok: false, reason: "moved" });
+  expect(n).toBe(3);
+});

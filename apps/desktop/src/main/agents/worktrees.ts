@@ -395,6 +395,13 @@ export type LandResult =
       /** "interrupted": the app is quitting; the next start finishes or undoes the landing. */
       reason: "no-commit" | "conflict" | "dirty" | "tests" | "moved" | "error" | "interrupted";
       message: string;
+      /** For a conflict: the files that conflict. */
+      files?: string[];
+      /**
+       * The worker can put it right in its worktree (resolve a conflict, fix the tests, commit), so
+       * the landing goes back to it rather than to the user.
+       */
+      forWorker?: boolean;
     };
 
 export interface LandOptions {
@@ -445,6 +452,8 @@ export class LandingQueue {
     private readonly runTests: (cwd: string, command: string) => Promise<{ ok: boolean; output: string }> = shellTests,
     private readonly journal: LandingJournal | null = null,
     private readonly processes: ChildProcesses = children,
+    /** How many times a landing tries again when the branch moved while it ran, before giving up. */
+    private readonly movedRetries = 2,
   ) {}
 
   land(w: Worktree, options: LandOptions = {}): Promise<LandResult> {
@@ -484,10 +493,14 @@ export class LandingQueue {
 
   private async landNow(w: Worktree, options: LandOptions): Promise<LandResult> {
     let result: LandResult;
-    try {
-      result = await this.attempt(w, options);
-    } catch (err) {
-      result = { ok: false, reason: "error", message: err instanceof Error ? err.message : String(err) };
+    // Rebasing is the default: a branch that moved while landing (the user committed) is rebased onto again.
+    for (let tries = 0; ; tries++) {
+      try {
+        result = await this.attempt(w, options);
+      } catch (err) {
+        result = { ok: false, reason: "error", message: err instanceof Error ? err.message : String(err) };
+      }
+      if (result.ok || result.reason !== "moved" || tries >= this.movedRetries || this.processes.stopped) break;
     }
     if (!result.ok && this.processes.stopped) {
       // Cut short by the app quitting: the record stays for `recover` on the next start.
@@ -502,9 +515,17 @@ export class LandingQueue {
   }
 
   private async attempt(w: Worktree, options: LandOptions): Promise<LandResult> {
+    if (await rebaseUnderWay(w.path)) {
+      return {
+        ok: false,
+        reason: "dirty",
+        forWorker: true,
+        message: "A rebase is under way in the worktree. Finish it (resolve the conflicts, git add, git rebase --continue) or undo it (git rebase --abort) first.",
+      };
+    }
     const status = await git(w.path, ["status", "--porcelain"]);
     if (status.stdout) {
-      return { ok: false, reason: "dirty", message: "The worktree has uncommitted changes. Commit them (one commit for the card) first." };
+      return { ok: false, reason: "dirty", forWorker: true, message: "The worktree has uncommitted changes. Commit them (one commit for the card) first." };
     }
     const head = await must(w.path, ["rev-parse", "HEAD"]);
     const commits = Number(await must(w.path, ["rev-list", "--count", `${w.target}..HEAD`]));
@@ -512,25 +533,28 @@ export class LandingQueue {
       // Nothing to land, or it landed already: the app quit or crashed after moving the target.
       const landed = await this.landedAlready(w, head);
       if (landed) return this.finish(w, head, landed.commits, options, true);
-      return { ok: false, reason: "no-commit", message: `There's no commit on ${w.branch} to land.` };
+      return { ok: false, reason: "no-commit", forWorker: true, message: `There's no commit on ${w.branch} to land.` };
     }
     this.record(w, { startHead: head, commits, commit: null });
 
     const rebase = await git(w.path, ["rebase", w.target]);
     if (!rebase.ok) {
       if (this.processes.stopped) return { ok: false, reason: "error", message: rebase.stderr };
-      const conflicted = (await git(w.path, ["diff", "--name-only", "--diff-filter=U"])).stdout;
+      const files = (await git(w.path, ["diff", "--name-only", "--diff-filter=U"])).stdout.split("\n").filter(Boolean);
+      // The worktree goes back as the worker left it; the worker does the rebase itself, knowing the change.
       await git(w.path, ["rebase", "--abort"]);
       return {
         ok: false,
         reason: "conflict",
-        message: `Rebasing onto ${w.target} conflicts${conflicted ? ` in ${conflicted.split("\n").join(", ")}` : ""}.`,
+        files,
+        forWorker: true,
+        message: `Rebasing onto ${w.target} conflicts${files.length ? ` in ${files.join(", ")}` : ""}.`,
       };
     }
 
     if (options.testCommand?.trim()) {
       const tests = await this.runTests(w.path, options.testCommand);
-      if (!tests.ok) return { ok: false, reason: "tests", message: `The tests failed after rebasing:\n${tests.output.slice(-2000)}` };
+      if (!tests.ok) return { ok: false, reason: "tests", forWorker: true, message: `The tests failed after rebasing onto ${w.target}:\n${tests.output.slice(-2000)}` };
     }
 
     const commit = await must(w.path, ["rev-parse", "HEAD"]);
@@ -587,6 +611,15 @@ export class LandingQueue {
     if (!start || start === head) return null;
     return { commits: record?.commits ?? 0 };
   }
+}
+
+/** Whether a rebase is under way (stopped at a conflict, or for editing) in the checkout at `cwd`. */
+async function rebaseUnderWay(cwd: string): Promise<boolean> {
+  for (const dir of ["rebase-merge", "rebase-apply"]) {
+    const r = await git(cwd, ["rev-parse", "--git-path", dir]);
+    if (r.ok && existsSync(resolve(cwd, r.stdout))) return true;
+  }
+  return false;
 }
 
 function shellTests(cwd: string, command: string): Promise<{ ok: boolean; output: string }> {

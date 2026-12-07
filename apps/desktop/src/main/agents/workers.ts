@@ -43,6 +43,24 @@ export interface WorkerDeps {
   askSupervisor?: (projectId: string, cardId: string, question: string) => Promise<string>;
   /** Lands a parallel worker's commit; one queue per repository. */
   land?: (repo: string, worktree: Worktree, settings: ProjectSettings) => Promise<LandResult>;
+  /** Set by the supervisor, when one runs: hears when a card's commit didn't land, and what happens next. */
+  landingNews?: (projectId: string, cardId: string, news: string) => void;
+}
+
+/** A landing that didn't happen. */
+export type LandFailure = Extract<LandResult, { ok: false }>;
+
+/**
+ * How many times a card's landing goes back to its worker to fix (a conflict to rebase, tests that
+ * broke after the rebase), by card_done or the supervisor's retry_landing, before the user is asked.
+ */
+export const MAX_LANDING_RETRIES = 3;
+
+/** A landing given back to the worker: which try this is, and what the worker is told. */
+export interface LandingRetry {
+  attempt: number;
+  max: number;
+  text: string;
 }
 
 export interface StartOptions {
@@ -74,6 +92,8 @@ export class CardWorkers {
   private pendingResumes = new Map<string, Map<string, string>>();
   /** Per project, by card: starts under way (see `start`). */
   private starting = new Map<string, Map<string, Promise<SessionRecord>>>();
+  /** By repository and card branch: landings given back to the worker so far, and the last failure. */
+  private retries = new Map<string, { used: number; last: LandFailure | null }>();
 
   constructor(private readonly deps: WorkerDeps) {
     deps.land ??= (repo, worktree, settings) =>
@@ -161,6 +181,81 @@ export class CardWorkers {
   /** Where workers' ask_supervisor questions go; the supervisor sets this. */
   set askSupervisor(fn: WorkerDeps["askSupervisor"]) {
     this.deps.askSupervisor = fn;
+  }
+
+  /** Who hears about landings that didn't happen; the supervisor sets this. */
+  set landingNews(fn: WorkerDeps["landingNews"]) {
+    this.deps.landingNews = fn;
+  }
+
+  private retryKey = (repo: string, branch: string) => `${repo}\0${branch}`;
+
+  /**
+   * A card's commit didn't land. If the worker can put it right (see LandResult's forWorker) and has
+   * tries left, it's given back to the worker, with what to do; otherwise null: the user is asked.
+   * Either way the supervisor hears.
+   */
+  private landingFailed(project: DesktopProject, cardId: string, worktree: Worktree, result: LandFailure): LandingRetry | null {
+    const key = this.retryKey(project.repoPath, worktree.branch);
+    const entry = this.retries.get(key) ?? { used: 0, last: null };
+    entry.last = result;
+    this.retries.set(key, entry);
+    const what = result.reason === "conflict" ? `rebasing onto ${worktree.target} conflicts${result.files?.length ? ` in ${result.files.join(", ")}` : ""}` : result.message.split("\n")[0]!;
+    if (!result.forWorker || entry.used >= MAX_LANDING_RETRIES) {
+      const after = result.forWorker ? ` after ${entry.used} ${entry.used === 1 ? "try" : "tries"} by its worker` : "";
+      this.deps.landingNews?.(project.id, cardId, `its commit didn't land${after} (${what}); it's waiting for the user`);
+      return null;
+    }
+    entry.used++;
+    this.deps.landingNews?.(project.id, cardId, `its commit didn't land (${what}); given back to its worker to fix (attempt ${entry.used} of ${MAX_LANDING_RETRIES})`);
+    return { attempt: entry.used, max: MAX_LANDING_RETRIES, text: landingRetryMessage(result, worktree.target, entry.used, MAX_LANDING_RETRIES) };
+  }
+
+  /**
+   * For the supervisor: has the card's worker rebase its commit onto the branch it lands on and try
+   * landing again, with the conflicting files if the last try conflicted. The worker does it (it knows
+   * the change); the app still does the landing, when the worker calls card_done. Counts toward
+   * MAX_LANDING_RETRIES; beyond that it's the user's call. Returns what the supervisor is told.
+   */
+  async retryLanding(projectId: string, cardId: string): Promise<string> {
+    const { deps } = this;
+    const project = deps.project(projectId);
+    if (!project) return "That project isn't in the app.";
+    const number = deps.board.doc(projectId)?.cards[cardId]?.number ?? "?";
+    const session = deps.sessions.list({ cardId }).find((s) => s.role === "worker" && deps.sessions.worktree(s.id));
+    const worktree = session ? deps.sessions.worktree(session.id) : null;
+    if (!session || !worktree) return `#${number} has no worker commit waiting to land.`;
+    if (deps.runtime.isLive(session.id) && session.state === "running") {
+      return `The worker on #${number} is still working. It lands its commit with card_done, and you'll hear if that fails.`;
+    }
+    if (!existsSync(worktree.path)) return `#${number}'s worktree has been cleaned up, so there's nothing to land. Start the card again.`;
+    const key = this.retryKey(project.repoPath, worktree.branch);
+    const entry = this.retries.get(key) ?? { used: 0, last: null };
+    if (entry.used >= MAX_LANDING_RETRIES) {
+      return `#${number}'s landing has gone back to its worker ${entry.used} times already. The user decides now: tell them, and leave the card.`;
+    }
+    const attempt = entry.used + 1;
+    const last = entry.last;
+    const text = last?.forWorker
+      ? landingRetryMessage(last, worktree.target, attempt, MAX_LANDING_RETRIES)
+      : `Your commit hasn't landed on ${worktree.target} yet${last ? ` (last time: ${last.message})` : ""}. Call card_done again: the app rebases your commit onto ${worktree.target}, ${deps.settings(projectId).testCommand ? "runs the tests, " : ""}and lands it. If that conflicts, card_done tells you how to rebase it yourself. (Attempt ${attempt} of ${MAX_LANDING_RETRIES}.)`;
+    const message = `From the supervisor: ${text}`;
+    try {
+      if (deps.runtime.isLive(session.id)) deps.runtime.send(session.id, message);
+      else this.resume(session, message);
+    } catch (err) {
+      return `Couldn't reach the worker on #${number}: ${err instanceof Error ? err.message : err}`;
+    }
+    entry.used = attempt;
+    this.retries.set(key, entry);
+    if (deps.board.online(projectId) && deps.board.doc(projectId)?.cards[cardId]) {
+      deps.board.dispatch(projectId, {
+        type: "appendToCard",
+        id: cardId,
+        text: logEntry(`Landing retried: the worker rebases onto ${worktree.target} and lands again (attempt ${attempt} of ${MAX_LANDING_RETRIES}).`, deps.agentName, Date.now()),
+      });
+    }
+    return `Asked the worker on #${number} to rebase onto ${worktree.target} and land again (attempt ${attempt} of ${MAX_LANDING_RETRIES}). You'll hear how it goes.`;
   }
 
   /** The session working on the card on this Mac, if one is running. */
@@ -502,6 +597,7 @@ export class CardWorkers {
         ? async () => {
             const result = await deps.land!(project.repoPath, worktree, deps.settings(project.id));
             if (result.ok) {
+              this.retries.delete(this.retryKey(project.repoPath, worktree.branch));
               deps.sessions.setWorktree(sessionId, null);
               deps.sessions.worktreeLanded(project.repoPath, worktree.branch, result.commit);
               // Whatever the landing couldn't remove, and the record of it, goes now.
@@ -510,6 +606,7 @@ export class CardWorkers {
             return result;
           }
         : undefined,
+      landingFailed: worktree ? (result) => this.landingFailed(project, cardId, worktree, result) : undefined,
     });
     return {
       options: {
@@ -544,6 +641,8 @@ export function boardTools(
     sessionId: () => string;
     /** For a worker in a worktree: lands its commit. */
     land?: () => Promise<LandResult>;
+    /** A landing failed: the try given back to the worker, or null (or unset) to ask the user. */
+    landingFailed?: (result: LandFailure) => LandingRetry | null;
   },
 ): BoardToolHandlers {
   const { board, projectId, cardId, agentName } = ctx;
@@ -575,6 +674,12 @@ export function boardTools(
         // The app is quitting; the landing is finished or undone when it opens again, and this worker resumed.
         if (!landed.ok && landed.reason === "interrupted") return landed.message;
         if (!landed.ok) {
+          const retry = ctx.landingFailed?.(landed) ?? null;
+          if (retry) {
+            const why = landed.reason === "conflict" ? "rebase and resolve" : "fix";
+            append(`**Landing failed:** ${landed.message}\nGiven back to the worker to ${why} (attempt ${retry.attempt} of ${retry.max}).`);
+            return retry.text;
+          }
           append(`**Landing failed:** ${landed.message}`);
           ctx.runtime.holdForUser(ctx.sessionId(), `The commit didn't land: ${landed.message}`);
           return `Your commit didn't land: ${landed.message}\nThe user has been told. End your turn; they'll reply with what to do.`;
@@ -624,6 +729,30 @@ export function boardTools(
   };
 }
 
+/**
+ * What a worker is told when its commit didn't land and it's to put it right: for a conflict, how to
+ * rebase its own branch and resolve it; for tests that broke after the rebase, to fix them.
+ */
+export function landingRetryMessage(result: LandFailure, target: string, attempt: number, max: number): string {
+  const tries = `(attempt ${attempt} of ${max}; after that the user is asked)`;
+  if (result.reason === "conflict") {
+    const files = result.files ?? [];
+    return [
+      `Your commit didn't land: ${result.message} Work that landed on ${target} since you started changes the same lines. The app put your branch back as it was. Rebase it yourself, here in your worktree ${tries}:`,
+      `1. See what landed and why: git log -p HEAD..${target}${files.length ? ` -- ${files.join(" ")}` : ""}`,
+      `2. Run git rebase ${target}. Resolve each conflict so both changes work: keep what landed on ${target} and redo your card's change on top of it. Don't drop either side just to end the conflict.`,
+      "3. git add the resolved files, then git rebase --continue (git rebase --abort starts over).",
+      "4. Run the tests and type checks, fix what broke, and keep one commit for the card.",
+      "5. Call card_done again.",
+      `Change only your own branch: never check out, reset or push ${target}. If you can't tell how the two changes fit together, ask with ask_supervisor.`,
+    ].join("\n");
+  }
+  if (result.reason === "tests") {
+    return `Your commit didn't land: ${result.message}\nYour branch is now rebased onto ${target}. Fix what broke here in your worktree (amend your commit, so the card stays one commit), run the tests and type checks, then call card_done again ${tries}.`;
+  }
+  return `Your commit didn't land: ${result.message}\nPut it right here in your worktree, then call card_done again ${tries}.`;
+}
+
 /** The first message: the card itself. */
 export function workerPrompt(card: Card, boardTitle: string): string {
   return [
@@ -651,7 +780,7 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
     "- Run the project's tests and type checks before you finish.",
     "- Finish with exactly one git commit for this card: stage only your changes, and don't combine it with other work.",
     worktree
-      ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge, rebase or push: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it.`
+      ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge or push, and don't rebase unless card_done or the supervisor asks you to: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it. If that conflicts, card_done gives it back to you with the files to resolve: rebase your own branch then, never ${worktree.target}.`
       : "- Commit on the branch that's checked out. Don't push, merge or rebase.",
     worktree?.reused ? reusedNote(worktree) : "",
     "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash) when you've finished.",

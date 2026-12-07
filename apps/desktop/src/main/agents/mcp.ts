@@ -73,6 +73,12 @@ export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHan
         { card, answer: z.string().min(1).max(4000) },
         async (args) => text(await handlers.answer_worker(args)),
       ),
+      tool(
+        "retry_landing",
+        "Have the worker on a card rebase its commit onto the branch work lands on, resolve any conflicts, and land it again. For a commit that didn't land (a conflict, tests that broke, or the branch moved). The app does the landing; each card gets a few tries before the user is asked.",
+        { card },
+        async (args) => text(await handlers.retry_landing(args)),
+      ),
     ],
   });
 }
