@@ -1153,6 +1153,7 @@ button.gh-card:hover {
   white-space: nowrap;
 }
 
+.code-view-language,
 .code-view-size {
   color: var(--text-3);
   font-size: 12px;
@@ -1220,6 +1221,124 @@ button.gh-card:hover {
   padding-right: 16px;
   white-space: pre;
   user-select: text;
+}
+
+/* Syntax colours for highlight.js's classes (renderer/code/highlight.ts), light then dark. */
+.code-text {
+  --syntax-keyword: #cf222e;
+  --syntax-string: #0a3069;
+  --syntax-number: #0550ae;
+  --syntax-title: #8250df;
+  --syntax-type: #953800;
+  --syntax-tag: #116329;
+  --syntax-comment: #6e7781;
+  --syntax-added: #116329;
+  --syntax-added-bg: #dafbe1;
+  --syntax-removed: #82071e;
+  --syntax-removed-bg: #ffebe9;
+}
+
+@media (prefers-color-scheme: dark) {
+  .code-text {
+    --syntax-keyword: #ff7b72;
+    --syntax-string: #a5d6ff;
+    --syntax-number: #79c0ff;
+    --syntax-title: #d2a8ff;
+    --syntax-type: #ffa657;
+    --syntax-tag: #7ee787;
+    --syntax-comment: #8b949e;
+    --syntax-added: #aff5b4;
+    --syntax-added-bg: #033a16;
+    --syntax-removed: #ffdcd7;
+    --syntax-removed-bg: #67060c;
+  }
+}
+
+.hljs-keyword,
+.hljs-doctag,
+.hljs-meta .hljs-keyword,
+.hljs-template-tag,
+.hljs-template-variable,
+.hljs-type,
+.hljs-variable.language_ {
+  color: var(--syntax-keyword);
+}
+
+.hljs-title,
+.hljs-title.class_,
+.hljs-title.function_ {
+  color: var(--syntax-title);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-literal,
+.hljs-meta,
+.hljs-number,
+.hljs-operator,
+.hljs-variable,
+.hljs-selector-attr,
+.hljs-selector-class,
+.hljs-selector-id,
+.hljs-property {
+  color: var(--syntax-number);
+}
+
+.hljs-regexp,
+.hljs-string,
+.hljs-meta .hljs-string {
+  color: var(--syntax-string);
+}
+
+.hljs-built_in,
+.hljs-symbol,
+.hljs-title.class_.inherited__ {
+  color: var(--syntax-type);
+}
+
+.hljs-comment,
+.hljs-code,
+.hljs-formula {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo {
+  color: var(--syntax-tag);
+}
+
+.hljs-subst {
+  color: inherit;
+}
+
+.hljs-section {
+  color: var(--syntax-number);
+  font-weight: 600;
+}
+
+.hljs-bullet {
+  color: var(--syntax-type);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
+}
+
+.hljs-addition {
+  background: var(--syntax-added-bg);
+  color: var(--syntax-added);
+}
+
+.hljs-deletion {
+  background: var(--syntax-removed-bg);
+  color: var(--syntax-removed);
 }
 
 .btn.is-active {
