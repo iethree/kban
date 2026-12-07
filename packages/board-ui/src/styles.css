@@ -935,6 +935,47 @@ a.brand:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
+/* A collapsed column is a narrow strip: one toggle with its icon, count and sideways name. */
+.column.is-collapsed {
+  width: 40px;
+}
+
+.column-expand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 10px 0 12px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
+  transition: background 0.1s;
+}
+
+.column-expand:hover {
+  background: var(--hover);
+}
+
+.column-expand-chevron {
+  flex: none;
+  color: var(--text-3);
+}
+
+.column-expand .column-name {
+  max-width: none;
+  writing-mode: vertical-rl;
+}
+
+/* The collapse toggle is a disclosure, not an open menu; don't paint it as pressed. */
+.column-collapse.icon-btn[aria-expanded="true"]:not(:hover) {
+  background: transparent;
+  color: var(--text-2);
+}
+
 .column-header {
   display: flex;
   align-items: center;
@@ -1051,15 +1092,16 @@ input.column-name {
   color: var(--text-3);
 }
 
+/* Just a + until it's clicked, then wide enough to type a column name. */
 .add-column {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   flex: none;
   align-self: flex-start;
-  width: 292px;
+  width: 40px;
   height: 42px;
-  padding: 0 12px;
+  padding: 0;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-lg);
   background: transparent;
@@ -1076,6 +1118,7 @@ button.add-column:hover:not(:disabled) {
 }
 
 .add-column.is-editing {
+  width: 292px;
   padding: 0 5px;
   border-style: solid;
   background: var(--column);
@@ -3734,9 +3777,12 @@ div.md-source.is-static:hover {
     scroll-snap-type: x mandatory;
     scroll-padding-inline: 16px;
   }
+  .column:not(.is-collapsed),
+  .add-column.is-editing {
+    width: min(292px, calc(100vw - 48px));
+  }
   .column,
   .add-column {
-    width: min(292px, calc(100vw - 48px));
     scroll-snap-align: start;
   }
   .column-actions {

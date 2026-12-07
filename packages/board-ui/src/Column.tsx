@@ -1,7 +1,7 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { ArrowLeft, ArrowRight, Ellipsis, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronsLeftRight, ChevronsRightLeft, Ellipsis, Plus, Trash2 } from "lucide-react";
 import { COLUMN_ICONS, COLUMN_ICON_LABEL, columnIcon } from "@kban/shared/column-icons";
 import { LIMITS, type Card, type Column, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
@@ -16,6 +16,9 @@ interface Props {
   labelColors: Record<string, string> | undefined;
   index: number;
   columnCount: number;
+  /** Shrunk to a narrow strip showing only its icon, name and card count. */
+  collapsed: boolean;
+  onToggleCollapsed: (columnId: string, open?: boolean) => void;
   dispatch: (op: Op) => void;
   onOpenCard: (id: string) => void;
 }
@@ -27,16 +30,53 @@ export const BoardColumn = memo(function BoardColumn({
   labelColors,
   index,
   columnCount,
+  collapsed,
+  onToggleCollapsed,
   dispatch,
   onOpenCard,
 }: Props) {
+  // The whole column accepts drops, so cards can be dragged onto a collapsed one.
   const { setNodeRef, isOver } = useDroppable({ id: column.id });
   const [composing, setComposing] = useState(false);
   const readOnly = useReadOnly();
   const visible = cardIds.filter((id) => cards[id]);
+  const name = column.name || "Untitled";
+
+  // The toggle button swaps between the two layouts, so keep focus on it when it's used.
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  const toggleCollapsed = (open: boolean) => {
+    refocus.current = true;
+    onToggleCollapsed(column.id, open);
+  };
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    toggleRef.current?.focus();
+  }, [collapsed]);
+
+  if (collapsed) {
+    return (
+      <section ref={setNodeRef} className={`column is-collapsed${isOver ? " is-over" : ""}`} aria-label={name}>
+        <button
+          type="button"
+          ref={toggleRef}
+          className="column-expand"
+          aria-expanded={false}
+          title={`Expand ${name}`}
+          onClick={() => toggleCollapsed(true)}
+        >
+          <ChevronsLeftRight size={15} className="column-expand-chevron" aria-hidden />
+          <StatusIcon icon={columnIcon(column)} />
+          <span className="column-count">{visible.length}</span>
+          <span className="column-name">{name}</span>
+        </button>
+      </section>
+    );
+  }
 
   return (
-    <section ref={setNodeRef} className={`column${isOver ? " is-over" : ""}`} aria-label={column.name}>
+    <section ref={setNodeRef} className={`column${isOver ? " is-over" : ""}`} aria-label={name}>
       <header className="column-header">
         {readOnly ? (
           <span className="column-icon-btn is-static" title={COLUMN_ICON_LABEL[columnIcon(column)]}>
@@ -54,8 +94,8 @@ export const BoardColumn = memo(function BoardColumn({
           onCommit={(name) => dispatch({ type: "renameColumn", id: column.id, name: name || column.name })}
         />
         <span className="column-count">{visible.length}</span>
-        {!readOnly && (
-          <div className="column-actions">
+        <div className="column-actions">
+          {!readOnly && (
             <button
               type="button"
               className="icon-btn"
@@ -65,6 +105,19 @@ export const BoardColumn = memo(function BoardColumn({
             >
               <Plus size={15} />
             </button>
+          )}
+          <button
+            type="button"
+            ref={toggleRef}
+            className="icon-btn column-collapse"
+            aria-expanded
+            aria-label={`Collapse ${name}`}
+            title="Collapse column"
+            onClick={() => toggleCollapsed(false)}
+          >
+            <ChevronsRightLeft size={15} />
+          </button>
+          {!readOnly && (
             <Menu label="Column options" trigger={<Ellipsis size={15} />}>
               <MenuItem
                 icon={<ArrowLeft size={14} />}
@@ -94,8 +147,8 @@ export const BoardColumn = memo(function BoardColumn({
                 Delete column
               </MenuItem>
             </Menu>
-          </div>
-        )}
+          )}
+        </div>
       </header>
 
       <SortableContext items={visible} strategy={verticalListSortingStrategy}>

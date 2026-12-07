@@ -253,7 +253,7 @@ export function ProjectView({
 
             <div className="desk-view">
             {view.kind === "board" ? (
-              <BoardView doc={doc} dispatch={dispatch} onOpenCard={openCard} />
+              <BoardView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "list" ? (
               <ListView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "activity" ? (

@@ -256,7 +256,7 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
             </div>
 
             {view.kind === "board" ? (
-              <BoardView doc={doc} dispatch={dispatch} onOpenCard={openCard} />
+              <BoardView projectId={projectId} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "list" ? (
               <ListView projectId={projectId} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "activity" ? (
