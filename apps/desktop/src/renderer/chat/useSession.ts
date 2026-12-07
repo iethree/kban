@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Approval, SessionRecord } from "../../ipc/contract";
+import type { SessionRecord } from "../../ipc/contract";
 import { applyContext, type ContextUsage } from "../../ipc/usage";
 import { kban } from "../bridge";
 import { addUserMessage, applyMessage, EMPTY_CHAT, type ChatState } from "./model";
 
-/** One session's chat: its transcript, then live messages, its state, its pending approvals and how full its context is. */
+/**
+ * One session's chat: its transcript, then live messages, its state and how full its context is.
+ * What it waits on the user for comes from its status (see statuses.ts).
+ */
 export function useSession(session: SessionRecord | null) {
   const id = session?.id ?? null;
   const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
   const [record, setRecord] = useState<SessionRecord | null>(session);
-  const [approvals, setApprovals] = useState<Approval[]>([]);
   const [context, setContext] = useState<ContextUsage | null>(null);
 
   useEffect(() => {
@@ -33,10 +35,8 @@ export function useSession(session: SessionRecord | null) {
           setContext((c) => applyContext(c, event.message));
         }
       } else if (event.type === "state" && event.session.id === id) setRecord(event.session);
-      else if (event.type === "approval" && event.approval.sessionId === id) setApprovals((a) => [...a, event.approval]);
-      else if (event.type === "approval-done" && event.sessionId === id) setApprovals((a) => a.filter((x) => x.id !== event.approvalId));
     });
-    void Promise.all([kban.invoke("agents:history", id), kban.invoke("agents:approvals")]).then(([history, pending]) => {
+    void kban.invoke("agents:history", id).then((history) => {
       if (!current) return;
       let state = EMPTY_CHAT;
       let ctx: ContextUsage | null = null;
@@ -47,7 +47,6 @@ export function useSession(session: SessionRecord | null) {
       buffered = null;
       setChat(state);
       setContext(ctx);
-      setApprovals(pending.filter((a) => a.sessionId === id));
     });
     return () => {
       current = false;
@@ -65,5 +64,5 @@ export function useSession(session: SessionRecord | null) {
     [id, record?.state],
   );
 
-  return { chat, record, approvals, context, send };
+  return { chat, record, context, send };
 }

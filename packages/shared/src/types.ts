@@ -31,6 +31,22 @@ export const RUN_STALE_MS = 5 * 60_000;
 
 export const isRunStale = (run: CardRun, now: number) => now - run.updatedAt > RUN_STALE_MS;
 
+/**
+ * A comment on a card, from a person ("user") or an agent. Comments can't be edited, only deleted.
+ * `readAt` is when the other side read it: an agent for a person's comment, a person for an
+ * agent's. Unread comments are how a person's input reaches an agent and an agent's update
+ * reaches a person.
+ */
+export interface Comment {
+  id: string;
+  /** Who wrote it: a person's or agent's name, or "" when the app doesn't know it. */
+  author: string;
+  by: "user" | "agent";
+  text: string;
+  createdAt: number;
+  readAt?: number;
+}
+
 export interface Card {
   id: string;
   /** Short per-project number shown as #12; assigned by the server, never reused. */
@@ -48,6 +64,8 @@ export interface Card {
   labels?: string[];
   /** Set while an agent session is attached to the card; see CardRun. */
   run?: CardRun;
+  /** Oldest first. Missing on cards nobody has commented on. */
+  comments?: Comment[];
   createdAt: number;
   updatedAt: number;
 }
@@ -117,6 +135,14 @@ export type Op =
   | { type: "setCardRun"; id: string; run: Omit<CardRun, "updatedAt"> | null }
   /** Adds text to the end of the description without touching what's there. */
   | { type: "appendToCard"; id: string; text: string }
+  /**
+   * Adds a comment. `by` is set by the server for HTTP callers (always "agent"); the browser app
+   * sends "user", and the desktop app's agents "agent".
+   */
+  | { type: "addComment"; id: string; comment: Pick<Comment, "id" | "author" | "by" | "text"> }
+  /** Marks every unread comment on the card that `by`'s side didn't write as read. */
+  | { type: "readComments"; id: string; by: Comment["by"] }
+  | { type: "deleteComment"; id: string; commentId: string }
   | { type: "addDocument"; document: { id: string } & DocumentFields }
   | { type: "updateDocument"; id: string; patch: Partial<DocumentFields> }
   | { type: "deleteDocument"; id: string }
@@ -134,7 +160,11 @@ export type ServerMessage =
   | { t: "init"; doc: Doc; version: number; peers: number; readOnly?: boolean }
   | { t: "reset"; doc: Doc; version: number }
   | { t: "op"; opId: string; op: Op; at: number; version: number }
-  | { t: "ack"; opId: string }
+  /**
+   * The op was not applied: invalid, a no-op, a repeat, or refused. A refused op carries `error`
+   * (to show the person who made it) and `code`, such as "project_full".
+   */
+  | { t: "ack"; opId: string; error?: string; code?: string }
   | { t: "presence"; peers: number }
   /** New or updated feed entries; an entry whose seq the client already has replaces it. */
   | { t: "activity"; entries: ActivityEntry[] };
@@ -150,8 +180,15 @@ export const LIMITS = {
   labelColors: 500,
   runField: 100,
   description: 20_000,
+  comment: 10_000,
+  commentsPerCard: 500,
   columns: 50,
   cards: 5_000,
   documents: 500,
   body: 100_000,
+  /**
+   * The whole project as stored: the project row plus every card and document, as UTF-8 JSON. The
+   * server refuses edits that would grow it past this, so it stays small enough to load and send.
+   */
+  projectBytes: 8 * 1024 * 1024,
 };

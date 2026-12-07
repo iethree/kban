@@ -50,7 +50,12 @@ export class StatsStore {
     ) WITHOUT ROWID`);
   }
 
+  /**
+   * Records a project's latest size and adds its usage counts. Reports from rooms nobody made a
+   * project in are dropped: older builds sent them for any id that was requested.
+   */
   report(r: ProjectReport, now: number) {
+    if (!r.initialized) return;
     const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
     this.sql.exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('tracking_since', ?)`, String(now));
     this.sql.exec(
@@ -93,6 +98,18 @@ export class StatsStore {
       );
     }
     this.sql.exec(`DELETE FROM days WHERE day < ?`, today - RETAIN_DAYS);
+  }
+
+  /** Adds an uploaded file to the media bucket's running totals. Files are never deleted, so these only grow. */
+  addMedia(bytes: number) {
+    const n = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+    this.sql.exec(`INSERT INTO meta (key, value) VALUES ('media_bytes', ?) ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + ?`, String(n), n);
+    this.sql.exec(`INSERT INTO meta (key, value) VALUES ('media_files', '1') ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1`);
+  }
+
+  private metaNumber(key: string): number {
+    const row = this.sql.exec(`SELECT value FROM meta WHERE key = ?`, key).toArray()[0];
+    return row ? Number(row.value) || 0 : 0;
   }
 
   snapshot(now: number): SiteStats {
@@ -231,6 +248,8 @@ export class StatsStore {
       documents: totals.documents!,
       bytes: totals.bytes!,
       maxBytes: totals.max_bytes!,
+      mediaBytes: this.metaNumber("media_bytes"),
+      mediaFiles: this.metaNumber("media_files"),
       userEdits7: userEdits7,
       agentEdits7: agentEdits7,
       requests1: requests.get(today) ?? 0,

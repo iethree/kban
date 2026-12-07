@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { DesktopProject, SessionRecord } from "../src/ipc/contract";
+import type { AgentStatus, DesktopProject } from "../src/ipc/contract";
 import {
   filterProjects,
   lastActivity,
@@ -8,6 +8,7 @@ import {
   loadSort,
   monogram,
   moveProject,
+  pickProject,
   projectActivity,
   saveOrder,
   saveSort,
@@ -17,42 +18,61 @@ import {
 
 const project = (id: string, title: string, repoPath = `/repos/${id}`): DesktopProject => ({ id, title, repoPath, origin: "", hasKey: false, url: "" });
 
-const session = (s: Partial<SessionRecord>): SessionRecord => ({
-  id: "s1",
-  projectId: "p1",
-  cardId: null,
-  role: "worker",
-  cwd: "/repo",
-  title: "Card",
-  state: "running",
-  costUsd: 0,
-  error: null,
-  forkedFrom: null,
-  model: null,
-  effort: null,
-  createdAt: 0,
-  updatedAt: 0,
-  ...s,
-});
+/** A worker's status; finished work is unseen unless the test says otherwise. */
+const session = (s: Partial<AgentStatus> & { id?: string; updatedAt?: number }): AgentStatus => {
+  const { id = "s1", updatedAt = 0, ...rest } = s;
+  const state = rest.state ?? "running";
+  return {
+    sessionId: id,
+    projectId: "p1",
+    cardId: null,
+    role: "worker",
+    title: "Card",
+    live: state !== "idle",
+    unseen: state !== "running",
+    needs: state === "needs-you" ? { approvals: [], question: null, askedAt: null, reason: null } : null,
+    error: null,
+    changedAt: updatedAt,
+    ...rest,
+    state,
+  };
+};
 
 const memory = () => {
   const items = new Map<string, string>();
   return { getItem: (k: string) => items.get(k) ?? null, setItem: (k: string, v: string) => void items.set(k, v), items };
 };
 
-test("a project with a worker running or waiting on the user gets a green dot", () => {
+test("each project's dot is its most urgent state: needs you, failed, running, then unseen", () => {
   const dots = projectActivity(
-    [session({ id: "a", projectId: "p1", state: "running" }), session({ id: "b", projectId: "p2", state: "needs-you" }), session({ id: "c", projectId: "p3", state: "failed" })],
+    [
+      session({ id: "a", projectId: "p1", state: "running" }),
+      session({ id: "b", projectId: "p2", state: "needs-you" }),
+      session({ id: "b2", projectId: "p2", state: "running" }),
+      session({ id: "c", projectId: "p3", state: "failed", updatedAt: 200 }),
+      session({ id: "c2", projectId: "p3", state: "running" }),
+      session({ id: "d", projectId: "p4", state: "idle", updatedAt: 200 }),
+    ],
     {},
     0,
     null,
   );
-  expect(dots.get("p1")).toBe("live");
-  expect(dots.get("p2")).toBe("live");
-  expect(dots.has("p3")).toBe(false);
+  expect(Object.fromEntries(dots)).toEqual({ p1: "running", p2: "needs-you", p3: "failed", p4: "unseen" });
 });
 
-test("work that finished after the user last opened the project gets a blue dot, until they open it", () => {
+test("a session waiting for the user lights its project whatever its role, even the open project", () => {
+  const sessions = [session({ id: "a", projectId: "p1", role: "chat", state: "needs-you" }), session({ id: "b", projectId: "p2", role: "supervisor", state: "needs-you" })];
+  const dots = projectActivity(sessions, {}, 0, "p1");
+  expect(dots.get("p1")).toBe("needs-you");
+  expect(dots.get("p2")).toBe("needs-you");
+});
+
+test("failures and finished work the user has already opened stay dark", () => {
+  const sessions = [session({ id: "a", projectId: "p1", state: "failed", updatedAt: 200, unseen: false }), session({ id: "b", projectId: "p2", state: "idle", updatedAt: 200, unseen: false })];
+  expect(projectActivity(sessions, {}, 0, null).size).toBe(0);
+});
+
+test("work that finished after the user last opened the project gets a dot, until they open it", () => {
   const sessions = [session({ id: "a", projectId: "p1", state: "idle", updatedAt: 200 }), session({ id: "b", projectId: "p2", state: "idle", updatedAt: 200 })];
   const dots = projectActivity(sessions, { p1: 100, p2: 300 }, 0, null);
   expect(dots.get("p1")).toBe("unseen");
@@ -61,7 +81,7 @@ test("work that finished after the user last opened the project gets a blue dot,
   expect(projectActivity(sessions, { p1: 100 }, 0, "p1").has("p1")).toBe(false);
 });
 
-test("a live worker outranks finished work, and chats don't count as workers", () => {
+test("a running worker outranks finished work, and chats and supervisors don't count as workers", () => {
   const dots = projectActivity(
     [
       session({ id: "a", projectId: "p1", state: "idle", updatedAt: 200 }),
@@ -74,7 +94,7 @@ test("a live worker outranks finished work, and chats don't count as workers", (
     0,
     null,
   );
-  expect(dots.get("p1")).toBe("live");
+  expect(dots.get("p1")).toBe("running");
   expect(dots.has("p2")).toBe(false);
   expect(dots.has("p3")).toBe(false);
 });
@@ -145,4 +165,16 @@ test("sidebar preferences round-trip through storage and ignore junk", () => {
   expect(loadSort(storage)).toBe("manual");
   expect(loadOrder(storage)).toEqual([]);
   expect(loadSeen(storage)).toEqual({});
+});
+
+test("the project shown stays; at startup the remembered one opens; otherwise the first", () => {
+  const list = [project("a", "A"), project("b", "B")];
+  expect(pickProject(list, "b", "a")).toBe("b");
+  expect(pickProject(list, null, "b")).toBe("b");
+  // The remembered project was removed since.
+  expect(pickProject(list, null, "gone")).toBe("a");
+  expect(pickProject(list, null, null)).toBe("a");
+  // The project shown was removed: the first, not the one remembered from the last launch.
+  expect(pickProject(list, "gone", "b")).toBe("a");
+  expect(pickProject([], null, "b")).toBeNull();
 });

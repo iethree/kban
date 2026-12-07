@@ -37,6 +37,10 @@ export const SUPERVISOR_TOOL_NAMES = [
   "answer_worker",
 ].map((t) => `mcp__kban_supervisor__${t}`);
 
+/** spawn_worker's refusal on a board the app has no key for. */
+export const untrustedBoard = (card: number) =>
+  `Refused: #${card} was not started. This board has no key in the app, so anyone with its link can add cards, and the supervisor may not start them. The user must start #${card} in the app, or the app must protect the board with a key first. Tell the user, start no other cards, and end your turn.`;
+
 /** The supervisor reads the repository but never changes it: workers do that. */
 export const SUPERVISOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
 
@@ -47,6 +51,11 @@ export interface SupervisorDeps {
   board: BoardAccess;
   project: (projectId: string) => DesktopProject | null;
   settings: (projectId: string) => ProjectSettings;
+  /**
+   * True if the app holds a key for the project's board. Without one, anyone with the link could
+   * add a card for an agent here to run, so the supervisor starts nothing by itself.
+   */
+  hasKey: (projectId: string) => boolean;
   agentName: string;
   mcpServer: (handlers: SupervisorToolHandlers) => McpServerConfig;
   /** How long a worker waits for the supervisor's answer before asking the user. */
@@ -105,14 +114,15 @@ export class Supervisor {
 
     if (p.sessionId && deps.runtime.isLive(p.sessionId)) {
       if (p.status !== "running") {
-        this.set(projectId, { status: "running", reason: null, autoPaused: false });
-        const updates = p.feed.splice(0);
+        // Sent first: at a spending limit it's refused, and the supervisor stays paused.
         deps.runtime.send(
           p.sessionId,
-          ["You're running again. Check workers_status and the board, then carry on.", ...(updates.length ? ["", "While you were paused:", ...updates] : [])].join(
+          ["You're running again. Check workers_status and the board, then carry on.", ...(p.feed.length ? ["", "While you were paused:", ...p.feed] : [])].join(
             "\n",
           ),
         );
+        p.feed = [];
+        this.set(projectId, { status: "running", reason: null, autoPaused: false });
       }
       return this.state(projectId);
     }
@@ -190,7 +200,9 @@ export class Supervisor {
   boardStatus(projectId: string, status: string) {
     const p = this.projects.get(projectId);
     if (!p) return;
-    if (status === "offline" && p.status === "running") void this.pause(projectId, "The board went offline.", true);
+    if ((status === "offline" || status === "locked") && p.status === "running") {
+      void this.pause(projectId, status === "locked" ? "The board needs a key again." : "The board went offline.", true);
+    }
     else if (status === "open" && p.status === "paused" && p.autoPaused) {
       try {
         this.play(projectId);
@@ -237,6 +249,8 @@ export class Supervisor {
   }
 
   private onRuntimeEvent(event: RuntimeEvent) {
+    // A spending limit stopped the project's work: start nothing more until the user plays again.
+    if (event.type === "budget") return void this.pause(event.projectId, event.reason);
     if (event.type !== "state") return;
     const s = event.session;
     const p = this.projects.get(s.projectId);
@@ -249,7 +263,8 @@ export class Supervisor {
     if (s.role !== "worker" || !s.cardId || p.status === "stopped") return;
     if (s.state === "running") return;
     const card = this.deps.board.doc(s.projectId)?.cards[s.cardId];
-    const what = s.state === "idle" ? "finished its turn" : s.state === "needs-you" ? "is waiting for the user" : `failed: ${s.error ?? "unknown error"}`;
+    const what =
+      s.state === "idle" ? "finished its turn" : s.state === "needs-you" ? `is waiting for the user${s.error ? `: ${s.error}` : ""}` : `failed: ${s.error ?? "unknown error"}`;
     this.notify(s.projectId, `- #${card?.number ?? "?"} ${card?.title ?? ""}: ${what} ($${s.costUsd.toFixed(2)} so far)`);
   }
 
@@ -262,7 +277,12 @@ export class Supervisor {
     p.feedTimer = setTimeout(() => {
       p.feedTimer = null;
       if (p.status !== "running" || !p.sessionId || !this.deps.runtime.isLive(p.sessionId) || !p.feed.length) return;
-      this.deps.runtime.send(p.sessionId, ["Updates:", ...p.feed.splice(0), "", "Check the board and decide what's next."].join("\n"));
+      try {
+        this.deps.runtime.send(p.sessionId, ["Updates:", ...p.feed, "", "Check the board and decide what's next."].join("\n"));
+        p.feed = [];
+      } catch {
+        // Refused at a spending limit, which pauses the supervisor: the news waits for play.
+      }
     }, this.deps.feedDelayMs ?? 1500);
   }
 
@@ -290,6 +310,7 @@ export class Supervisor {
         if (!running()) return "The supervisor is paused, so no new workers start. End your turn.";
         const c = byNumber(card);
         if (!c) return `There's no card #${card}.`;
+        if (!deps.hasKey(projectId)) return untrustedBoard(card);
         try {
           const session = await deps.workers.start(projectId, c.id, { extraInstructions: instructions ? `- From the supervisor: ${instructions}` : undefined });
           return `Started a worker on #${card} (session ${session.id}). You'll hear when it finishes.`;

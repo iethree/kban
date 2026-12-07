@@ -18,3 +18,18 @@ export async function autoApproved(options: Options, tools: string[]): Promise<s
   }
   return allowed;
 }
+
+/** What the session's PreToolUse hooks decide about one tool call: "allow", "deny" (with the reason), or null. */
+export async function preToolUse(options: Options, tool: string, toolInput: Record<string, unknown>, cwd = "/"): Promise<{ decision: string; reason?: string } | null> {
+  const input = { hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, tool_use_id: "t1", session_id: "s", transcript_path: "", cwd } as unknown as HookInput;
+  let result: { decision: string; reason?: string } | null = null;
+  for (const matcher of options.hooks?.PreToolUse ?? []) {
+    for (const hook of matcher.hooks) {
+      const out = (await hook(input, "t1", { signal: new AbortController().signal })) as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
+      const decision = out.hookSpecificOutput?.permissionDecision;
+      if (decision === "deny") return { decision, reason: out.hookSpecificOutput?.permissionDecisionReason };
+      if (decision) result = { decision };
+    }
+  }
+  return result;
+}

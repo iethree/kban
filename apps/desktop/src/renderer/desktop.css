@@ -272,18 +272,31 @@ textarea,
   min-width: 0;
 }
 
-/* Green: workers running. Blue: work finished since the user last opened the project. */
+/* The project's agents, most urgent first: needs you, failed, running, finished and not seen yet. */
 .desk-project .desk-project-dot {
   flex: none;
   width: 7px;
   height: 7px;
   margin-right: 2px;
   border-radius: 50%;
-  background: var(--green);
+  background: var(--state-done);
+}
+
+.desk-project .desk-project-dot.is-needs-you {
+  background: var(--state-needs);
+}
+
+.desk-project .desk-project-dot.is-failed {
+  background: var(--state-failed);
+}
+
+.desk-project .desk-project-dot.is-running {
+  background: var(--state-running);
+  animation: desk-pulse 1.6s ease-in-out infinite;
 }
 
 .desk-project .desk-project-dot.is-unseen {
-  background: var(--accent);
+  background: var(--state-done);
 }
 
 /* Where a dragged project lands. */
@@ -424,6 +437,16 @@ textarea,
 }
 
 /* -- Project ----------------------------------------------------------------- */
+
+/* The board pane: the project's views, and the card dialog, which dims and centres in this pane only. */
+.desk-board-pane {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
 
 .desk-project-view {
   display: flex;
@@ -695,7 +718,7 @@ textarea,
   margin: 0;
   padding: 8px 12px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--warning, #d97706) 12%, transparent);
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
   color: var(--text-2);
 }
 
@@ -829,6 +852,335 @@ body.is-resizing-panes .desk-split-pane {
   background: transparent !important;
 }
 
+/* The GitHub pane: open pull requests for the repository's branches. */
+.gh-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.gh-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.gh-note {
+  margin: 12px;
+  color: var(--text-3);
+}
+
+.gh-note p {
+  margin: 0 0 10px;
+}
+
+.gh-note .form-error {
+  margin-top: 0 !important;
+}
+
+.gh-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gh-pull {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.gh-pull-icon {
+  flex: none;
+  padding-top: 1px;
+  color: var(--green);
+}
+
+.gh-pull-icon.is-draft {
+  color: var(--text-3);
+}
+
+.gh-pull-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.gh-pull-title {
+  color: var(--text);
+  font-weight: 550;
+  line-height: 1.35;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.gh-pull-title:hover {
+  color: var(--accent);
+}
+
+.gh-pull-number {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.gh-pull-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.gh-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-pull-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gh-pull-tags:empty {
+  display: none;
+}
+
+.gh-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 18px;
+}
+
+.gh-checks.is-passing,
+.gh-review.is-approved {
+  color: var(--green);
+}
+
+.gh-checks.is-failing,
+.gh-review.is-changes {
+  color: var(--danger);
+}
+
+.gh-checks.is-pending {
+  color: var(--amber);
+}
+
+button.gh-card {
+  cursor: pointer;
+}
+
+button.gh-card:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.gh-footer {
+  padding: 6px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.gh-spin {
+  animation: gh-spin 0.9s linear infinite;
+}
+
+@keyframes gh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gh-spin {
+    animation: none;
+  }
+}
+
+/* The code pane: the repository's files on the left, the one picked on the right. */
+.code-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.code-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(140px, 32%) minmax(0, 1fr);
+  min-height: 0;
+}
+
+.code-tree {
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0;
+  border-right: 1px solid var(--border);
+}
+
+.code-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 8px 3px 6px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.code-tree-item:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.code-tree-item.is-selected {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+
+.code-tree-item svg {
+  flex: none;
+}
+
+.code-tree-chevron {
+  flex: none;
+  width: 12px;
+  transition: transform 0.1s;
+}
+
+.code-tree-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.code-tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-tree-note {
+  margin: 0;
+  padding: 3px 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.code-tree-note.is-error {
+  color: var(--danger);
+}
+
+.code-view {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.code-view-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.code-view-path {
+  flex: 1;
+  overflow: hidden;
+  font-family: "SF Mono", Menlo, Monaco, monospace;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-view-size {
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.code-view-note {
+  margin: 10px 12px !important;
+  color: var(--text-3);
+}
+
+.code-scroll {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  min-height: 0;
+  overflow: auto;
+}
+
+.code-gutter,
+.code-text {
+  margin: 0;
+  padding: 8px 0;
+  font-family: "SF Mono", Menlo, Monaco, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 4;
+}
+
+.code-gutter {
+  position: sticky;
+  left: 0;
+  flex: none;
+  min-height: 100%;
+  padding: 8px 10px 8px 12px;
+  background: var(--bg);
+  color: var(--text-3);
+  text-align: right;
+  user-select: none;
+}
+
+.code-text {
+  flex: 1;
+  padding-right: 16px;
+  white-space: pre;
+  user-select: text;
+}
+
 .btn.is-active {
   background: color-mix(in srgb, var(--text) 10%, transparent);
 }
@@ -859,6 +1211,26 @@ body.is-resizing-panes .desk-split-pane {
 
 .chat-header-fill {
   flex: 1;
+}
+
+/* The open session's name: takes the room it needs and truncates past it. */
+.chat-header-title {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-header-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-header-title.is-supervisor svg {
+  flex: none;
+  color: var(--accent);
 }
 
 .chat-back {
@@ -1082,6 +1454,177 @@ body.is-resizing-panes .desk-split-pane {
   border-top: 1px dashed var(--border);
 }
 
+/* A notice from Claude Code about a background task, e.g. a command that finished. */
+.chat-notice {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Subagents: an Agent tool call shows the subagent it spawned. */
+.chat-agent {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
+.chat-agent.is-running {
+  border-style: dashed;
+}
+
+.chat-agent-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.chat-agent-description {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-status {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.chat-agent-status.is-running {
+  background: color-mix(in srgb, var(--state-running) 16%, transparent);
+  color: var(--state-running);
+  animation: desk-pulse 1.6s ease-in-out infinite;
+}
+
+.chat-agent-status.is-done {
+  background: color-mix(in srgb, var(--state-done) 14%, transparent);
+  color: var(--state-done);
+}
+
+.chat-agent-status.is-failed {
+  background: color-mix(in srgb, var(--state-failed) 14%, transparent);
+  color: var(--state-failed);
+}
+
+.chat-agent-meta {
+  margin: 4px 0 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.chat-agent-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 420px;
+  margin-top: 6px;
+  padding: 6px 0 6px 10px;
+  overflow-y: auto;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+}
+
+.chat-agent-empty {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.chat-agent-report {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+/* One subagent's transcript, opened in the chat's place. */
+.chat-agent-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-agent-back {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.chat-agent-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chat-agent-title svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.chat-agent-title strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-prompt {
+  max-height: 240px;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+
+/* A session's subagents, under it in the sessions list. */
+.chat-session-agents {
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 22px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.chat-sessions .chat-session-agents button.chat-session-agent.is-more {
+  color: var(--text-3);
+}
+
+.chat-session-agent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-failed {
   margin: 0;
   padding: 8px 10px;
@@ -1091,14 +1634,69 @@ body.is-resizing-panes .desk-split-pane {
   white-space: pre-wrap;
 }
 
-.chat-approval {
+/* What the agent waits on the user for, pinned between the chat's controls and the composer. */
+.chat-waiting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 45%;
+  margin: 8px 10px 0;
+  padding: 8px 12px 10px;
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--state-needs) 60%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--state-needs) 8%, var(--surface));
+  flex-shrink: 0;
+}
+
+.chat-waiting-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--state-needs);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.chat-waiting-count {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  text-transform: none;
+}
+
+.chat-waiting-item {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, #d97706 60%, var(--border));
-  border-radius: 10px;
-  background: color-mix(in srgb, #d97706 8%, var(--surface));
+  border-radius: 6px;
+  outline: 0;
+}
+
+.chat-waiting-item:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.chat-waiting-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-waiting-summary {
+  max-height: 160px;
+  margin: 0;
+}
+
+.chat-waiting-question .markdown {
+  font-size: 13px;
+}
+
+.chat-waiting-hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
 }
 
 .chat-approval-reason {
@@ -1160,9 +1758,20 @@ body.is-resizing-panes .desk-split-pane {
   outline: none;
 }
 
+/* Two pickers are too wide to share a line with the label, so they go under it. */
+.settings-model-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
 .settings-model {
-  flex: none;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.settings-model .model-picker-field select {
+  max-width: 240px;
 }
 
 .settings-model .model-picker-field {
@@ -1351,30 +1960,41 @@ body.is-resizing-panes .desk-split-pane {
   height: 7px;
   margin-right: 2px;
   border-radius: 50%;
-  background: var(--text-muted, #999);
+  background: var(--text-3);
   opacity: 0.6;
 }
 
 .desk-supervisor.is-running .desk-supervisor-dot {
-  background: #22c55e;
+  background: var(--state-running);
   opacity: 1;
   animation: desk-pulse 1.6s ease-in-out infinite;
 }
 
+/* Paused: it waits for the user to carry on. */
 .desk-supervisor.is-paused .desk-supervisor-dot {
-  background: #f59e0b;
+  background: var(--state-needs);
   opacity: 1;
 }
 
 .desk-supervisor.has-error .desk-supervisor-dot {
-  background: #ef4444;
+  background: var(--state-failed);
+  opacity: 1;
+}
+
+.desk-open-editor-error {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--state-failed);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .desk-supervisor-error {
   max-width: 220px;
   overflow: hidden;
   padding: 0 6px;
-  color: #ef4444;
+  color: var(--state-failed);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1426,19 +2046,19 @@ body.is-resizing-panes .desk-split-pane {
 }
 
 .desk-overview-column.is-running h2 svg {
-  color: #3b82f6;
+  color: var(--state-running);
 }
 
 .desk-overview-column.is-needs-you h2 svg {
-  color: #f59e0b;
+  color: var(--state-needs);
 }
 
 .desk-overview-column.is-done-today h2 svg {
-  color: #22c55e;
+  color: var(--state-done);
 }
 
 .desk-overview-count {
-  color: var(--text-muted, #999);
+  color: var(--text-3);
   font-weight: 500;
 }
 
@@ -1476,11 +2096,11 @@ body.is-resizing-panes .desk-split-pane {
 }
 
 .desk-overview-offline {
-  color: var(--text-muted, #999);
+  color: var(--text-3);
 }
 
 .desk-overview-facts {
-  color: var(--text-muted, #999);
+  color: var(--text-3);
   font-size: 12px;
 }
 
@@ -1489,8 +2109,12 @@ body.is-resizing-panes .desk-split-pane {
   gap: 6px;
   padding: 6px 12px;
   border-top: 1px solid var(--border);
-  color: #f59e0b;
+  color: var(--state-needs);
   font-size: 12px;
+}
+
+.desk-overview-need.is-failed {
+  color: var(--state-failed);
 }
 
 .desk-overview-open:hover,
@@ -1512,5 +2136,106 @@ p.chat-empty {
 }
 
 .desk-spend.is-near {
-  color: #f59e0b;
+  color: var(--amber);
+}
+
+/* A session that changed since the user last opened it. */
+.chat-sessions li.is-unseen .chat-session-title {
+  font-weight: 650;
+}
+
+.chat-session-unseen {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 6px 1px 0;
+  border-radius: 50%;
+  background: var(--state-done);
+  vertical-align: middle;
+}
+
+/* News while the user is looking at the window, e.g. an agent failed in another project. */
+.desk-toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+}
+
+.desk-toast {
+  display: flex;
+  align-items: flex-start;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--state-needs);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+  animation: desk-toast-in 0.18s ease-out;
+}
+
+.desk-toast.is-failed {
+  border-left-color: var(--state-failed);
+}
+
+.desk-toast-open {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 4px 10px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.desk-toast-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--state-needs);
+}
+
+.desk-toast.is-failed .desk-toast-icon {
+  color: var(--state-failed);
+}
+
+.desk-toast-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.desk-toast-text span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-2);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.desk-toast-close {
+  margin: 6px 6px 0 0;
+}
+
+@keyframes desk-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-toast,
+  .desk-project .desk-project-dot.is-running {
+    animation: none;
+  }
 }

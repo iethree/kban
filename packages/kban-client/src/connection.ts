@@ -16,6 +16,11 @@ export interface ConnectionState {
   keyProblem: "required" | "invalid" | null;
   /** No key, on a protected project that lets people without one look but not edit. */
   readOnly: boolean;
+  /**
+   * The server turned down this client's last edit, and why (`code` such as "project_full"). The
+   * edit has been undone. Cleared once one of this client's edits goes through again.
+   */
+  rejected: { error: string; code?: string } | null;
 }
 
 export interface ConnectionOptions {
@@ -51,6 +56,7 @@ export class ProjectConnection {
     pendingCount: 0,
     keyProblem: null,
     readOnly: false,
+    rejected: null,
   };
   private confirmed: Doc | null = null;
   private pending: Pending[] = [];
@@ -169,18 +175,23 @@ export class ProjectConnection {
           peers: msg.peers,
           ...(msg.readOnly ? {} : { keyProblem: null }),
         });
-        // Ops are idempotent, so resending anything unacknowledged is safe.
+        // The server ignores op ids it has already applied (some ops, like appending a note, aren't
+        // idempotent), so resending anything unacknowledged is safe. Keep each op's id stable for that.
         for (const p of this.pending) this.send(p);
         break;
       case "reset":
         this.confirmed = msg.doc;
         break;
-      case "op":
+      case "op": {
         if (this.confirmed) this.confirmed = applyOp(this.confirmed, msg.op, msg.at);
+        const mine = this.pending.some((p) => p.opId === msg.opId);
         this.pending = this.pending.filter((p) => p.opId !== msg.opId);
+        if (mine && this.state.rejected) this.set({ rejected: null });
         break;
+      }
       case "ack":
         this.pending = this.pending.filter((p) => p.opId !== msg.opId);
+        if (msg.error) this.set({ rejected: { error: msg.error, ...(msg.code ? { code: msg.code } : {}) } });
         break;
       case "presence":
         this.set({ peers: msg.peers });
@@ -200,11 +211,13 @@ export class ProjectConnection {
     this.socket = ws;
     this.set({ status: this.retries === 0 ? "connecting" : "offline" });
 
+    // This socket's own keepalive: an older socket closing late mustn't stop it.
+    let ping: ReturnType<typeof setInterval> | undefined;
     ws.onopen = () => {
       // A protected project sends nothing until it has the key, which never goes in the URL.
       ws.send(JSON.stringify({ t: "auth", key } satisfies ClientMessage));
       this.retries = 0;
-      this.pingTimer = setInterval(() => ws.readyState === this.WS.OPEN && ws.send("ping"), 25_000);
+      ping = this.pingTimer = setInterval(() => ws.readyState === this.WS.OPEN && ws.send("ping"), 25_000);
     };
     ws.onmessage = (e) => {
       if (e.data === "pong") return;
@@ -220,7 +233,7 @@ export class ProjectConnection {
       this.set({ doc: null, keyProblem: problem, status: "locked" });
     };
     ws.onclose = (e) => {
-      clearInterval(this.pingTimer);
+      clearInterval(ping);
       if (!this.running || this.socket !== ws) return;
       // A key saved since this socket connected (e.g. the first key, just created here) may work.
       const keyChanged = getKey() !== key;

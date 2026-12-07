@@ -113,7 +113,7 @@ export class Director {
           .map((p) => {
             const o = deps.overview(p.id);
             if (!o) return `- ${p.title}`;
-            const bits = [`supervisor ${o.supervisor}`, `${o.running} working`, `${o.waiting} waiting for the user`, `${o.doneToday} done today`, `$${o.spentToday.toFixed(2)} today`];
+            const bits = [`supervisor ${o.supervisor}`, `${o.running} working`, `${o.waiting} waiting for the user`, ...(o.failed ? [`${o.failed} failed`] : []), `${o.doneToday} done today`, `$${o.spentToday.toFixed(2)} today`];
             return `- ${p.title} (${o.column}${o.boardStatus === "open" ? "" : ", board offline"}): ${bits.join(", ")}`;
           })
           .join("\n");
@@ -121,7 +121,7 @@ export class Director {
       project_status: (args) =>
         withBoard(args.project, (p) => {
           const o = deps.overview(p.id);
-          const waiting = o?.needsYou.length ? ["", "Waiting for the user:", ...o.needsYou.map((n) => `- ${n.label}`)] : [];
+          const waiting = o?.needsYou.length ? ["", "Waiting for the user:", ...o.needsYou.map((n) => `- ${n.label}${n.state === "failed" ? " (failed)" : ""}`)] : [];
           return [`Supervisor: ${deps.supervisor.state(p.id).status}. ${o?.running ?? 0} agents working.`, ...waiting, "", describeBoard(deps.board.doc(p.id)!)].join("\n");
         }),
       message_supervisor: async ({ project, text }) => {
@@ -131,7 +131,12 @@ export class Director {
         if (status === "stopped" || !sessionId || !deps.runtime.isLive(sessionId)) {
           return `${p.title}'s supervisor isn't running. Use resume_project to start it, then message it.`;
         }
-        deps.runtime.send(sessionId, `From the director: ${text}`);
+        try {
+          deps.runtime.send(sessionId, `From the director: ${text}`);
+        } catch (err) {
+          // e.g. the project reached its spending limit for today.
+          return `Couldn't message ${p.title}'s supervisor: ${err instanceof Error ? err.message : err}`;
+        }
         return `Sent to ${p.title}'s supervisor.${status === "paused" ? " It's paused, so it won't start new cards until resumed." : ""}`;
       },
       pause_project: async ({ project }) => {

@@ -55,6 +55,15 @@ describe("StatsStore", () => {
     expect(stats.largest).toEqual([]);
   });
 
+  test("adds up uploaded media", () => {
+    const store = new StatsStore(memorySql());
+    expect(store.snapshot(NOW)).toMatchObject({ mediaBytes: 0, mediaFiles: 0 });
+    store.addMedia(1_500);
+    store.addMedia(2_000_000_000);
+    store.addMedia(-5);
+    expect(store.snapshot(NOW)).toMatchObject({ mediaBytes: 2_000_001_500, mediaFiles: 3 });
+  });
+
   test("counts projects, active projects and edits", () => {
     const store = new StatsStore(memorySql());
     store.report(report("aaaaaaaaaaaa", { days: { [TODAY]: { user: 3, agent: 2, requests: 40 } } }), NOW);
@@ -65,22 +74,23 @@ describe("StatsStore", () => {
     const stats = store.snapshot(NOW);
     expect(stats.trackingSince).toBe(NOW);
     expect(stats.projects).toBe(3);
-    expect(stats.emptyRooms).toBe(1);
-    expect(stats.emptyRooms7).toBe(1);
+    // A room nobody made a project in isn't recorded, nor are its requests.
+    expect(stats.emptyRooms).toBe(0);
+    expect(stats.emptyRooms7).toBe(0);
     expect(stats.active1).toBe(1);
     expect(stats.active7).toBe(1);
     expect(stats.active30).toBe(2);
     expect(stats.new7).toBe(1);
     expect(stats.new30).toBe(1);
     expect(stats.cards).toBe(9);
-    expect(stats.bytes).toBe(40_000);
+    expect(stats.bytes).toBe(30_000);
     expect(stats.userEdits7).toBe(3);
     expect(stats.agentEdits7).toBe(2);
-    expect(stats.requests1).toBe(41);
-    expect(stats.requests7).toBe(41);
+    expect(stats.requests1).toBe(40);
+    expect(stats.requests7).toBe(40);
 
     const last = stats.series.at(-1)!;
-    expect(last).toMatchObject({ projects: 3, active7: 1, active30: 2, edits: 5, requests: 41 });
+    expect(last).toMatchObject({ projects: 3, active7: 1, active30: 2, edits: 5, requests: 40 });
     // c was created two days ago, so the running total steps up then.
     expect(stats.series.at(-3)!.projects).toBe(3);
     expect(stats.series.at(-4)!.projects).toBe(2);

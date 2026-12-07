@@ -4,6 +4,7 @@ import { LIMITS, PRIORITIES, SIZES, type Card, type CardFields, type Column, typ
 import { useReadOnly } from "./lib/readonly";
 import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { AssigneeInput } from "./AssigneeInput";
+import { CardComments } from "./Comments";
 import { LabelsField } from "./Labels";
 import { MarkdownField } from "./Markdown";
 import { Modal, PRIORITY_LABEL, PriorityIcon, timeAgo, useAutosize } from "./ui";
@@ -17,7 +18,10 @@ export function CardModal({
   dispatch,
   onClose,
   actions,
+  contained = false,
 }: {
+  /** Centre in the nearest positioned ancestor and dim only that, e.g. the desktop app's board pane. */
+  contained?: boolean;
   /** Extra controls at the top of the side panel, e.g. the desktop app's agent buttons. */
   actions?: ReactNode;
   card: Card;
@@ -44,7 +48,7 @@ export function CardModal({
   }, [confirmDelete]);
 
   return (
-    <Modal open onClose={onClose} className="card-modal">
+    <Modal open onClose={onClose} className="card-modal" contained={contained}>
       <div className="modal-panel">
         <button type="button" className="icon-btn card-modal-close" aria-label="Close" onClick={onClose}>
           <X size={16} />
@@ -77,6 +81,7 @@ export function CardModal({
               maxLength={LIMITS.description}
               className="card-modal-desc"
             />
+            <CardComments card={card} dispatch={dispatch} />
           </div>
 
           <aside className="card-modal-side">

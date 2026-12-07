@@ -1,4 +1,4 @@
-import type { DesktopProject, SessionRecord } from "../ipc/contract";
+import type { AgentStatus, DesktopProject } from "../ipc/contract";
 
 /**
  * The project sidebar's state that isn't the projects themselves: how they're sorted, the order the
@@ -15,8 +15,11 @@ export const SORTS: readonly { id: ProjectSort; label: string }[] = [
   { id: "activity", label: "Recent activity" },
 ];
 
-/** What the dot beside a project shows: agents working (green), or finished work not seen yet (blue). */
-export type ProjectActivity = "live" | "unseen" | null;
+/**
+ * What the dot beside a project shows, most urgent first: an agent waiting for the user, a worker
+ * that failed, workers running, or workers' finished work not seen yet. Each has its --state-* colour.
+ */
+export type ProjectActivity = "needs-you" | "failed" | "running" | "unseen" | null;
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
 
@@ -57,40 +60,42 @@ export const saveCollapsed = (s: Storage, collapsed: boolean) => save(s, KEYS.co
 export const loadSeen = (s: Storage) => load(s, KEYS.seen, isSeen, {});
 export const saveSeen = (s: Storage, seen: Record<string, number>) => save(s, KEYS.seen, seen);
 
-/** Sessions that count as a project's workers. */
-const isWorker = (s: SessionRecord) => s.role === "worker";
-/** A session that's working, or waiting on the user mid-task. */
-const isLive = (s: SessionRecord) => s.state === "running" || s.state === "needs-you";
+const RANK: Record<Exclude<ProjectActivity, null>, number> = { unseen: 1, running: 2, failed: 3, "needs-you": 4 };
 
 /**
- * Each project's dot. Green while any of its workers is live; otherwise blue when a worker finished
- * after the user last looked at the project. The project the user has open never shows blue.
- * A project with no `seen` time counts as seen at `since` (e.g. the first launch with this feature),
- * so old work doesn't light up every project.
+ * Each project's dot, from its sessions' statuses. Any session waiting for the user shows "needs-you",
+ * even in the open project. Otherwise only workers count (chats are the user's own): running while one
+ * works; "failed" or "unseen" when one failed or finished, unseen, after the user last looked at the
+ * project. The open project never shows those two. A project with no `seen` time counts as seen at
+ * `since` (e.g. the first launch with this feature), so old work doesn't light up every project.
  */
 export function projectActivity(
-  sessions: Iterable<SessionRecord>,
+  statuses: Iterable<AgentStatus>,
   seen: Record<string, number>,
   since: number,
   openProjectId: string | null,
 ): Map<string, ProjectActivity> {
   const result = new Map<string, ProjectActivity>();
-  for (const s of sessions) {
-    if (!isWorker(s)) continue;
-    if (isLive(s)) {
-      result.set(s.projectId, "live");
-      continue;
+  const raise = (projectId: string, dot: Exclude<ProjectActivity, null>) => {
+    const was = result.get(projectId);
+    if (!was || RANK[was] < RANK[dot]) result.set(projectId, dot);
+  };
+  for (const s of statuses) {
+    if (s.state === "needs-you") raise(s.projectId, "needs-you");
+    if (s.role !== "worker") continue;
+    if (s.state === "running") raise(s.projectId, "running");
+    else if (s.unseen && s.projectId !== openProjectId && s.changedAt > (seen[s.projectId] ?? since)) {
+      if (s.state === "failed") raise(s.projectId, "failed");
+      else if (s.state === "idle") raise(s.projectId, "unseen");
     }
-    if (s.state !== "idle" || s.projectId === openProjectId || result.get(s.projectId) === "live") continue;
-    if (s.updatedAt > (seen[s.projectId] ?? since)) result.set(s.projectId, "unseen");
   }
   return result;
 }
 
 /** The newest session change in each project, for sorting by recent activity. */
-export function lastActivity(sessions: Iterable<SessionRecord>): Map<string, number> {
+export function lastActivity(statuses: Iterable<AgentStatus>): Map<string, number> {
   const result = new Map<string, number>();
-  for (const s of sessions) result.set(s.projectId, Math.max(result.get(s.projectId) ?? 0, s.updatedAt));
+  for (const s of statuses) result.set(s.projectId, Math.max(result.get(s.projectId) ?? 0, s.changedAt));
   return result;
 }
 
@@ -107,6 +112,17 @@ export function sortProjects(projects: readonly DesktopProject[], sort: ProjectS
     .map((p, i) => ({ p, i }))
     .sort((a, b) => (rank.get(a.p.id) ?? order.length + a.i) - (rank.get(b.p.id) ?? order.length + b.i))
     .map(({ p }) => p);
+}
+
+/**
+ * The project to show once the list loads or changes: the one shown now if it's still there; with
+ * nothing shown yet, the one open when the app last ran; otherwise the first.
+ */
+export function pickProject(projects: readonly DesktopProject[], current: string | null, remembered: string | null): string | null {
+  const has = (id: string | null) => !!id && projects.some((p) => p.id === id);
+  if (has(current)) return current;
+  if (current === null && has(remembered)) return remembered;
+  return projects[0]?.id ?? null;
 }
 
 /** Projects whose title or folder contains every word of `query`, ignoring case. */

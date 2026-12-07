@@ -4,14 +4,17 @@ import type {
   Options,
   PermissionMode as SdkPermissionMode,
   PermissionResult,
+  PermissionUpdate,
   Query,
   SDKMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { PermissionMode, ProjectSettings } from "../../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings } from "../../ipc/contract";
 import { homedir } from "node:os";
 import { applyRateLimitInfo, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, resolveChoice, type EffortLevel, type ModelChoice } from "../../ipc/models";
+import { blockPushEnv, checkToolUse, gitProbe, type GitGuard } from "./git-guard";
+import { workerEnv } from "./worker-env";
 import { startOfDay, type SessionRecord, type SessionRole, type SessionState, type SessionStore } from "./store";
 
 /** `query` from the Agent SDK; tests pass a fake. */
@@ -39,6 +42,23 @@ export interface Approval {
   input: Record<string, unknown>;
   /** Shown to the user, e.g. the command or the file. */
   summary: string;
+  /** When the agent asked. */
+  createdAt: number;
+  /** Claude Code offered rules that would allow calls like this one for the rest of the session ("Always allow"). */
+  canAlwaysAllow: boolean;
+}
+
+/**
+ * The rules Claude Code suggested for "always allow", kept to this session: the suggestions can name
+ * settings files, and the app doesn't write those behind the user's back. Only rules that allow and
+ * extra directories are kept; a suggested permission mode would change the session's mode under the app.
+ */
+export function sessionPermissions(suggestions: PermissionUpdate[] | undefined): PermissionUpdate[] {
+  return (suggestions ?? []).flatMap((u): PermissionUpdate[] => {
+    if (u.type === "addRules" && u.behavior === "allow") return [{ ...u, destination: "session" }];
+    if (u.type === "addDirectories") return [{ ...u, destination: "session" }];
+    return [];
+  });
 }
 
 export type RuntimeEvent =
@@ -47,11 +67,25 @@ export type RuntimeEvent =
   | { type: "approval"; approval: Approval }
   | { type: "approval-done"; approvalId: string; sessionId: string }
   /** The claude.ai plan's 5-hour and weekly limits changed. */
-  | { type: "plan"; plan: PlanUsage };
+  | { type: "plan"; plan: PlanUsage }
+  /**
+   * A spending limit stopped the project's work: its daily limit, or its supervisor's own session
+   * limit. Running turns are interrupted and wait for the user; the supervisor pauses.
+   */
+  | { type: "budget"; projectId: string; reason: string };
 
 /** The plan's limits are read again at most this often, and when asked for after this long. */
 export const PLAN_REFRESH_MS = 60_000;
 export const PLAN_STALE_MS = 5 * 60_000;
+
+/**
+ * While a turn runs under a spending limit, what it has spent so far is read from Claude Code at
+ * most this often (on its next message), so one long turn can't run far past the limit.
+ */
+export const SPEND_POLL_MS = 15_000;
+
+/** The most model calls one turn may make, by role; a turn that reaches it stops and waits for the user. */
+export const MAX_TURNS: Record<SessionRole, number> = { worker: 300, chat: 300, supervisor: 150, director: 60 };
 
 export interface StartOptions {
   projectId: string;
@@ -77,6 +111,11 @@ export interface StartOptions {
    * rather than `allowedTools`, which would keep `canUseTool` from ever seeing them (and the SDK warns about that).
    */
   autoApprove?: string[];
+  /**
+   * Keeps a worker from pushing or changing the branch its work lands on, in every permission mode.
+   * A worker started without one gets the strictest guard: no pushes, and the checked-out branch protected.
+   */
+  gitGuard?: GitGuard;
   /** Extra SDK options, e.g. MCP servers or subagents for the supervisor. */
   extra?: Partial<Options>;
 }
@@ -84,20 +123,55 @@ export interface StartOptions {
 /** Thrown when a session can't start; the message is for the user. */
 export class RuntimeError extends Error {}
 
-/** Messages for a session's streaming input: `send` adds one, and the SDK reads them in order. */
+/** Thrown when a spending limit keeps a session from starting a turn. The session waits for the user. */
+export class BudgetError extends RuntimeError {}
+
+/** Dollars as the settings show them: $5, $2.50. */
+const usd = (n: number) => `$${n % 1 ? n.toFixed(2) : n}`;
+
+/**
+ * Messages for a session's streaming input: `send` adds one, and the SDK reads them in order. One
+ * goes at a time: the next waits for the current turn's result, so every turn starts only after
+ * the spending limits have been checked. `ready` can hold them back (e.g. at a spending limit).
+ */
 class Inbox implements AsyncIterable<SDKUserMessage> {
   private queue: SDKUserMessage[] = [];
   private waiting: ((result: IteratorResult<SDKUserMessage>) => void) | null = null;
   private closed = false;
+  /** A message has gone and its turn hasn't ended. */
+  private busy = false;
+  private holds = 0;
+
+  constructor(private readonly ready: () => boolean = () => true) {}
 
   push(text: string) {
     if (this.closed) return;
-    const message: SDKUserMessage = { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
-    if (this.waiting) {
-      const resolve = this.waiting;
-      this.waiting = null;
-      resolve({ value: message, done: false });
-    } else this.queue.push(message);
+    this.queue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
+    this.flush();
+  }
+
+  /** The turn's result arrived: the next message may go. */
+  turnEnded() {
+    this.busy = false;
+    this.flush();
+  }
+
+  /** Holds messages back until `until` settles. */
+  hold(until: Promise<unknown>) {
+    this.holds++;
+    void until.finally(() => {
+      this.holds--;
+      this.flush();
+    });
+  }
+
+  /** Lets held messages go if nothing holds them any more. */
+  flush() {
+    if (!this.waiting || this.busy || this.holds || !this.queue.length || !this.ready()) return;
+    const resolve = this.waiting;
+    this.waiting = null;
+    this.busy = true;
+    resolve({ value: this.queue.shift()!, done: false });
   }
 
   close() {
@@ -109,10 +183,11 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   [Symbol.asyncIterator](): AsyncIterator<SDKUserMessage> {
     return {
       next: () => {
-        const next = this.queue.shift();
-        if (next) return Promise.resolve({ value: next, done: false });
         if (this.closed) return Promise.resolve({ value: undefined, done: true });
-        return new Promise((resolve) => (this.waiting = resolve));
+        return new Promise((resolve) => {
+          this.waiting = resolve;
+          this.flush();
+        });
       },
     };
   }
@@ -122,8 +197,15 @@ interface Live {
   record: SessionRecord;
   query: Query;
   inbox: Inbox;
-  /** Spent by earlier queries on this session; the SDK's totals count only this one. */
-  costBase: number;
+  /** The latest running total the SDK reported for this query; spend is recorded as it grows. */
+  total: number;
+  /** The query's own spending cap (`maxBudgetUsd`), and which limit set it. */
+  cap: { usd: number; daily: boolean } | null;
+  /** Set when a spending limit stopped the session: its turn ends waiting for the user, and queued messages wait. */
+  stopped: string | null;
+  /** When spend was last read mid-turn, and whether a read is under way. */
+  polledAt: number;
+  polling: boolean;
   approvals: Map<string, (result: PermissionResult) => void>;
   settings: ProjectSettings;
 }
@@ -142,6 +224,10 @@ export class AgentRuntime {
   private pending = new Map<string, Approval>();
   /** Sessions that asked the user something: their turn ends as "needs-you", not "idle". */
   private held = new Set<string>();
+  /** What each of those asked and when, until the user answers or the session stops. */
+  private questions = new Map<string, { text: string; at: number }>();
+  /** The "always allow" rules for each approval waiting, by its id. */
+  private alwaysRules = new Map<string, PermissionUpdate[]>();
   private listeners = new Set<(event: RuntimeEvent) => void>();
   private plan: PlanUsage | null = null;
   private planRead: Promise<void> | null = null;
@@ -159,6 +245,12 @@ export class AgentRuntime {
       clientApp: string;
       /** The app's default model and effort, for sessions and projects that don't pick one. */
       defaults?: () => ModelChoice;
+      /**
+       * A project's current settings (the Director's under its id), so a limit raised in Settings
+       * applies to running sessions too. Without it, or when it gives null, the settings a session
+       * started with apply.
+       */
+      settings?: (projectId: string) => ProjectSettings | null;
       now?: () => number;
       newId?: () => string;
     },
@@ -190,10 +282,8 @@ export class AgentRuntime {
     const claude = this.deps.claudeExecutable();
     if (!claude) throw new RuntimeError(CLAUDE_MISSING);
 
-    const { dailyBudgetUsd, sessionBudgetUsd } = options.settings;
-    if (dailyBudgetUsd !== null && store.spentSince(options.projectId, startOfDay(now())) >= dailyBudgetUsd) {
-      throw new RuntimeError(`This project has spent its $${dailyBudgetUsd} for today. Raise the limit in Settings to keep going.`);
-    }
+    const daily = this.dailyLimitReached(options.projectId, options.settings);
+    if (daily) throw new BudgetError(daily);
 
     const resuming = options.resume ? store.get(options.resume) : null;
     if (options.resume && !resuming) throw new RuntimeError("That session isn't on this Mac.");
@@ -221,29 +311,55 @@ export class AgentRuntime {
     }
     const choice = this.choiceFor(store.get(id)!, options.settings);
 
-    if (sessionBudgetUsd !== null && record.costUsd >= sessionBudgetUsd) {
-      throw new RuntimeError(`This session has spent its $${sessionBudgetUsd} limit. Fork it or raise the limit in Settings.`);
-    }
+    const spent = this.sessionLimitReached(record, options.settings);
+    if (spent) throw new BudgetError(spent);
+    const cap = this.room(record, options.settings);
 
-    const inbox = new Inbox();
+    const inbox = new Inbox(() => !this.live.get(id)?.stopped);
     const approvals = new Map<string, (result: PermissionResult) => void>();
 
-    const canUseTool: CanUseTool = (toolName, input, { signal }) =>
-      new Promise<PermissionResult>((resolve) => {
-        const approval: Approval = { id: crypto.randomUUID(), sessionId: id, toolName, input, summary: summarizeTool(toolName, input) };
+    const guard: GitGuard | null =
+      options.gitGuard ?? (store.get(id)!.role === "worker" ? { root: options.cwd, base: null, worktree: false, allowPush: false } : null);
+    const probe = guard ? gitProbe(guard.root) : null;
+    const guardDenies = (toolName: string, input: Record<string, unknown>, cwd: string) =>
+      guard ? checkToolUse(toolName, input, cwd, guard, probe!) : Promise.resolve(null);
+    const guardTool: HookCallback = async (input) => {
+      if (input.hook_event_name !== "PreToolUse") return {};
+      const reason = await guardDenies(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, input.cwd || options.cwd);
+      return reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {};
+    };
+
+    const canUseTool: CanUseTool = async (toolName, input, { signal, suggestions }) => {
+      // The hook already refuses these; this is a second check before the user is asked.
+      const denied = await guardDenies(toolName, input, options.cwd);
+      if (denied) return { behavior: "deny", message: denied };
+      return new Promise<PermissionResult>((resolve) => {
+        const always = sessionPermissions(suggestions);
+        const approval: Approval = {
+          id: crypto.randomUUID(),
+          sessionId: id,
+          toolName,
+          input,
+          summary: summarizeTool(toolName, input),
+          createdAt: (this.deps.now ?? Date.now)(),
+          canAlwaysAllow: always.length > 0,
+        };
         const finish = (result: PermissionResult) => {
           if (!approvals.delete(approval.id)) return;
           this.pending.delete(approval.id);
+          this.alwaysRules.delete(approval.id);
           this.emit({ type: "approval-done", approvalId: approval.id, sessionId: id });
           if (!approvals.size) this.setState(id, "running");
           resolve(result);
         };
         approvals.set(approval.id, finish);
         this.pending.set(approval.id, approval);
+        if (always.length) this.alwaysRules.set(approval.id, always);
         signal.addEventListener("abort", () => finish({ behavior: "deny", message: "Cancelled." }), { once: true });
         this.setState(id, "needs-you");
         this.emit({ type: "approval", approval });
       });
+    };
 
     const logTool: HookCallback = async (input) => {
       if (input.hook_event_name === "PostToolUse" || input.hook_event_name === "PostToolUseFailure") {
@@ -266,14 +382,21 @@ export class AgentRuntime {
         : {};
 
     const sdkOptions: Options = {
+      maxTurns: MAX_TURNS[record.role] ?? MAX_TURNS.worker,
       ...options.extra,
       cwd: options.cwd,
       ...sdkPermissionMode(options.settings.permissionMode),
       canUseTool,
       includePartialMessages: true,
+      // A subagent's text and thinking too, so the chat can show what it did, not only its tool calls.
+      forwardSubagentText: true,
       hooks: {
         ...options.extra?.hooks,
-        ...(autoApprove.size ? { PreToolUse: [...(options.extra?.hooks?.PreToolUse ?? []), { hooks: [approveOwnTools] }] } : {}),
+        PreToolUse: [
+          ...(guard ? [{ hooks: [guardTool] }] : []),
+          ...(options.extra?.hooks?.PreToolUse ?? []),
+          ...(autoApprove.size ? [{ hooks: [approveOwnTools] }] : []),
+        ],
         PostToolUse: [...(options.extra?.hooks?.PostToolUse ?? []), { hooks: [logTool] }],
         PostToolUseFailure: [...(options.extra?.hooks?.PostToolUseFailure ?? []), { hooks: [logTool] }],
       },
@@ -281,10 +404,12 @@ export class AgentRuntime {
       systemPrompt: { type: "preset", preset: "claude_code", ...(options.appendSystemPrompt ? { append: options.appendSystemPrompt } : {}) },
       settingSources: ["user", "project", "local"],
       env: {
-        ...process.env,
+        // A worker runs a card's text as its prompt, so it gets no secrets it doesn't need.
+        ...(store.get(id)!.role === "worker" ? workerEnv(process.env) : process.env),
+        ...(guard && !guard.allowPush ? blockPushEnv(process.env) : {}),
         CLAUDE_AGENT_SDK_CLIENT_APP: this.deps.clientApp,
       },
-      ...(sessionBudgetUsd !== null ? { maxBudgetUsd: sessionBudgetUsd - record.costUsd } : {}),
+      ...(cap ? { maxBudgetUsd: cap.usd } : {}),
       ...(choice.model ? { model: choice.model } : {}),
       ...(choice.effort ? { effort: choice.effort } : {}),
       pathToClaudeCodeExecutable: claude,
@@ -294,20 +419,41 @@ export class AgentRuntime {
     };
 
     const query = this.deps.query({ prompt: inbox, options: sdkOptions });
-    const live: Live = { record, query, inbox, costBase: options.fork ? 0 : record.costUsd, approvals, settings: options.settings };
+    const live: Live = { record, query, inbox, total: 0, cap, stopped: null, polledAt: now(), polling: false, approvals, settings: options.settings };
     this.live.set(id, live);
+    if (options.resume) {
+      // A resumed or forked query's running total starts from what its transcript saved, which was
+      // counted already: it's read before the first message, and only spending beyond it is recorded.
+      inbox.hold(
+        readSessionCost(query, 5_000).then((total) => {
+          if (total !== null && this.live.get(id) === live) live.total = Math.max(live.total, total);
+        }),
+      );
+    }
     if (options.prompt) this.send(id, options.prompt);
     else this.emitState(id);
     void this.pump(live);
     return this.live.get(id)?.record ?? store.get(id)!;
   }
 
-  /** Sends the user's (or supervisor's) message; the session works on it after its current turn. */
+  /**
+   * Sends the user's (or supervisor's, or Director's) message; the session works on it after its
+   * current turn. Throws a BudgetError, and leaves the session waiting for the user, when a spending
+   * limit is reached.
+   */
   send(sessionId: string, text: string) {
     const live = this.live.get(sessionId);
     if (!live) throw new RuntimeError("That session isn't running. Resume it first.");
+    const over = this.overBudget(live);
+    if (over) {
+      if (over.daily) this.dailyLimitHit(live.record.projectId, over.reason);
+      else this.halt(live, over.reason);
+      throw new BudgetError(over.reason);
+    }
+    live.stopped = null;
     live.inbox.push(text);
     this.held.delete(sessionId);
+    this.questions.delete(sessionId);
     this.setState(sessionId, "running");
   }
 
@@ -319,13 +465,21 @@ export class AgentRuntime {
     await live.query.interrupt();
   }
 
-  /** Answers an approval. `message` tells the agent why, when denying. */
-  respond(approvalId: string, allow: boolean, message?: string) {
+  /**
+   * Answers an approval. `message` tells the agent why, when denying. `always` allows calls like it
+   * for the rest of the session too, when Claude Code offered a rule for that.
+   */
+  respond(approvalId: string, allow: boolean, message?: string, always = false) {
     for (const live of this.live.values()) {
       const finish = live.approvals.get(approvalId);
       if (!finish) continue;
       const approval = this.pending.get(approvalId);
-      finish(allow ? { behavior: "allow", updatedInput: approval?.input ?? {} } : { behavior: "deny", message: message || "The user said no." });
+      const rules = always ? this.alwaysRules.get(approvalId) : undefined;
+      finish(
+        allow
+          ? { behavior: "allow", updatedInput: approval?.input ?? {}, ...(rules && { updatedPermissions: rules }) }
+          : { behavior: "deny", message: message || "The user said no." },
+      );
       return true;
     }
     return false;
@@ -335,9 +489,20 @@ export class AgentRuntime {
     await this.live.get(sessionId)?.query.setPermissionMode(sdkPermissionMode(mode).permissionMode);
   }
 
-  /** The session asked the user a question: when its turn ends, it waits as "needs-you". */
-  holdForUser(sessionId: string) {
+  /** The session asked the user `question`: when its turn ends, it waits as "needs-you". */
+  holdForUser(sessionId: string, question?: string) {
     this.held.add(sessionId);
+    if (question) this.questions.set(sessionId, { text: question, at: (this.deps.now ?? Date.now)() });
+  }
+
+  /** The question the session asked the user and is waiting on, if any. */
+  question(sessionId: string): string | null {
+    return this.questions.get(sessionId)?.text ?? null;
+  }
+
+  /** When the session asked the question it's waiting on, if any. */
+  questionAskedAt(sessionId: string): number | null {
+    return this.questions.get(sessionId)?.at ?? null;
   }
 
   /** What the session runs with: its own choice, else its project's, else the app's. */
@@ -477,10 +642,145 @@ export class AgentRuntime {
       try {
         resumed.push(resumeWith?.(s, prompt) ?? this.start({ projectId: s.projectId, cwd: s.cwd, settings, resume: s.id, prompt }));
       } catch (err) {
-        this.deps.store.setState(s.id, "failed", err instanceof Error ? err.message : String(err));
+        // At a spending limit it waits for the user, who can raise the limit and carry on.
+        this.deps.store.setState(s.id, err instanceof BudgetError ? "needs-you" : "failed", err instanceof Error ? err.message : String(err));
       }
     }
     return resumed;
+  }
+
+  /** What the project's sessions have spent today. */
+  spentToday(projectId: string): number {
+    return this.deps.store.spentSince(projectId, startOfDay((this.deps.now ?? Date.now)()));
+  }
+
+  /** The project's settings now, else those the session started with. */
+  private settingsOf(live: Live): ProjectSettings {
+    return this.deps.settings?.(live.record.projectId) ?? live.settings;
+  }
+
+  /** Why the project may not start another turn today, or null. */
+  private dailyLimitReached(projectId: string, settings: ProjectSettings): string | null {
+    const limit = settings.dailyBudgetUsd;
+    if (limit === null || this.spentToday(projectId) < limit) return null;
+    return projectId === DIRECTOR_PROJECT_ID
+      ? `The Director has spent its ${usd(limit)} for today. Raise its daily limit in Settings to keep going.`
+      : `This project has spent its ${usd(limit)} for today. Raise the limit in Settings to keep going.`;
+  }
+
+  /** Why the session may not start another turn, or null. */
+  private sessionLimitReached(record: SessionRecord, settings: ProjectSettings): string | null {
+    const limit = settings.sessionBudgetUsd;
+    if (limit === null || record.costUsd < limit) return null;
+    return `This session has spent its ${usd(limit)} limit. Fork it or raise the limit in Settings.`;
+  }
+
+  /** The spending limit a live session has reached, if any; `daily` when it's the project's. */
+  private overBudget(live: Live): { reason: string; daily: boolean } | null {
+    const settings = this.settingsOf(live);
+    const record = this.deps.store.get(live.record.id) ?? live.record;
+    const daily = this.dailyLimitReached(record.projectId, settings);
+    if (daily) return { reason: daily, daily: true };
+    const session = this.sessionLimitReached(record, settings);
+    return session ? { reason: session, daily: false } : null;
+  }
+
+  /** What a new query on the session may spend before Claude Code stops it: the lower of what's left under each limit. */
+  private room(record: SessionRecord, settings: ProjectSettings): { usd: number; daily: boolean } | null {
+    const session = settings.sessionBudgetUsd === null ? null : settings.sessionBudgetUsd - record.costUsd;
+    const daily = settings.dailyBudgetUsd === null ? null : settings.dailyBudgetUsd - this.spentToday(record.projectId);
+    if (daily !== null && (session === null || daily < session)) return { usd: Math.max(daily, 0.01), daily: true };
+    return session === null ? null : { usd: Math.max(session, 0.01), daily: false };
+  }
+
+  /** Why Claude Code stopped the query at its cap. */
+  private capReason(live: Live): string {
+    const settings = this.settingsOf(live);
+    if (live.cap?.daily && settings.dailyBudgetUsd !== null) {
+      return live.record.projectId === DIRECTOR_PROJECT_ID
+        ? `The Director reached its ${usd(settings.dailyBudgetUsd)} daily limit. Raise it in Settings, then send a message to carry on.`
+        : `This project reached its ${usd(settings.dailyBudgetUsd)} daily limit. Raise it in Settings, then send a message to carry on.`;
+    }
+    return settings.sessionBudgetUsd !== null
+      ? `Stopped at this session's ${usd(settings.sessionBudgetUsd)} limit. Fork it or raise the limit in Settings.`
+      : "Stopped at its spending limit.";
+  }
+
+  /**
+   * Records what the query has spent since it was last counted. `total` is the SDK's running total
+   * for the query; a result's total below the last one means Claude Code started counting again
+   * (after /clear), and a read mid-turn that's behind a result is stale.
+   */
+  private countSpend(live: Live, total: number, fromResult: boolean) {
+    if (!Number.isFinite(total) || total < 0) return;
+    let spent = total - live.total;
+    if (spent < 0) {
+      if (!fromResult) return;
+      spent = total;
+    }
+    live.total = total;
+    if (spent <= 0) return;
+    this.deps.store.addSpend(live.record.id, spent);
+    if (!fromResult) this.emitState(live.record.id);
+  }
+
+  /**
+   * Mid-turn, under a spending limit: reads what the turn has spent so far (at most every
+   * SPEND_POLL_MS), and stops it if a limit is reached, rather than waiting for its result.
+   */
+  private pollSpend(live: Live) {
+    const now = (this.deps.now ?? Date.now)();
+    if (live.polling || live.stopped || now - live.polledAt < SPEND_POLL_MS) return;
+    const settings = this.settingsOf(live);
+    if (settings.dailyBudgetUsd === null && settings.sessionBudgetUsd === null) return;
+    live.polling = true;
+    live.polledAt = now;
+    void readSessionCost(live.query, 15_000)
+      .then((total) => {
+        if (total === null || this.live.get(live.record.id) !== live) return;
+        this.countSpend(live, total, false);
+        const over = live.stopped ? null : this.overBudget(live);
+        if (!over) return;
+        if (over.daily) this.dailyLimitHit(live.record.projectId, over.reason);
+        else this.limitHit(live, false, over.reason, true);
+      })
+      .catch(() => {})
+      .finally(() => {
+        live.polling = false;
+      });
+  }
+
+  /** A limit stopped this session: the project's daily limit stops the rest of its work too, and the supervisor pauses. */
+  private limitHit(live: Live, daily: boolean, reason: string, haltThis = false) {
+    if (daily) return this.dailyLimitHit(live.record.projectId, reason);
+    if (haltThis) this.halt(live, reason);
+    if (live.record.role === "supervisor") this.emit({ type: "budget", projectId: live.record.projectId, reason });
+  }
+
+  /** The project's daily limit is reached: every turn it has running stops and waits for the user, and listeners hear. */
+  private dailyLimitHit(projectId: string, reason: string) {
+    for (const live of [...this.live.values()]) {
+      if (live.record.projectId === projectId && !live.stopped) this.halt(live, reason);
+    }
+    this.emit({ type: "budget", projectId, reason });
+  }
+
+  /**
+   * Stops the session at a spending limit. A turn under way is interrupted and ends waiting for the
+   * user (see `pump`); an idle session stays idle. Messages queued for it wait until one gets
+   * through the limits again.
+   */
+  private halt(live: Live, reason: string) {
+    live.stopped = reason;
+    if (live.record.state === "running" || live.approvals.size > 0) void this.interrupt(live.record.id).catch(() => {});
+  }
+
+  /** Closes the session's query, leaving its stored state as it is. */
+  private end(live: Live) {
+    for (const finish of [...live.approvals.values()]) finish({ behavior: "deny", message: "The session was closed.", interrupt: true });
+    if (this.live.get(live.record.id) === live) this.live.delete(live.record.id);
+    live.inbox.close();
+    live.query.close();
   }
 
   private async pump(live: Live) {
@@ -494,25 +794,54 @@ export class AgentRuntime {
           this.setPlan(applyRateLimitInfo(this.plan, message.rate_limit_info, (this.deps.now ?? Date.now)()));
         } else if (message.type === "result") {
           void this.refreshPlan(live.query);
-          this.deps.store.setCost(id, live.costBase + message.total_cost_usd);
-          if (message.subtype === "error_max_budget_usd") this.setState(id, "failed", "Stopped at the session's spending limit.");
-          else if (message.subtype !== "success") this.setState(id, "failed", message.errors?.join("\n") || message.subtype);
+          this.countSpend(live, message.total_cost_usd, true);
+          // Checked before the next turn starts, so a limit reached in this one stops the session here.
+          const already = live.stopped;
+          const over = already ? null : this.overBudget(live);
+          if (over) live.stopped = over.reason;
+          if (message.subtype === "error_max_budget_usd") {
+            // Claude Code stopped at the query's own cap. The cap can't be raised in a running query,
+            // so it ends; the next message resumes it with what's left under the limits then.
+            const reason = live.stopped ?? this.capReason(live);
+            this.held.delete(id);
+            this.end(live);
+            this.setStored(id, "needs-you", reason);
+            if (!already) this.limitHit(live, over?.daily ?? live.cap?.daily ?? false, reason);
+          } else if (live.stopped) {
+            this.held.delete(id);
+            this.setState(id, "needs-you", live.stopped);
+            if (over) this.limitHit(live, over.daily, over.reason);
+          } else if (message.subtype === "error_max_turns") {
+            this.setState(id, "needs-you", `Stopped after ${message.num_turns} steps without finishing. Send a message to let it carry on.`);
+          } else if (message.subtype !== "success") this.setState(id, "failed", message.errors?.join("\n") || message.subtype);
           else if (message.is_error) this.setState(id, "failed", turnError ?? message.result);
           else if (this.held.delete(id)) this.setState(id, "needs-you");
           else this.setState(id, live.approvals.size ? "needs-you" : "idle");
           turnError = null;
-        } else if (message.type === "assistant" && message.error) {
-          turnError =
-            message.error === "authentication_failed"
-              ? "Claude Code isn't signed in, or its sign-in stopped working. Run claude in a terminal to sign in."
-              : message.error === "billing_error"
-                ? "Anthropic refused the request for billing reasons. Check the account Claude Code is signed in with."
-                : `The request failed (${message.error}).`;
+          live.inbox.turnEnded();
+        } else if (message.type === "assistant") {
+          if (message.error) {
+            turnError =
+              message.error === "authentication_failed"
+                ? "Claude Code isn't signed in, or its sign-in stopped working. Run claude in a terminal to sign in."
+                : message.error === "billing_error"
+                  ? "Anthropic refused the request for billing reasons. Check the account Claude Code is signed in with."
+                  : `The request failed (${message.error}).`;
+          }
+          this.pollSpend(live);
         }
       }
     } catch (err) {
       if (this.live.get(id) === live) this.setState(id, "failed", err instanceof Error ? err.message : String(err));
     } finally {
+      // Questions nobody can answer any more (e.g. Claude Code exited) mustn't stay listed. Cleared
+      // without `finish`, which would set the session running again over a failure.
+      for (const approvalId of live.approvals.keys()) {
+        this.pending.delete(approvalId);
+        this.alwaysRules.delete(approvalId);
+        this.emit({ type: "approval-done", approvalId, sessionId: id });
+      }
+      live.approvals.clear();
       if (this.live.get(id) === live) {
         this.live.delete(id);
         const state = this.deps.store.get(id)?.state;
@@ -528,6 +857,8 @@ export class AgentRuntime {
   }
 
   private setStored(id: string, state: SessionState, error: string | null = null) {
+    // A question stays open while the session runs on (e.g. through an approval) or waits for the answer.
+    if (state === "idle" || state === "failed") this.questions.delete(id);
     this.deps.store.setState(id, state, error);
     this.emitState(id);
   }
@@ -546,16 +877,27 @@ export class AgentRuntime {
 }
 
 /** Claude Code's /usage data, given up on after 15 seconds. */
-async function readPlan(query: Query): Promise<unknown> {
+async function readPlan(query: Query, timeoutMs = 15_000): Promise<unknown> {
   if (typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET !== "function") return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Claude Code didn't answer.")), 15_000);
+    timer = setTimeout(() => reject(new Error("Claude Code didn't answer.")), timeoutMs);
   });
   try {
     return await Promise.race([query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }), timeout]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/** The query's running total so far, from Claude Code's /usage data; null when it can't say. */
+async function readSessionCost(query: Query, timeoutMs: number): Promise<number | null> {
+  try {
+    const raw = (await readPlan(query, timeoutMs)) as { session?: { total_cost_usd?: unknown } } | null;
+    const total = raw?.session?.total_cost_usd;
+    return typeof total === "number" && Number.isFinite(total) ? total : null;
+  } catch {
+    return null;
   }
 }
 

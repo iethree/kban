@@ -1,8 +1,11 @@
 import type { Card, Doc, ProjectDocument } from "@kban/shared/types";
 import { LIMITS } from "@kban/shared/types";
+import { unreadComments } from "@kban/shared/reducer";
 import { LABEL_COLORS } from "@kban/shared/colors";
 import { toShortId } from "@kban/shared/ids";
 import { projectPath } from "@kban/shared/urls";
+import { KEEP_BACKUPS } from "./backups";
+import { MAX_IMPORT_FILE_BYTES } from "./project-size";
 
 /** The "use the CLI" section, shown before the raw HTTP API in both llms.txt files. */
 function cliSection(origin: string, projectUrl?: string, isProtected = false): string {
@@ -16,7 +19,8 @@ ${projectUrl ? `kban init ${projectUrl}${isProtected ? " --key <key>" : ""}` : `
 kban board                     # columns and cards: #12 title [priority, size] {labels} @assignee
 kban next                      # the highest-priority unclaimed card in "Todo"
 kban start 12                  # claim it and move it to In progress
-kban log 12 "Found the cause: …"
+kban log 12 "Found the cause: …"   # a comment on the card
+kban comments 12               # read the card's comments, and mark people's as read
 kban done 12 "Fixed in a1b2c3d"
 \`\`\`
 
@@ -52,10 +56,14 @@ human for one. Send JSON with \`Content-Type: application/json\`.
 | --- | --- | --- |
 | GET | \`${base}\` | Full project as JSON: columns in order, each with its cards in order, plus documents. |
 | GET | \`${base}/llms.txt\` | This project's instructions and a Markdown snapshot of the board. |
-| GET | \`${base}/activity?limit=50&before=<seq>\` | Recent changes, newest first: \`{"entries": [...], "more": bool}\`. Each entry has \`seq\`, \`at\` (ms), \`user\` (\`"user"\` for edits made in the browser, \`"agent"\` for edits made through this API) and \`kind\` (\`card.created\`, \`card.moved\`, \`card.edited\`, \`card.claimed\`, \`card.noted\`, \`card.deleted\`, \`column.*\`, \`document.*\`, \`project.*\`). Pass the last \`seq\` as \`before\` for older ones. |
+| GET | \`${base}/activity?limit=50&before=<seq>\` | Recent changes, newest first: \`{"entries": [...], "more": bool}\`. Each entry has \`seq\`, \`at\` (ms), \`user\` (\`"user"\` for edits made in the browser, \`"agent"\` for edits made through this API) and \`kind\` (\`card.created\`, \`card.moved\`, \`card.edited\`, \`card.claimed\`, \`card.noted\`, \`card.commented\`, \`card.deleted\`, \`column.*\`, \`document.*\`, \`project.*\`). Pass the last \`seq\` as \`before\` for older ones. |
 | GET | \`${base}/documents/<documentId>\` | One document as raw Markdown, with its title and timestamps as front matter. |
 | POST | \`${base}/ops\` | Apply edits. Body: \`{"ops": [op, ...]}\` (max 100). Applied in order and shown live to anyone viewing the board. |
-| POST | \`${base}/import\` | Replace the **entire** project with an export file. Destructive — only if a human asks. |
+| POST | \`${base}/media\` | Upload an image or video to show in a card: the body is the file itself, with its \`Content-Type\` (PNG, JPEG, GIF, WebP, AVIF, MP4, WebM or MOV, up to 100 MB) and optionally its name in \`X-Kban-Filename\`. Returns \`{"url", "name", "type", "size"}\`; put \`![name](url)\` in a description. |
+| POST | \`${base}/import\` | Replace the **entire** project with an export file (at most ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB). Destructive — only if a human asks. The project as it was is saved as a backup first; the response is \`{"ok": true, "backup": <id>}\`. |
+| GET | \`${base}/backups\` | The last ${KEEP_BACKUPS} copies of the project saved before an import or restore replaced it, newest first: \`{"backups": [{"id", "at", "reason", "by", "title", "cards", "documents", "bytes", "url"}]}\`. Older ones are deleted as new ones are saved. |
+| GET | \`${base}/backups/<id>\` | One backup as an export file. |
+| POST | \`${base}/backups/<id>\` | Restore a backup, replacing the whole project (which is backed up first, so a restore can be undone too). Only if a human asks. |
 | GET | \`${base}/keys\` | The project's keys: \`{"keys": [{"id", "hint", "createdAt", "current"}]}\`. \`hint\` is the key's first 4 characters; \`current\` marks the key you sent. |
 | POST | \`${base}/keys\` | Create a key. Returns \`{"key", "id", "hint", "createdAt"}\`; the key is never shown again. The first key protects the project, so keep it. Only if a human asks. |
 | DELETE | \`${base}/keys/<id>\` | Revoke a key. You can't revoke the key you're using. Only if a human asks. |
@@ -81,6 +89,9 @@ existing ones ignoring case. Descriptions are Markdown.
 \`\`\`json
 {"type": "addCard", "column": "Backlog", "card": {"title": "Write tests", "description": "", "priority": "medium", "size": "s"}}
 {"type": "claimCard", "id": 12, "assignee": "claude"}
+{"type": "addComment", "id": 12, "comment": {"author": "claude", "text": "Tests written, 2 failing"}}
+{"type": "readComments", "id": 12}
+{"type": "deleteComment", "id": 12, "commentId": "COMMENT_ID"}
 {"type": "appendToCard", "id": 12, "text": "**Progress:** tests written, 2 failing"}
 {"type": "moveCard", "id": 12, "column": "In progress", "index": 0}
 {"type": "updateCard", "id": 12, "patch": {"title": "...", "description": "...", "priority": "high", "size": "m", "assignee": "", "labels": ["bug", "ui"]}}
@@ -93,6 +104,12 @@ existing ones ignoring case. Descriptions are Markdown.
 - \`column\` matches a column name (case-insensitive); you can pass \`columnId\` instead.
 - \`claimCard\` fails with 409 if someone else already holds the card, so two agents can't take the same work.
   Add \`"force": true\` only if a human asked you to take it over.
+- **Comments** are the conversation on a card, oldest first, in each card's \`comments\` list:
+  \`{"id", "author", "by", "text", "createdAt", "readAt"}\`. \`by\` is \`"user"\` for a person's comment and
+  \`"agent"\` for one sent through this API. A person's comment with no \`readAt\` is unread: it's input for
+  whoever works on the card. Read it, then send \`readComments\` to mark every person's comment on the card read
+  (it doesn't touch the card's \`updatedAt\`). \`addComment\`: \`author\` is your name, \`comment.id\` optional
+  (generated). Comments can't be edited, only deleted.
 - \`appendToCard\` adds a paragraph to the end of the description without touching the rest. Prefer it to
   \`updateCard\` for progress notes; it can't overwrite someone else's edits.
 - \`addCard\`: \`index\` optional (default: bottom), \`card.id\` optional (generated), other card fields optional.
@@ -137,8 +154,15 @@ existing ones ignoring case. Descriptions are Markdown.
 \`color\` is the project's hex colour, used for its logo and favicon. New projects get a random one.
 
 Limits: titles ${LIMITS.title} chars, card descriptions ${LIMITS.description.toLocaleString("en-US")} chars,
+comments ${LIMITS.comment.toLocaleString("en-US")} chars and ${LIMITS.commentsPerCard} per card,
 document bodies ${LIMITS.body.toLocaleString("en-US")} chars, ${LIMITS.columns} columns, ${LIMITS.cards.toLocaleString("en-US")} cards,
-${LIMITS.documents} documents. Longer text is truncated.`;
+${LIMITS.documents} documents. Longer text is truncated. A whole project holds at most
+${LIMITS.projectBytes / (1024 * 1024)} MB of text; an edit that would make it bigger is refused with HTTP 413 and
+\`"code": "project_full"\` (the whole batch is refused, nothing in it is applied). Deleting or shortening cards and
+documents makes room.
+
+Too many API requests from one network within a minute are refused with HTTP 429 and \`"code": "rate_limited"\`;
+wait the number of seconds in the \`Retry-After\` header, then try again. Send several edits as one batch rather than one call each.`;
 }
 
 const WORKING_AGREEMENT = `## Working agreement for agents
@@ -150,12 +174,14 @@ Use the board as the shared source of truth for your work. Humans may be watchin
 2. **Claim work visibly.** Before you start a card, claim it with your name and move it to the top of the
    in-progress column (e.g. "In progress"); \`kban start 12\` does both. If it's claimed by someone else, pick
    another card. Work on one card at a time unless asked otherwise.
-3. **Log progress on the card** by appending (\`kban log 12 "…"\` or \`appendToCard\`), never by rewriting the
-   description. Keep notes short and factual: what changed, links, what's next.
+3. **Post progress as comments** on the card (\`kban log 12 "…"\` or \`addComment\`), never by rewriting the
+   description. Keep them short and factual: what changed, links, what's next.
+   **Check for comments from people** when you start a card and between steps (\`kban comments 12\`, or the
+   card's \`comments\` with no \`readAt\`); they're instructions or answers for you. Mark them read once handled.
 4. **Finish cleanly.** When a card is done, add a one-line summary of the outcome and move it to the done
    column (e.g. "Done").
-5. **Say when you're blocked.** Leave the card where it is, add a \`**Blocked:**\` line explaining what you
-   need, and raise its priority if it's urgent.
+5. **Say when you're blocked.** Leave the card where it is, comment explaining what you need, and raise its
+   priority if it's urgent. A person's reply arrives as a comment.
 6. **Capture new work.** If you discover follow-up tasks, add cards to the first (backlog) column with a
    priority and size instead of silently expanding scope.
 7. **Use documents for longer material** — plans, specs, research, decision logs — and mention the document
@@ -220,6 +246,10 @@ function cardLine(card: Card): string {
     card.assignee ? `claimed by ${card.assignee}` : null,
     card.labels?.length ? `labels: ${card.labels.join(", ")}` : null,
     card.description ? "has description" : null,
+    (() => {
+      const unread = unreadComments(card, "agent").length;
+      return unread ? `${unread} unread comment${unread === 1 ? "" : "s"} from people` : null;
+    })(),
   ]
     .filter(Boolean)
     .join(", ");

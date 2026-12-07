@@ -15,12 +15,14 @@ import Heading from "@tiptap/extension-heading";
 import { Placeholder } from "@tiptap/extensions";
 import { Markdown } from "@tiptap/markdown";
 import { Marked, marked } from "marked";
+import { MediaDrop, type MediaDropOptions } from "./media-drop";
 import { renderMarkdown } from "./render-markdown";
 
 type Attrs = Record<string, unknown> | undefined;
 const attr = (attrs: Attrs, key: string) => (typeof attrs?.[key] === "string" ? (attrs[key] as string) : "");
 
-export function markdownExtensions({ placeholder = "" }: { placeholder?: string } = {}) {
+/** `media`: lets people drop or paste images and videos to upload them (see media-drop.ts). */
+export function markdownExtensions({ placeholder = "", media }: { placeholder?: string; media?: MediaDropOptions } = {}) {
   const extensions: AnyExtension[] = [
     StarterKit.configure({
       paragraph: false,
@@ -86,6 +88,8 @@ export function markdownExtensions({ placeholder = "" }: { placeholder?: string 
     // The options match that renderer: GitHub-flavoured, and a single newline is a line break.
     Markdown.configure({ marked: new Marked({ gfm: true, breaks: true }) as unknown as typeof marked }),
     MarkdownText,
+    // Before MarkdownPaste, so a pasted file is uploaded rather than ignored.
+    ...(media ? [MediaDrop.configure(media)] : []),
     MarkdownPaste,
     LinkClick,
   ];

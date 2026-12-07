@@ -14,7 +14,7 @@ import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
-function setup() {
+function setup(settings = DEFAULT_PROJECT_SETTINGS) {
   let doc: Doc = applyOp(
     emptyDoc(),
     { type: "init", title: "Web app", description: "", columns: [{ id: "todo", name: "Todo" }, { id: "doing", name: "In progress" }, { id: "done", name: "Done" }] },
@@ -54,11 +54,11 @@ function setup() {
     sessions,
     board,
     project: (id: string) => projects.find((p) => p.id === id) ?? null,
-    settings: () => DEFAULT_PROJECT_SETTINGS,
+    settings: () => settings,
     agentName: "claude",
   };
   const workers = new CardWorkers({ ...common, person: "", machine: "", mcpServer: () => ({}) as never });
-  const supervisor = new Supervisor({ ...common, workers, mcpServer: () => ({}) as never });
+  const supervisor = new Supervisor({ ...common, workers, hasKey: () => true, mcpServer: () => ({}) as never });
   let tools: DirectorToolHandlers | undefined;
   const director = new Director({
     runtime,
@@ -73,7 +73,7 @@ function setup() {
       return { type: "sdk", name: "kban_director", instance: {} } as never;
     },
   });
-  return { director, supervisor, runtime, calls, tools: () => tools!, doc: () => doc, setOnline: (v: boolean) => (online = v) };
+  return { director, supervisor, runtime, sessions, calls, tools: () => tools!, doc: () => doc, setOnline: (v: boolean) => (online = v) };
 }
 
 test("the Director runs outside any project, with only its own tools", async () => {
@@ -114,6 +114,18 @@ test("talks to supervisors, and plays and pauses projects", async () => {
   expect(supervisorCall.messages).toContain("From the director: Do #1 first");
   expect(await tools().pause_project({ project: "Web app" })).toContain("Paused Web app");
   expect(supervisor.state("p1").status).toBe("paused");
+});
+
+test("a message to a supervisor over the project's daily limit is refused, and the project pauses", async () => {
+  const { director, supervisor, sessions, tools, calls } = setup({ ...DEFAULT_PROJECT_SETTINGS, dailyBudgetUsd: 1 });
+  director.start({ prompt: "hi" });
+  expect(await tools().resume_project({ project: "Web app" })).toContain("working through the board");
+  await settle();
+  sessions.addSpend(supervisor.state("p1").sessionId!, 1);
+  expect(await tools().message_supervisor({ project: "Web app", text: "Do #1 first" })).toContain("Couldn't message Web app's supervisor: This project has spent its $1 for today");
+  await settle();
+  expect(calls.find((c) => c.options.cwd === "/web")!.messages).not.toContain("From the director: Do #1 first");
+  expect(supervisor.state("p1")).toMatchObject({ status: "paused", reason: expect.stringContaining("for today") });
 });
 
 test("an offline board says so instead of changing anything", async () => {

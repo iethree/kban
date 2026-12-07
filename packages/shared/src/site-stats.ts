@@ -77,6 +77,9 @@ export interface SiteStats {
   /** Storage across every project that has reported, in bytes. */
   bytes: number;
   maxBytes: number;
+  /** Images and videos in the media bucket, in bytes, and how many files. */
+  mediaBytes: number;
+  mediaFiles: number;
   userEdits7: number;
   agentEdits7: number;
   requests1: number;

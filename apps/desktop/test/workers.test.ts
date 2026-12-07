@@ -1,14 +1,18 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { applyOp, emptyDoc } from "@kban/shared/reducer";
 import type { Doc, Op } from "@kban/shared/types";
 import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
-import { autoApproved } from "./auto-approve";
-import { BOARD_TOOL_NAMES, boardTools, CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
+import { autoApproved, preToolUse } from "./auto-approve";
+import { BOARD_TOOL_NAMES, boardTools, CardWorkers, workerRules, type BoardToolHandlers, type WorkerDeps } from "../src/main/agents/workers";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+import { makeRepo, sh } from "./git-repo";
+import { Worktrees } from "../src/main/agents/worktrees";
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
@@ -56,7 +60,7 @@ function fakeQuery(toolCall?: { name: keyof BoardToolHandlers; args: Record<stri
   return { query, calls, capture: (h: BoardToolHandlers) => (handlers = h) };
 }
 
-function setup(toolCall?: Parameters<typeof fakeQuery>[0], repoPath = "/repo", settings = DEFAULT_PROJECT_SETTINGS) {
+function setup(toolCall?: Parameters<typeof fakeQuery>[0], repoPath = makeRepo(), settings = DEFAULT_PROJECT_SETTINGS, land?: WorkerDeps["land"]) {
   const allHandlers: BoardToolHandlers[] = [];
   const db = new Database(":memory:");
   migrate(db);
@@ -78,23 +82,24 @@ function setup(toolCall?: Parameters<typeof fakeQuery>[0], repoPath = "/repo", s
       allHandlers.push(handlers);
       return { type: "sdk", name: "kban", instance: {} } as never;
     },
+    land,
   });
-  return { workers, runtime, sessions, board: b, allHandlers, ...fake };
+  return { workers, runtime, sessions, board: b, allHandlers, repo: repoPath, ...fake };
 }
 
 test("starting claims the card, moves it to in progress and sends the card as the first message", async () => {
-  const { workers, board, calls } = setup();
+  const { workers, board, calls, sessions } = setup();
   const session = await workers.start("p1", "c1");
   await settle();
   expect(board.doc.cards.c1!.assignee).toBe("claude");
   expect(board.doc.columns.find((c) => c.id === "doing")!.cardIds).toContain("c1");
-  expect(session).toMatchObject({ cardId: "c1", cwd: "/repo", title: "#1 Fix login", role: "worker" });
+  expect(session).toMatchObject({ cardId: "c1", cwd: sessions.worktree(session.id)!.path, title: "#1 Fix login", role: "worker" });
 
   const opts = calls[0]!.options;
   expect(await autoApproved(opts, [...BOARD_TOOL_NAMES, "Bash"])).toEqual(BOARD_TOOL_NAMES);
   expect(Object.keys(opts.mcpServers!)).toEqual(["kban"]);
   expect((opts.systemPrompt as { append: string }).append).toContain("exactly one git commit");
-  expect((opts.systemPrompt as { append: string }).append).toContain("Don't push.");
+  expect((opts.systemPrompt as { append: string }).append).toContain("Don't merge, rebase or push");
 
   // A second start returns the running session instead of starting another.
   expect((await workers.start("p1", "c1")).id).toBe(session.id);
@@ -122,12 +127,29 @@ test("refuses when offline, or when someone else claimed the card (unless forced
   await expect(b.workers.start("p1", "nope")).rejects.toThrow("isn't on the board");
 });
 
-test("card_done logs the summary and moves the card to done", async () => {
-  const { workers, board } = setup({ name: "card_done", args: { summary: "Fixed in abc123" } });
+test("a worker that fails to start leaves the card unclaimed, where it was", async () => {
+  const { workers, runtime, board } = setup();
+  runtime.start = () => {
+    throw new Error("No Claude Code");
+  };
+  await expect(workers.start("p1", "c1")).rejects.toThrow("No Claude Code");
+  expect(board.doc.cards.c1!.assignee ?? "").toBe("");
+  expect(board.doc.columns.find((c) => c.id === "todo")!.cardIds).toContain("c1");
+  expect(board.ops).toEqual([]);
+});
+
+test("card_done lands the commit, logs the summary and moves the card to done", async () => {
+  const landed: string[] = [];
+  const land: WorkerDeps["land"] = async (_repo, w) => {
+    landed.push(w.branch);
+    return { ok: true, commit: "abc1234def", commits: 1, pushed: false };
+  };
+  const { workers, board } = setup({ name: "card_done", args: { summary: "Fixed in abc123" } }, undefined, undefined, land);
   await workers.start("p1", "c1");
   await settle();
+  expect(landed).toEqual(["kban/1-fix-login"]);
   expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c1");
-  expect(board.doc.cards.c1!.description).toMatch(/claude — done:\*\* Fixed in abc123/);
+  expect(board.doc.cards.c1!.description).toMatch(/claude — done:\*\*\s+Fixed in abc123\n\nLanded abc1234\./);
 });
 
 test("card_follow_up adds a to-do card assigned to the user and notes it on the worker's card", async () => {
@@ -175,62 +197,95 @@ test("ask_supervisor goes to the supervisor when there is one, else to the user"
   expect(await without.card_log({ text: "x" })).toContain("offline");
 });
 
-test("a second worker gets its own worktree, and card_done lands its commit", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const { mkdtempSync, rmSync, writeFileSync, existsSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  Object.assign(process.env, {
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_AUTHOR_NAME: "T",
-    GIT_AUTHOR_EMAIL: "t@example.com",
-    GIT_COMMITTER_NAME: "T",
-    GIT_COMMITTER_EMAIL: "t@example.com",
-  });
-  const repo = mkdtempSync(join(tmpdir(), "kban-workers-"));
-  const sh = (cwd: string, ...args: string[]) => spawnSync("git", args, { cwd, encoding: "utf8" }).stdout.trim();
-  try {
-    sh(repo, "init", "-q", "-b", "main");
-    writeFileSync(join(repo, "a.txt"), "a\n");
-    sh(repo, "add", ".");
-    sh(repo, "commit", "-qm", "start");
+test("every worker gets its own worktree, never the user's checkout, and card_done lands its commit", async () => {
+  const { workers, board, sessions, allHandlers, calls, repo } = setup();
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Second card", description: "" } } as Op);
+  // The first worker, alone on the project, gets a worktree too.
+  const first = await workers.start("p1", "c1");
+  await settle();
+  const wt1 = sessions.worktree(first.id)!;
+  expect(wt1).toMatchObject({ branch: "kban/1-fix-login", target: "main" });
+  expect(first.cwd).toBe(wt1.path);
+  expect(first.cwd).not.toBe(repo);
+  expect((calls[0]!.options.systemPrompt as { append: string }).append).toContain("worktree on branch kban/1-fix-login");
+  expect((calls[0]!.options.systemPrompt as { append: string }).append).not.toContain("Push the branch");
 
-    const { workers, board, sessions, allHandlers, calls } = setup(undefined, repo);
-    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Second card", description: "" } } as Op);
-    const first = await workers.start("p1", "c1");
-    await settle();
-    expect(first.cwd).toBe(repo);
-    expect(sessions.worktree(first.id)).toBeNull();
+  const second = await workers.start("p1", "c2");
+  await settle();
+  const wt = sessions.worktree(second.id)!;
+  expect(wt).toMatchObject({ branch: "kban/2-second-card", target: "main" });
+  expect(second.cwd).toBe(wt.path);
+  expect((calls[1]!.options.systemPrompt as { append: string }).append).toContain("worktree on branch kban/2-second-card");
 
-    const second = await workers.start("p1", "c2");
-    await settle();
-    const wt = sessions.worktree(second.id)!;
-    expect(wt).toMatchObject({ branch: "kban/2-second-card", target: "main" });
-    expect(second.cwd).toBe(wt.path);
-    expect((calls[1]!.options.systemPrompt as { append: string }).append).toContain("worktree on branch kban/2-second-card");
+  // Without a commit, it can't land: the user is asked.
+  expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("didn't land");
+  expect(board.doc.cards.c2!.description).toContain("Landing failed");
 
-    // Without a commit, it can't land: the user is asked.
-    expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("didn't land");
-    expect(board.doc.cards.c2!.description).toContain("Landing failed");
+  // Neither worker can push, or touch main or the main checkout from its worktree.
+  const bash = (n: number, command: string, cwd: string) => preToolUse(calls[n]!.options, "Bash", { command }, cwd);
+  expect(await bash(0, "git push origin main", wt1.path)).toMatchObject({ decision: "deny" });
+  expect(await bash(0, `git -C ${repo} commit --amend --no-edit`, wt1.path)).toMatchObject({ decision: "deny" });
+  expect(await bash(1, "git push origin HEAD", wt.path)).toMatchObject({ decision: "deny", reason: expect.stringContaining("onto main") });
+  expect(await bash(1, "git checkout main", wt.path)).toMatchObject({ decision: "deny" });
+  expect(await bash(1, "git branch -f main HEAD", wt.path)).toMatchObject({ decision: "deny" });
+  expect(await bash(1, `git -C ${repo} reset --hard HEAD~1`, wt.path)).toMatchObject({ decision: "deny" });
+  expect(await bash(1, "git add . && git commit -m 'second card'", wt.path)).toBeNull();
+  expect(await bash(0, "git commit -m 'first card'", wt1.path)).toBeNull();
+  for (const call of calls) expect(Object.values(call.options.env!)).toContain("url.kban-push-blocked::.pushInsteadOf");
 
-    writeFileSync(join(wt.path, "b.txt"), "b\n");
-    sh(wt.path, "add", ".");
-    sh(wt.path, "commit", "-qm", "second card");
-    expect(await allHandlers[1]!.card_done({ summary: "Added b" })).toContain("Moved #2");
-    expect(sh(repo, "log", "--format=%s", "-1")).toBe("second card");
-    expect(existsSync(wt.path)).toBe(false);
-    expect(sessions.worktree(second.id)).toBeNull();
-    expect(board.doc.cards.c2!.description).toMatch(/Added b\n\nLanded [0-9a-f]{7}\./);
-  } finally {
-    rmSync(repo, { recursive: true, force: true });
-  }
+  writeFileSync(join(wt.path, "b.txt"), "b\n");
+  sh(wt.path, "add", ".");
+  sh(wt.path, "commit", "-qm", "second card");
+  expect(await allHandlers[1]!.card_done({ summary: "Added b" })).toContain("Moved #2");
+  expect(sh(repo, "log", "--format=%s", "-1")).toBe("second card");
+  expect(existsSync(wt.path)).toBe(false);
+  expect(sessions.worktree(second.id)).toBeNull();
+  expect(board.doc.cards.c2!.description).toMatch(/Added b\n\nLanded [0-9a-f]{7}\./);
+
+  // The first worker's commit lands through the same queue, on top of the second's.
+  writeFileSync(join(wt1.path, "c.txt"), "c\n");
+  sh(wt1.path, "add", ".");
+  sh(wt1.path, "commit", "-qm", "first card");
+  expect(await allHandlers[0]!.card_done({ summary: "Added c" })).toContain("Moved #1");
+  expect(sh(repo, "log", "--format=%s", "-2").split("\n")).toEqual(["first card", "second card"]);
+  expect(sh(repo, "status", "--porcelain")).toBe("");
+  expect(existsSync(wt1.path)).toBe(false);
+});
+
+test("a worker whose worktree can't be made doesn't start in the user's checkout", async () => {
+  const { workers, board, calls, repo } = setup();
+  sh(repo, "checkout", "-q", "--detach");
+  await expect(workers.start("p1", "c1")).rejects.toThrow("Couldn't make a worktree for #1");
+  expect(calls).toHaveLength(0);
+  expect(board.ops).toEqual([]);
+});
+
+test("a session from before workers had worktrees resumes in the main checkout; it may push when the project pushes after landing, but never force", async () => {
+  const { workers, runtime, calls, repo } = setup(undefined, undefined, { ...DEFAULT_PROJECT_SETTINGS, pushAfterLanding: true });
+  // Started in the main checkout by an older version of the app, with no worktree.
+  const old = runtime.start({ projectId: "p1", cardId: "c1", role: "worker", cwd: repo, settings: DEFAULT_PROJECT_SETTINGS, prompt: "Work on #1" });
+  await settle();
+  runtime.stop(old.id);
+  workers.resume(old, "Carry on");
+  const opts = calls.at(-1)!.options;
+  expect(opts).toMatchObject({ resume: old.id, cwd: repo });
+  expect((opts.systemPrompt as { append: string }).append).toContain("Commit on the branch that's checked out");
+  expect(await preToolUse(opts, "Bash", { command: "git push origin main" }, repo)).toBeNull();
+  expect(await preToolUse(opts, "Bash", { command: "git push --force origin main" }, repo)).toMatchObject({ decision: "deny" });
+  expect(Object.values(opts.env!)).not.toContain("url.kban-push-blocked::.pushInsteadOf");
 });
 
 test("won't start more workers than the project allows", async () => {
-  const { workers, board } = setup(undefined, "/repo", { ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 1 });
+  const { workers, board } = setup(undefined, undefined, { ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 1 });
   board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Two", description: "" } } as Op);
   await workers.start("p1", "c1");
   await expect(workers.start("p1", "c2")).rejects.toThrow("limit");
+});
+
+test("a resumed session from before workers had worktrees is told not to push", () => {
+  const rules = workerRules({ ...DEFAULT_PROJECT_SETTINGS, pushAfterLanding: true }, null);
+  expect(rules).not.toContain("Push the branch");
+  expect(rules).toContain("Don't push");
 });
 
 test("a resumed worker keeps its board tools", async () => {
@@ -243,4 +298,238 @@ test("a resumed worker keeps its board tools", async () => {
   expect(calls[1]!.options).toMatchObject({ resume: s.id });
   expect(await autoApproved(calls[1]!.options, BOARD_TOOL_NAMES)).toEqual(BOARD_TOOL_NAMES);
   expect(Object.keys(calls[1]!.options.mcpServers!)).toEqual(["kban"]);
+});
+
+test("starting a card again carries on in its worktree when a commit didn't land", async () => {
+  const { workers, runtime, board, sessions, calls, repo } = setup();
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Second card", description: "" } } as Op);
+  const first = await workers.start("p1", "c1");
+  const second = await workers.start("p1", "c2");
+  await settle();
+  const wt = sessions.worktree(second.id)!;
+  writeFileSync(join(wt.path, "b.txt"), "b\n");
+  sh(wt.path, "add", ".");
+  sh(wt.path, "commit", "-qm", "second card");
+  const commit = sh(wt.path, "rev-parse", "HEAD");
+
+  // Both stop before landing; the second card starts again on its own.
+  runtime.stop(first.id);
+  runtime.stop(second.id);
+  const again = await workers.start("p1", "c2");
+  await settle();
+  expect(again.id).not.toBe(second.id);
+  expect(again.cwd).toBe(wt.path);
+  expect(sessions.worktree(again.id)).toEqual({ path: wt.path, branch: wt.branch, target: "main" });
+  expect(sessions.worktree(second.id)).toBeNull();
+  expect(sh(wt.path, "rev-parse", "HEAD")).toBe(commit);
+  expect((calls.at(-1)!.options.systemPrompt as { append: string }).append).toContain("left work in this worktree that hasn't landed: 1 commit");
+  expect(existsSync(join(wt.path, "b.txt"))).toBe(true);
+
+  // A card with nothing left over gets a fresh worktree, not the main checkout.
+  runtime.stop(again.id);
+  const fresh = await workers.start("p1", "c1");
+  expect(fresh.cwd).not.toBe(repo);
+  expect(sessions.worktree(fresh.id)).toMatchObject({ path: fresh.cwd, branch: "kban/1-fix-login", target: "main" });
+});
+
+test("a card that's finished or deleted gets its worktree tidied, keeping work that hasn't landed", async () => {
+  const { workers, runtime, board, sessions, repo } = setup();
+  for (const [id, title] of [["c2", "Two"], ["c3", "Three"], ["c4", "Four"]])
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id, title, description: "" } } as Op);
+  workers.boardChanged("p1", board.doc);
+  await workers.start("p1", "c1");
+  const [two, three, four] = [await workers.start("p1", "c2"), await workers.start("p1", "c3"), await workers.start("p1", "c4")];
+  await settle();
+  const [wt2, wt3, wt4] = [sessions.worktree(two.id)!, sessions.worktree(three.id)!, sessions.worktree(four.id)!];
+  writeFileSync(join(wt3.path, "c.txt"), "c\n");
+  sh(wt3.path, "add", ".");
+  sh(wt3.path, "commit", "-qm", "three");
+
+  // #2 is moved to done by hand while its worker still runs: nothing happens yet.
+  board.access.dispatch("p1", { type: "moveCard", id: "c2", columnId: "done", index: 0 });
+  workers.boardChanged("p1", board.doc);
+  await workers.sweep("p1");
+  expect(existsSync(wt2.path)).toBe(true);
+
+  // Stopped, the next sweep (as on launch) tidies it. #3 is deleted, #4 is only stopped.
+  for (const s of [two, three, four]) runtime.stop(s.id);
+  board.access.dispatch("p1", { type: "deleteCard", id: "c3" } as Op);
+  workers.boardChanged("p1", board.doc);
+  await workers.sweep("p1");
+  expect(existsSync(wt2.path)).toBe(false);
+  expect(sh(repo, "branch", "--list", wt2.branch)).toBe("");
+  expect(sessions.worktree(two.id)).toBeNull();
+  // #3's commit stays on its branch; its worktree goes.
+  expect(existsSync(wt3.path)).toBe(false);
+  expect(sh(repo, "log", "--format=%s", "-1", wt3.branch)).toBe("three");
+  expect(sessions.worktree(three.id)).toBeNull();
+  // #4 isn't finished: its worktree waits for it to start again.
+  expect(existsSync(wt4.path)).toBe(true);
+  expect(sessions.worktree(four.id)).toEqual(wt4);
+});
+
+test("after a restart, a worker resumes only once its board is online", async () => {
+  const { workers, runtime, sessions, board, calls } = setup();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  runtime.shutdown(); // the app quit while it was working
+  sessions.setState(s.id, "running");
+  board.setOnline(false);
+
+  const prompt = "The kban app restarted while you were working. Carry on from where you stopped.";
+  expect(workers.resumeAfterRestart(sessions.get(s.id)!, prompt).id).toBe(s.id);
+  expect(runtime.isLive(s.id)).toBe(false);
+  expect(calls).toHaveLength(1);
+  expect(sessions.get(s.id)!.state).toBe("running"); // still remembered if the app quits again
+  workers.boardOnline("p1"); // a status change that isn't "online" yet
+  expect(runtime.isLive(s.id)).toBe(false);
+
+  board.setOnline(true);
+  workers.boardOnline("p1");
+  expect(runtime.isLive(s.id)).toBe(true);
+  expect(calls[1]!.options).toMatchObject({ resume: s.id });
+  expect(Object.keys(calls[1]!.options.mcpServers!)).toEqual(["kban"]);
+  // Only once.
+  workers.boardOnline("p1");
+  expect(calls).toHaveLength(2);
+});
+
+test("a worker waiting for its board can be stopped, and then isn't resumed", async () => {
+  const { workers, runtime, sessions, board, calls } = setup();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  runtime.shutdown();
+  sessions.setState(s.id, "running");
+  board.setOnline(false);
+  workers.resumeAfterRestart(sessions.get(s.id)!, "Carry on");
+  expect(workers.isPendingResume(s.id)).toBe(true);
+
+  workers.cancelPendingResume(s.id);
+  expect(workers.isPendingResume(s.id)).toBe(false);
+  expect(sessions.get(s.id)!.state).toBe("idle");
+  board.setOnline(true);
+  workers.boardOnline("p1");
+  expect(runtime.isLive(s.id)).toBe(false);
+  expect(calls).toHaveLength(1);
+});
+
+test("card_done during a quit doesn't report a failed landing; the next start deals with it", async () => {
+  const { runtime, sessions, board } = setup();
+  const tools = boardTools({
+    runtime,
+    sessions,
+    board: board.access,
+    project: () => null,
+    settings: () => DEFAULT_PROJECT_SETTINGS,
+    agentName: "claude",
+    person: "",
+    machine: "",
+    mcpServer: () => ({}) as never,
+    projectId: "p1",
+    cardId: "c1",
+    sessionId: () => "s1",
+    land: async () => ({ ok: false, reason: "interrupted", message: "The app quit while landing." }),
+  });
+  expect(await tools.card_done({ summary: "Done" })).toBe("The app quit while landing.");
+  expect(board.doc.cards.c1!.description).not.toContain("Landing failed");
+  expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).not.toContain("c1");
+});
+
+test("on start, workers recover landings a crash cut short", async () => {
+  const { workers, sessions, repo } = setup();
+  const w = await new Worktrees(repo).create(9, "Card");
+  writeFileSync(join(w.path, "a.txt"), "mine\n");
+  sh(w.path, "commit", "-qam", "card work");
+  writeFileSync(join(repo, "a.txt"), "theirs\n");
+  sh(repo, "commit", "-qam", "other work");
+  const head = sh(w.path, "rev-parse", "HEAD");
+  sh(w.path, "rebase", "main"); // conflicts, and stays under way
+  sessions.saveLanding({ repo, branch: w.branch, path: w.path, target: "main", startHead: head, commits: 1, commit: null, startedAt: 1 });
+
+  await workers.recoverLandings();
+  expect(sh(w.path, "status", "--porcelain")).toBe("");
+  expect(sh(w.path, "rev-parse", "HEAD")).toBe(head);
+  expect(sessions.landings()).toEqual([]);
+});
+
+test("two starts of the same card at once make one worker and one worktree", async () => {
+  const { workers, sessions, calls, repo } = setup();
+  const [a, b] = await Promise.all([workers.start("p1", "c1"), workers.start("p1", "c1")]);
+  await settle();
+  expect(b.id).toBe(a.id);
+  expect(calls).toHaveLength(1);
+  expect(workers.liveWorkers("p1")).toHaveLength(1);
+  const wt = sessions.worktree(a.id)!;
+  expect(existsSync(wt.path)).toBe(true);
+  expect(sh(repo, "worktree", "list").split("\n")).toHaveLength(2);
+  expect(workers.isStarting("p1", "c1")).toBe(false);
+  // Once it's running, a third start returns it too.
+  expect((await workers.start("p1", "c1")).id).toBe(a.id);
+});
+
+test("concurrent starts on different cards keep to the project's limit", async () => {
+  const { workers, board, calls } = setup(undefined, undefined, { ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 2 });
+  for (const [id, title] of [["c2", "Two"], ["c3", "Three"]])
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id, title, description: "" } } as Op);
+  const results = await Promise.allSettled(["c1", "c2", "c3"].map((id) => workers.start("p1", id)));
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "rejected"]);
+  expect(String((results[2] as PromiseRejectedResult).reason)).toContain("limit");
+  expect(calls).toHaveLength(2);
+  expect(workers.liveWorkers("p1")).toHaveLength(2);
+});
+
+test("a start that fails gives back the card and its place under the limit", async () => {
+  const { workers, runtime, board, calls } = setup(undefined, undefined, { ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 1 });
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Two", description: "" } } as Op);
+  const start = runtime.start.bind(runtime);
+  runtime.start = () => {
+    throw new Error("No Claude Code");
+  };
+  await expect(workers.start("p1", "c1")).rejects.toThrow("No Claude Code");
+  expect(workers.isStarting("p1", "c1")).toBe(false);
+  runtime.start = start;
+  expect((await workers.start("p1", "c2")).cardId).toBe("c2");
+  expect(calls).toHaveLength(1);
+});
+
+test("starting a card whose worker failed starts a new session, not the failed one", async () => {
+  const { workers, runtime, sessions, calls } = setup();
+  const failed = await workers.start("p1", "c1");
+  await settle();
+  // Its last turn failed; the session is still open, waiting for a message.
+  sessions.setState(failed.id, "failed", "API error");
+  expect(runtime.isLive(failed.id)).toBe(true);
+
+  const fresh = await workers.start("p1", "c1");
+  await settle();
+  expect(fresh.id).not.toBe(failed.id);
+  expect(calls.at(-1)!.options).not.toHaveProperty("resume");
+  expect(calls.at(-1)!.options).toMatchObject({ sessionId: fresh.id });
+  expect(runtime.isLive(failed.id)).toBe(false);
+  expect(workers.liveWorkers("p1").map((s) => s.id)).toEqual([fresh.id]);
+  expect(workers.activeSession("c1")!.id).toBe(fresh.id);
+});
+
+test("a resume doesn't race a start: while one is under way, or another worker runs, it's refused", async () => {
+  const { workers, runtime, sessions, board, calls } = setup();
+  const old = await workers.start("p1", "c1");
+  await settle();
+  runtime.stop(old.id);
+
+  const starting = workers.start("p1", "c1");
+  expect(workers.isStarting("p1", "c1")).toBe(true);
+  expect(() => workers.resume(old, "Carry on")).toThrow("starting on this card");
+  const fresh = await starting;
+  expect(() => workers.resume(old, "Carry on")).toThrow("Another worker is already running");
+  expect(calls).toHaveLength(2);
+
+  // After a restart, a resume waiting for the board leaves the card to the worker started meanwhile.
+  sessions.setState(old.id, "running");
+  board.setOnline(false);
+  workers.resumeAfterRestart(sessions.get(old.id)!, "Carry on");
+  board.setOnline(true);
+  workers.boardOnline("p1");
+  expect(runtime.isLive(old.id)).toBe(false);
+  expect(sessions.get(old.id)!.state).toBe("idle");
+  expect(workers.liveWorkers("p1").map((s) => s.id)).toEqual([fresh.id]);
 });

@@ -5,7 +5,7 @@ import type { Op } from "@kban/shared/types";
 import type { ConnectionState } from "../ipc/contract";
 import { kban } from "./bridge";
 
-const CONNECTING: ConnectionState = { doc: null, status: "connecting", peers: 1, pendingCount: 0, keyProblem: null, readOnly: false };
+const CONNECTING: ConnectionState = { doc: null, status: "connecting", peers: 1, pendingCount: 0, keyProblem: null, readOnly: false, rejected: null };
 
 /**
  * A project's board, kept in sync by the main process. Edits are applied here at once as well, so

@@ -14,6 +14,7 @@ import { SyncStatus } from "@kban/board-ui/SyncStatus";
 import { BoardSkeleton, BoardView } from "@kban/board-ui/BoardView";
 import { ActivityView } from "@kban/board-ui/ActivityView";
 import { CardModal } from "@kban/board-ui/CardModal";
+import { CardSearch } from "@kban/board-ui/CardSearch";
 import { KeysDialog } from "./Keys";
 import { EnterKeyDialog, KeyPrompt } from "@kban/board-ui/KeyForms";
 import { setKey } from "../lib/keys";
@@ -26,7 +27,7 @@ import { EditableText, Logo, Menu, MenuItem, MenuSeparator, MenuSwatches, ThemeT
 export type ProjectView = ProjectRoute["view"];
 
 export function ProjectPage({ projectId, view }: { projectId: string; view: ProjectView }) {
-  const { doc, status, peers, pendingCount, keyProblem, readOnly, retry, dispatch, subscribeActivity } = useProject(projectId);
+  const { doc, status, peers, pendingCount, keyProblem, readOnly, rejected, retry, dispatch, subscribeActivity } = useProject(projectId);
   const [openCardId, setOpenCardId] = useSearchParam("card");
   const [keysOpen, setKeysOpen] = useState(false);
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
@@ -88,7 +89,8 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
         `If you can run shell commands, install the CLI and link this project:`,
         `  curl -fsSL ${location.origin}/install | sh`,
         `  kban init ${location.origin}${base}${key ? ` --key ${key}` : ""}`,
-        "Then use `kban next`, `kban start <n>`, `kban log <n> \"...\"` and `kban done <n> \"...\"` (see `kban help`).",
+        "Then use `kban next`, `kban start <n>`, `kban comments <n>`, `kban log <n> \"...\"` and `kban done <n> \"...\"` (see `kban help`).",
+        "`kban log` posts a comment on the card. Comments from people are instructions: check them with `kban comments <n>` as you work.",
         "",
         `Otherwise, fetch ${location.origin}/api/p/${toShortId(projectId)}/llms.txt${key ? ` with the header "X-Kban-Key: ${key}"` : ""}: it describes the board and the HTTP API.`,
       ].join("\n"),
@@ -143,7 +145,7 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
           <span className="crumb">{doc?.initialized ? doc.title || "Untitled project" : status === "locked" ? "Protected project" : "New project"}</span>
 
           <div className="topbar-actions">
-            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} />
+            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
             {readOnly && (
               <button type="button" className="btn btn-sm" onClick={() => setEnterKeyOpen(true)}>
                 <KeyRound size={14} />
@@ -231,6 +233,8 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
                 />
               </div>
 
+              <div className="project-tools">
+              {view.kind !== "docs" && <CardSearch doc={doc} onOpenCard={openCard} />}
               <nav className="tabs" aria-label="Project sections">
                 <TabLink href={base} active={view.kind === "board"}>
                   Board
@@ -249,10 +253,11 @@ export function ProjectPage({ projectId, view }: { projectId: string; view: Proj
                   Stats
                 </TabLink>
               </nav>
+              </div>
             </div>
 
             {view.kind === "board" ? (
-              <BoardView doc={doc} dispatch={dispatch} onOpenCard={openCard} />
+              <BoardView projectId={projectId} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "list" ? (
               <ListView projectId={projectId} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "activity" ? (

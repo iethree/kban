@@ -1,5 +1,5 @@
 import { isColor } from "@kban/shared/colors";
-import type { PermissionMode, ProjectSettings } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings, type Workspace, type WorkspacePanes } from "../ipc/contract";
 import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
 import type { SqlDatabase } from "./db";
 
@@ -38,12 +38,39 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
   };
 }
 
-/** Per-project settings, stored with each project, and the app's defaults for agents. */
+export const EMPTY_WORKSPACE: Workspace = { projectId: null, overview: false, panes: null };
+
+function normalizePanes(raw: unknown): WorkspacePanes | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const panes = { board: r.board === true, chat: r.chat === true, terminal: r.terminal === true, code: r.code === true, github: r.github === true };
+  // A project is never blank: with nothing else shown, show the board.
+  return panes.board || panes.chat || panes.terminal || panes.code || panes.github ? panes : { ...panes, board: true };
+}
+
+/** A workspace from storage or the window, with anything missing or malformed taken from `base`. */
+export function normalizeWorkspace(raw: unknown, base: Workspace = EMPTY_WORKSPACE): Workspace {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    projectId: "projectId" in r ? (typeof r.projectId === "string" && r.projectId ? r.projectId : null) : base.projectId,
+    overview: typeof r.overview === "boolean" ? r.overview : base.overview,
+    panes: "panes" in r ? normalizePanes(r.panes) : base.panes,
+  };
+}
+
+/**
+ * Per-project settings, stored with each project, and the app's defaults for agents. The Director
+ * isn't a project, so its settings (permission mode, model, spending limits) are kept with the app's.
+ */
 export class SettingsStore {
   constructor(private readonly db: SqlDatabase) {}
 
   project(id: string): ProjectSettings {
-    const row = this.db.prepare("SELECT settings FROM projects WHERE id = ?").get(id) as { settings: string } | undefined;
+    const row = (
+      id === DIRECTOR_PROJECT_ID
+        ? this.db.prepare("SELECT value AS settings FROM app_settings WHERE name = 'director_settings'").get()
+        : this.db.prepare("SELECT settings FROM projects WHERE id = ?").get(id)
+    ) as { settings: string } | undefined;
     let stored: unknown = {};
     try {
       stored = JSON.parse(row?.settings ?? "{}");
@@ -54,7 +81,9 @@ export class SettingsStore {
   /** Applies the fields in `patch` and returns the result. */
   setProject(id: string, patch: Partial<ProjectSettings>): ProjectSettings {
     const next = normalizeProjectSettings(patch, this.project(id));
-    this.db.prepare("UPDATE projects SET settings = ? WHERE id = ?").run(JSON.stringify(next), id);
+    if (id === DIRECTOR_PROJECT_ID) {
+      this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('director_settings', ?)").run(JSON.stringify(next));
+    } else this.db.prepare("UPDATE projects SET settings = ? WHERE id = ?").run(JSON.stringify(next), id);
     return next;
   }
 
@@ -85,5 +114,22 @@ export class SettingsStore {
     if (isColor(color)) this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('icon_color', ?)").run(color.toLowerCase());
     else this.db.prepare("DELETE FROM app_settings WHERE name = 'icon_color'").run();
     return this.iconColor();
+  }
+
+  /** What the main window had open when the app last ran. */
+  workspace(): Workspace {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'workspace'").get() as { value: string } | undefined;
+    try {
+      return normalizeWorkspace(JSON.parse(row?.value ?? "{}"));
+    } catch {
+      return EMPTY_WORKSPACE;
+    }
+  }
+
+  /** Applies the fields in `patch` and returns the result. */
+  setWorkspace(patch: Partial<Workspace>): Workspace {
+    const next = normalizeWorkspace(patch, this.workspace());
+    this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('workspace', ?)").run(JSON.stringify(next));
+    return next;
   }
 }

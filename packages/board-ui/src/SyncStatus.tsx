@@ -6,11 +6,14 @@ export function SyncStatus({
   peers,
   pending,
   readOnly,
+  rejected = null,
 }: {
   status: ConnectionStatus;
   peers: number;
   pending: number;
   readOnly: boolean;
+  /** Why the server turned down this client's last edit, until one goes through again. */
+  rejected?: { error: string; code?: string } | null;
 }) {
   let tone = "live";
   let label = peers > 1 ? `${peers} online` : "Live";
@@ -27,6 +30,10 @@ export function SyncStatus({
     tone = "offline";
     label = pending > 0 ? `Offline · ${pending} unsaved` : "Offline";
     title = "Reconnecting. Your changes will sync when the connection returns.";
+  } else if (rejected) {
+    tone = "offline";
+    label = rejected.code === "project_full" ? "Project full" : "Edit not saved";
+    title = rejected.error;
   } else if (pending > 0) {
     tone = "pending";
     label = "Saving…";

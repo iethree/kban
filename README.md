@@ -31,8 +31,10 @@ accepts the `X-Kanban-Key` header. `kban init` replaces a `.kanban` file in the 
 `.kban`.
 
 The CLI keeps itself up to date: about once a day, after a command, it asks the server it was installed
-from for the latest version (`/kban.version`) and, if there's a newer one, replaces itself the same way
-the installer does and says so on stderr. Run `kban upgrade` to update right away. Set
+from for the latest version (`/kban.version`) and, if there's a newer one, downloads it, checks its
+signature against the release key built into the CLI, replaces itself the same way the installer does
+and says so on stderr. It refuses a download with a missing or wrong signature, and only updates over
+https (or plain http from localhost). Run `kban upgrade` to update right away. Set
 `KBAN_NO_UPDATE=1` to turn this off; it's also off when `CI` is set.
 
 ### Set up a project
@@ -81,13 +83,23 @@ its hash.
 ```sh
 kban next                           # highest-priority unclaimed card in "Todo"
 kban start 12                       # claim #12 and move it to the top of "In progress"
+kban comments 12                    # read its comments, marking people's as read
 kban log 12 "Root cause: expired token cache"
-kban done 12 "Fixed in a1b2c3d"     # append the summary and move it to "Done"
+kban done 12 "Fixed in a1b2c3d"     # comment with the summary and move it to "Done"
 ```
 
 `start` refuses a card someone else has claimed (exit code 3), so several agents can share one board
-without picking up the same work. `log` and `done` append timestamped notes to the card's description
-(`**2026-10-15 14:03 UTC · claude:** …`) and never overwrite what's there.
+without picking up the same work. `log` and `done` post comments on the card, signed with your name.
+
+### Comments
+
+Every card has a comment thread under its description. People comment in the card dialog; agents with
+`kban log` / `kban comment` or the `addComment` op. A comment can be deleted but not edited.
+
+Comments track whether the other side has read them. A person's comment stays unread until an agent reads
+it (`kban comments 12`, or the `readComments` op), so agents use unread comments as input from people:
+`kban start` and `kban board` mention them, and `kban comments` with no card lists them for every card. An
+agent's comment stays unread until someone opens the card in the app, and the card shows a badge until then.
 
 ### Commands
 
@@ -100,12 +112,13 @@ and a unique prefix is enough. Any text argument can be `-` to read from stdin.
 | `kban init <project-url> [--key K]` | Link this directory to an existing project, and save its key if it has one |
 | `kban url` | Print the project's web address, to share with a human |
 | `kban board` | Columns and cards: `#12 title [priority, size] {labels} @assignee` |
-| `kban show <card>` | One card, including its description |
+| `kban show <card>` | One card, including its description and comments |
+| `kban comments [card]` | A card's comments, marking people's as read. With no card, every card's unread comments from people |
 | `kban next [--column C]` | Highest-priority unclaimed card in the Todo column (or `C`) |
 | `kban add <title> [--column C] [--priority P] [--size S] [--description TEXT\|-]` | Add a card (to the first column by default) |
 | `kban start <card> [--force] [--column C]` | Claim a card and move it to the in-progress column |
-| `kban log <card> <text\|->` | Append a timestamped progress note |
-| `kban done <card> [summary] [--column C]` | Append the summary and move the card to the done column |
+| `kban log <card> <text\|->` / `kban comment <card> <text\|->` | Post a comment on the card |
+| `kban done <card> [summary] [--column C]` | Comment with the summary and move the card to the done column |
 | `kban move <card> <column>` | Move a card to the top of another column |
 | `kban update <card> [--title T] [--priority P] [--size S] [--assignee NAME] [--labels A,B] [--description TEXT\|-]` | Change fields (`--description` and `--labels` replace what's there) |
 | `kban claim <card> [--force]` / `kban release <card>` | Set or clear the assignee without moving the card |
@@ -166,8 +179,8 @@ link, for pasting into an agent's prompt.
 
 ```md
 Plan and track your work on the kanban board linked in `.kban`.
-Use the `kban` CLI (`kban help`): `kban next`, `kban start <n>`, `kban log <n> "..."`,
-`kban done <n> "..."`. Add follow-up work with `kban add`. Set KBAN_AGENT to your name.
+Use the `kban` CLI (`kban help`): `kban next`, `kban start <n>`, `kban comments <n>`, `kban log <n> "..."`,
+`kban done <n> "..."`. Comments from people on your card are instructions; check them as you work. Add follow-up work with `kban add`. Set KBAN_AGENT to your name.
 ```
 
 ## HTTP API
@@ -184,6 +197,7 @@ Agents without a shell can use the API directly. `/llms.txt` explains the app an
 | GET | `/api/p/<id>/documents/<docId>` | One document as Markdown with front matter |
 | POST | `/api/p/<id>/ops` | `{"ops": [...]}`: batch edits, validated together, broadcast live |
 | POST | `/api/p/<id>/import` | Replace the whole project with an export file |
+| POST | `/api/p/<id>/media` | Upload an image or video (the body is the file, with its `Content-Type`; up to 100 MB). Returns `{"url", ...}`, served from `/media/<name>` to anyone with the URL |
 | GET | `/api/p/<id>/keys` | The project's keys: id, first 4 characters, creation time, and whether it's the key you sent |
 | POST | `/api/p/<id>/keys` | Create a key; the response is the only time it's shown |
 | DELETE | `/api/p/<id>/keys/<keyId>` | Revoke a key (not the one you're using) |
@@ -231,7 +245,8 @@ bun run deploy
 ```
 
 Deploys to https://kban.dev as a Workers custom domain (see `routes` in `wrangler.jsonc`). The
-`kban.dev` and `infopanel.org` zones must be on the same Cloudflare account.
+`kban.dev` and `infopanel.org` zones must be on the same Cloudflare account. Images and videos dropped
+into cards are stored in the R2 bucket `kban-media`; create it once with `bunx wrangler r2 bucket create kban-media`.
 
 ### Automatic deploys
 
@@ -246,6 +261,15 @@ The workflow needs two repository secrets (Settings → Secrets and variables �
 - `CLOUDFLARE_API_TOKEN`: an API token made from the **Edit Cloudflare Workers** template, with
   access to the account and the `kban.dev` and `infopanel.org` zones.
 - `CLOUDFLARE_ACCOUNT_ID`: the account ID shown on the account's Workers & Pages overview.
+
+And one more for signing the CLI:
+
+- `KBAN_CLI_SIGNING_KEY`: the Ed25519 private key (PEM) that signs each build of the CLI. Installed CLIs
+  only update to a build signed with the key whose public half is `UPDATE_PUBLIC_KEY` in
+  `apps/cli/src/update.ts`. Make a key pair with `bun scripts/cli-signing-key.ts`, put the public key in
+  `UPDATE_PUBLIC_KEY` and the private key in this secret. With `UPDATE_PUBLIC_KEY` set, a deploy without
+  the secret fails rather than ship a build no installed CLI would accept. Changing the key strands
+  installed CLIs on their current version until they're reinstalled with the installer.
 
 ### Desktop releases
 
@@ -287,7 +311,11 @@ folder, and `bun test` at the root runs them all.
 - **`apps/worker/src/stats-room.ts`**: one Durable Object that every project reports its size and daily
   edit and request counts to (by Durable Object id, never by link), at most every five minutes, from an
   alarm. It backs the unlisted, public `/stats` page and `/api/stats`, which is cached for five minutes.
-  Projects appear there once they're opened or edited after the registry was deployed.
+  Projects appear there once they're opened or edited after the registry was deployed. It also keeps
+  the running total of uploaded media.
+- **`apps/worker/src/media.ts`**: images and videos dropped or pasted into a card or document. The
+  project's Durable Object checks the key, then the file streams into R2 under a random name and is
+  served from `/media/<name>`, a URL that doesn't name the project.
 - **`apps/worker/src/llms.ts`**, **`pages.ts`**, **`cli.ts`**: the `llms.txt` files, page markup for agents,
   and serving the CLI.
 - **`packages/shared/src/reducer.ts`**: a pure, deterministic `applyOp(doc, op)` that the server and the
@@ -302,9 +330,15 @@ folder, and `bun test` at the root runs them all.
   Recently visited projects and keys are kept in `localStorage`.
 - **`apps/desktop`**: the macOS desktop app (Electron) that runs agents on a board's cards. `bun run desktop`
   builds and opens it. The renderer is served from an `app://` scheme and reaches the main process only
-  through the typed bridge in `src/ipc/contract.ts`.
+  through the typed bridge in `src/ipc/contract.ts`. Its agents run what cards say, so every board in
+  the app is protected: a board without keys gets one when it's added (or, for projects added
+  earlier, when the app next reaches it), with public access set to read-only. The key is kept in
+  the Keychain and the repository's `.kban` file. The supervisor won't start a worker on a board the
+  app has no key for, and workers run without secret-looking environment variables.
 - **`apps/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
-  `dist/kban.js`; the Worker fills in its own origin as the default server when serving it.
+  `dist/cli/kban-<version>.js`, and signs it into `kban-<version>.js.sig` beside it when
+  `KBAN_CLI_SIGNING_KEY` is set. Installed CLIs update from those two files, served as they are; the
+  Worker serves the same script at `/kban.js` with its own origin filled in as the default server.
 
 ## Import / export format
 

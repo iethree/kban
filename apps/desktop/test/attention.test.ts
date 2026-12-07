@@ -4,6 +4,7 @@ import type { Doc, Op } from "@kban/shared/types";
 import type { Approval } from "../src/main/agents/runtime";
 import type { SessionRecord } from "../src/main/agents/store";
 import { attentionItems, spendLabel, staleRunOps } from "../src/main/attention";
+import { agentStatus } from "../src/ipc/status";
 
 const session = (s: Partial<SessionRecord>): SessionRecord => ({
   id: "s1",
@@ -24,14 +25,20 @@ const session = (s: Partial<SessionRecord>): SessionRecord => ({
 });
 
 test("approvals and questions each count once per session; failures don't", () => {
-  const approval = { id: "a1", sessionId: "s1", toolName: "Bash", input: {}, summary: "bun test" } as Approval;
-  const items = attentionItems(
-    [session({ id: "s1" }), session({ id: "s2", state: "needs-you", title: "Two" }), session({ id: "s3", state: "failed", error: "boom" }), session({ id: "s4", state: "idle" })],
-    [approval, { ...approval, id: "a2" }],
-  );
+  const approval = { id: "a1", sessionId: "s1", toolName: "Bash", input: {}, summary: "Bash: bun test" } as Approval;
+  const status = (r: Partial<SessionRecord>, approvals: Approval[] = [], question: string | null = null) =>
+    agentStatus({ record: session(r), live: true, approvals, question, seenAt: null });
+  const items = attentionItems([
+    status({ id: "s1" }, [approval, { ...approval, id: "a2" }]),
+    status({ id: "s2", state: "needs-you", title: "Two" }),
+    status({ id: "s5", state: "needs-you", title: "Five" }, [], "Which database?"),
+    status({ id: "s3", state: "failed", error: "boom" }),
+    status({ id: "s4", state: "idle" }),
+  ]);
   expect(items.map((i) => [i.sessionId, i.reason])).toEqual([
     ["s1", "wants to use Bash: bun test"],
     ["s2", "is waiting for you"],
+    ["s5", "asks: Which database?"],
   ]);
 });
 

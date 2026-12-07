@@ -2,13 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { FolderPlus } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath } from "@kban/shared/urls";
+import { MediaUploadContext, readUploadResponse, type MediaUploader } from "@kban/board-ui/lib/media";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo } from "../ipc/contract";
 import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
+import { pickProject } from "./sidebar";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
+import { Toasts } from "./Toasts";
+import { loadWorkspace, useRestoreWorkspace } from "./workspace";
 
 export function App() {
   const [collapsed, toggleSidebar] = useSidebarCollapsed();
@@ -18,13 +22,14 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<ProjectViewKind>({ kind: "board" });
   const [overview, setOverview] = useState(() => location.pathname === "/all");
+  useRestoreWorkspace(projects, selected, overview, setOverview);
   // Set when the all-projects board opens a project on a session that needs the user.
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
 
   const reload = useCallback(async () => {
-    const list = await kban.invoke("projects:list");
+    const [list, restored] = await Promise.all([kban.invoke("projects:list"), loadWorkspace()]);
     setProjects(list);
-    setSelected((id) => (id && list.some((p) => p.id === id) ? id : (list[0]?.id ?? null)));
+    setSelected((id) => pickProject(list, id, restored.projectId));
   }, []);
 
   const chooseFolder = useCallback(async () => {
@@ -97,18 +102,30 @@ export function App() {
       }),
     [chooseFolder, toggleSidebar],
   );
-  // A click on a notification or in the menu bar: show that session.
-  useEffect(
-    () =>
-      kban.on("app:focusSession", ({ projectId, sessionId }) => {
-        if (projectId === DIRECTOR_PROJECT_ID) {
-          setOverview(true);
-          setFocusSession({ id: sessionId });
-        } else select(projectId, sessionId);
-      }),
+  // A click on a notification, a toast or in the menu bar: show that session.
+  const showSession = useCallback(
+    ({ projectId, sessionId }: { projectId: string; sessionId: string }) => {
+      if (projectId === DIRECTOR_PROJECT_ID) {
+        setOverview(true);
+        setFocusSession({ id: sessionId });
+      } else select(projectId, sessionId);
+    },
     [select],
   );
+  useEffect(() => kban.on("app:focusSession", showSession), [showSession]);
   const project = projects?.find((p) => p.id === selected) ?? null;
+  // Files dropped into a card go through the main process, which has the project's key.
+  const upload = useMemo<MediaUploader | null>(
+    () =>
+      selected
+        ? async (file) => {
+            const data = new Uint8Array(await file.arrayBuffer());
+            const { status, body } = await kban.invoke("board:upload", selected, { name: file.name, type: file.type, data });
+            return readUploadResponse(new Response(body, { status, headers: { "Content-Type": "application/json" } }));
+          }
+        : null,
+    [selected],
+  );
 
   return (
     <div className={`desk${collapsed ? " is-sidebar-collapsed" : ""}`}>
@@ -138,7 +155,9 @@ export function App() {
           <Overview onOpen={select} focusSession={focusSession} />
         ) : project ? (
           <PlatformProvider value={platform}>
-            <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+            <MediaUploadContext.Provider value={upload}>
+              <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+            </MediaUploadContext.Provider>
           </PlatformProvider>
         ) : (
           projects && (
@@ -153,6 +172,7 @@ export function App() {
           )
         )}
       </main>
+      <Toasts onOpen={showSession} />
       {folders.length === 1 && (
         <AddProjectDialog
           folder={folders[0]!}

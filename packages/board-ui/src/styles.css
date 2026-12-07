@@ -44,6 +44,15 @@
   --danger-bg: rgba(211, 59, 59, 0.09);
   --green: #2f9e5b;
   --amber: #c98a12;
+  /*
+   * Agent states, the same everywhere: run badges, the working-card animation and, in the desktop
+   * app, sidebar dots, overview lanes and the supervisor control. Done also marks finished work the
+   * user hasn't seen yet. They follow the theme through the colours they name.
+   */
+  --state-running: var(--accent);
+  --state-needs: var(--amber);
+  --state-failed: var(--danger);
+  --state-done: var(--green);
   --pri-high: #e0533d;
   --pri-medium: #d99a1e;
   --pri-low: #7d8796;
@@ -935,6 +944,47 @@ a.brand:hover {
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
+/* A collapsed column is a narrow strip: one toggle with its icon, count and sideways name. */
+.column.is-collapsed {
+  width: 40px;
+}
+
+.column-expand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  padding: 10px 0 12px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
+  transition: background 0.1s;
+}
+
+.column-expand:hover {
+  background: var(--hover);
+}
+
+.column-expand-chevron {
+  flex: none;
+  color: var(--text-3);
+}
+
+.column-expand .column-name {
+  max-width: none;
+  writing-mode: vertical-rl;
+}
+
+/* The collapse toggle is a disclosure, not an open menu; don't paint it as pressed. */
+.column-collapse.icon-btn[aria-expanded="true"]:not(:hover) {
+  background: transparent;
+  color: var(--text-2);
+}
+
 .column-header {
   display: flex;
   align-items: center;
@@ -1051,15 +1101,16 @@ input.column-name {
   color: var(--text-3);
 }
 
+/* Just a + until it's clicked, then wide enough to type a column name. */
 .add-column {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
   flex: none;
   align-self: flex-start;
-  width: 292px;
+  width: 40px;
   height: 42px;
-  padding: 0 12px;
+  padding: 0;
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-lg);
   background: transparent;
@@ -1076,6 +1127,7 @@ button.add-column:hover:not(:disabled) {
 }
 
 .add-column.is-editing {
+  width: 292px;
   padding: 0 5px;
   border-style: solid;
   background: var(--column);
@@ -2241,6 +2293,34 @@ button.add-column:hover:not(:disabled) {
   padding-top: 4px;
 }
 
+/* A modal kept to one part of the window (Modal's `contained`): it dims and centres itself in its
+   nearest positioned ancestor, e.g. the desktop app's board pane, and leaves the panes beside it be. */
+.modal-host {
+  container: modal-host / size;
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  padding: 16px;
+  overflow: hidden;
+  background: var(--backdrop);
+  animation: fade-in 0.16s ease-out;
+}
+
+.modal-host[hidden] {
+  display: none;
+}
+
+.modal-host > .modal {
+  position: relative;
+  inset: auto;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  overflow: auto;
+  outline: none;
+}
+
 /* -- Keys ----------------------------------------------------------------- */
 
 .key-modal {
@@ -2639,6 +2719,33 @@ button.add-column:hover:not(:disabled) {
   }
 }
 
+/* The same in a contained dialog (see .modal-host) with as little room: its pane is narrow, not the window. */
+@container modal-host (max-width: 648px) {
+  .card-modal-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .card-modal-desc {
+    min-height: 120px;
+  }
+  .card-modal-side {
+    padding: 18px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .card-modal-title {
+    padding-right: 28px;
+  }
+  .side-footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .side-delete {
+    margin: 0 -10px 0 0;
+  }
+}
+
 /* ----------------------------------------------------------------- tooltip */
 
 [data-tooltip] {
@@ -2953,6 +3060,13 @@ div.md-source.is-static:hover {
   color: var(--danger);
 }
 
+/* Where a dropped or pasted file will go once it has uploaded. */
+.md-uploading {
+  color: var(--text-3);
+  font-style: italic;
+  user-select: none;
+}
+
 /* Links open with Cmd/Ctrl+click while editing, and with a plain click when read-only. */
 .md-field.is-static .md-content a {
   cursor: pointer;
@@ -3010,6 +3124,178 @@ div.md-source.is-static:hover {
   color: var(--text-2);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------- card search */
+
+/* The search button and the tabs, together on the right of the project header. */
+.project-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.project-tools .tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.card-search-trigger {
+  flex: none;
+  color: var(--text-3);
+}
+
+.card-search-trigger kbd {
+  color: var(--text-3);
+}
+
+@media (max-width: 640px) {
+  .card-search-label,
+  .card-search-trigger kbd {
+    display: none;
+  }
+}
+
+/* Sits near the top like a command palette, rather than centred. */
+.search-modal {
+  width: min(600px, calc(100vw - 32px));
+  margin-top: min(12vh, 96px);
+  overflow: hidden;
+}
+
+.modal-host > .search-modal {
+  margin-top: min(10%, 80px);
+}
+
+.search-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(520px, calc(100dvh - 140px));
+}
+
+.modal-host .search-panel {
+  max-height: min(520px, calc(100cqh - 80px));
+}
+
+.search-field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+}
+
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+}
+
+.search-field input::placeholder {
+  color: var(--text-3);
+}
+
+.search-results {
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.search-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.search-result.is-active {
+  background: var(--hover);
+}
+
+.search-result-status {
+  display: inline-flex;
+  flex: none;
+}
+
+.search-result-number {
+  flex: none;
+  min-width: 34px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.search-result-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.search-result-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.search-result-title {
+  overflow: hidden;
+  font-size: 13.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result-title.is-empty {
+  color: var(--text-3);
+}
+
+.search-result-labels {
+  flex-wrap: nowrap;
+  flex-shrink: 1;
+  margin-top: 0;
+  overflow: hidden;
+}
+
+.search-result-snippet {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result-assignee {
+  flex: none;
+  max-width: 120px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-empty {
+  margin: 0;
+  padding: 28px 16px;
+  color: var(--text-3);
+  font-size: 13.5px;
+  text-align: center;
 }
 
 /* --------------------------------------------------------------- list view */
@@ -3500,9 +3786,12 @@ div.md-source.is-static:hover {
     scroll-snap-type: x mandatory;
     scroll-padding-inline: 16px;
   }
+  .column:not(.is-collapsed),
+  .add-column.is-editing {
+    width: min(292px, calc(100vw - 48px));
+  }
   .column,
   .add-column {
-    width: min(292px, calc(100vw - 48px));
     scroll-snap-align: start;
   }
   .column-actions {
@@ -3556,8 +3845,8 @@ div.md-source.is-static:hover {
   width: 2px;
   height: 11px;
   background:
-    linear-gradient(var(--accent), var(--accent)) bottom / 100% 5px no-repeat,
-    color-mix(in srgb, var(--accent) 22%, transparent);
+    linear-gradient(var(--state-running), var(--state-running)) bottom / 100% 5px no-repeat,
+    color-mix(in srgb, var(--state-running) 22%, transparent);
   mask: repeating-linear-gradient(to top, #000 0 2px, transparent 2px 3px);
   animation: run-eq 1.2s step-end infinite;
 }
@@ -3605,15 +3894,15 @@ div.md-source.is-static:hover {
 }
 
 .run-needs-you {
-  color: var(--amber);
+  color: var(--state-needs);
 }
 
 .run-needs-you .run-dot {
-  background: var(--amber);
+  background: var(--state-needs);
 }
 
 .run-failed .run-dot {
-  background: var(--danger);
+  background: var(--state-failed);
 }
 
 .run-stale .run-dot {
@@ -3641,4 +3930,193 @@ div.md-source.is-static:hover {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* -- comments ------------------------------------------------------------ */
+
+.card-comments {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.card-comments.is-unread {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.card-comments.is-unread::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+
+.comments {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.comments-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-3);
+}
+
+.comments-count {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.comments-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.comment {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.comment[data-by="agent"] {
+  background: var(--column);
+}
+
+.comment.is-fresh {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.comment-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.comment-avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+.comment-author {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.comment-tag,
+.comment-new {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: var(--hover);
+  color: var(--text-2);
+}
+
+.comment-new {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.comment-status {
+  font-style: italic;
+}
+
+.comment-delete {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  opacity: 0;
+}
+
+.comment:hover .comment-delete,
+.comment-delete:focus-visible,
+.comment-delete.is-confirm {
+  opacity: 1;
+}
+
+.comment-delete.is-confirm {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.comment-body {
+  margin-top: 4px;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.comment-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.comment-input {
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  outline: 0;
+  background: var(--surface);
+  font-size: 13.5px;
+  line-height: 1.45;
+  resize: none;
+}
+
+.comment-input:focus {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.comment-input::placeholder {
+  color: var(--text-3);
+}
+
+.comment-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.comment-name {
+  width: 160px;
+  height: 28px;
 }

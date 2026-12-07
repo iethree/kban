@@ -3,8 +3,11 @@ import { toProjectUuid } from "@kban/shared/ids";
 import { CLI_VERSION } from "@kban/shared/cli-version";
 import { installScript, serveCli } from "./cli";
 import { rootLlmsTxt } from "./llms";
+import { withPrivacyHeaders } from "./headers";
+import { serveMedia } from "./media";
 import { HANDOVER_PATH, fromMovedHost, receiveHandover } from "./moved";
 import { agentLinks, prefersMarkdown, rewriteHomePage, rewriteProjectPage } from "./pages";
+import { rateLimit } from "./rate-limit";
 import { statsRoom } from "./stats-room";
 
 export { ProjectRoom } from "./project-room";
@@ -13,22 +16,19 @@ export { StatsRoom } from "./stats-room";
 /** How long the public /api/stats answer is cached at the edge, so the page can't be used to hammer the registry. */
 const STATS_CACHE_SECONDS = 300;
 
-const ROUTE = /^\/api\/p\/([^/]+)(?:\/(ws|export|import|ops|activity|keys|access|llms\.txt|(?:documents|keys)\/[A-Za-z0-9_-]{1,64}))?\/?$/;
+const ROUTE = /^\/api\/p\/([^/]+)(?:\/(ws|export|import|ops|activity|keys|access|media|backups|llms\.txt|(?:documents|keys|backups)\/[A-Za-z0-9_-]{1,64}))?\/?$/;
 
 /** The methods each API action accepts; anything not listed is GET-only (HEAD included). */
 function allowedMethods(action: string): string[] {
-  if (action === "import" || action === "ops") return ["POST"];
+  if (action === "import" || action === "ops" || action === "media") return ["POST"];
   if (action === "keys") return ["GET", "HEAD", "POST"];
   if (action === "access") return ["GET", "HEAD", "PUT"];
   if (action.startsWith("keys/")) return ["DELETE"];
+  // GET a backup to download it, POST to restore it.
+  if (action.startsWith("backups/")) return ["GET", "HEAD", "POST"];
   return ["GET", "HEAD"];
 }
 
-/**
- * Project links are the only key to a project, so pages and API responses for
- * one must stay out of search results, and nothing should hand the URL to other
- * sites in a Referer header.
- */
 const ROBOTS_TXT = `# Project URLs are private links: whoever has one can edit the project.
 # Crawlers have no business with the API, which serves whole boards.
 # Project pages (/p/...) are left crawlable on purpose: they answer with
@@ -38,19 +38,10 @@ User-agent: *
 Disallow: /api/
 `;
 
-function withPrivacyHeaders(res: Response, pathname: string): Response {
-  // WebSocket upgrades can't be rebuilt, and carry nothing to index anyway.
-  if (res.status === 101) return res;
-  const headers = new Headers(res.headers);
-  if (!headers.has("Referrer-Policy")) headers.set("Referrer-Policy", "same-origin");
-  if (pathname.startsWith("/p/") || pathname.startsWith("/api/") || pathname === "/stats") headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
-}
-
 export default {
   async fetch(request, env): Promise<Response> {
     const res = await route(request, env);
-    return withPrivacyHeaders(res, new URL(request.url).pathname);
+    return withPrivacyHeaders(res, new URL(request.url));
   },
 } satisfies ExportedHandler<Env>;
 
@@ -78,6 +69,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     return rewriteHomePage(await env.ASSETS.fetch(request), url.origin);
   }
 
+  // Uploaded images and videos: anyone with a file's URL may fetch it (see packages/shared/src/media.ts).
+  if (url.pathname.startsWith("/media/")) return serveMedia(request, env.MEDIA, url.pathname.slice("/media/".length));
+
   if (url.pathname === "/llms.txt") {
     return markdown(rootLlmsTxt(url.origin));
   }
@@ -91,6 +85,8 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   const match = url.pathname.match(ROUTE);
   if (match) {
+    const limited = await rateLimit(request, env.API_RATE_LIMIT);
+    if (limited) return limited;
     const [, projectId, action = ""] = match;
     const id = projectId ? toProjectUuid(projectId) : null;
     if (!id) {
@@ -124,6 +120,9 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (route && (request.method === "GET" || request.method === "HEAD")) {
     const links = agentLinks(url.origin, route, url.searchParams.get("card"));
     if (prefersMarkdown(request)) {
+      // Served by the project's Durable Object, like the API.
+      const limited = await rateLimit(request, env.API_RATE_LIMIT);
+      if (limited) return limited;
       const stub = env.PROJECTS.get(env.PROJECTS.idFromName(route.id));
       const target = links.document ?? links.llms;
       const res = await stub.fetch(new Request(new URL(new URL(target).pathname, url.origin), { headers: request.headers }));

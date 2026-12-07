@@ -98,7 +98,7 @@ export function ActivityView({
                 <span className="activity-icon">{entryIcon(entry, doc)}</span>
                 <div className="activity-body">
                   <div className="activity-text">{describe(entry, ctx)}</div>
-                  {entry.kind === "card.noted" && <Markdown source={entry.text} className="activity-note" />}
+                  {(entry.kind === "card.noted" || entry.kind === "card.commented") && <Markdown source={entry.text} className="activity-note" />}
                 </div>
                 {entry.user && <ActorBadge user={entry.user} />}
                 <time className="activity-time" dateTime={new Date(entry.at).toISOString()} title={new Date(entry.at).toLocaleString()}>
@@ -174,6 +174,7 @@ function entryIcon(entry: ActivityEntry, doc: Doc): ReactNode {
     case "card.claimed":
       return <UserRound size={13} />;
     case "card.noted":
+    case "card.commented":
       return <MessageSquareText size={13} />;
     case "card.deleted":
     case "column.deleted":
@@ -297,6 +298,12 @@ function describe(entry: ActivityEntry, ctx: Ctx): ReactNode {
       return (
         <>
           Note added to <CardLink card={entry.card} ctx={ctx} />
+        </>
+      );
+    case "card.commented":
+      return (
+        <>
+          {entry.author ? <Name>{entry.author}</Name> : "Someone"} commented on <CardLink card={entry.card} ctx={ctx} />
         </>
       );
     case "card.deleted":

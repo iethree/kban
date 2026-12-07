@@ -125,6 +125,7 @@ export function AddProjectDialog({
             <p className="add-project-note">
               The app stores the board's link in this repository's .kban file, which git ignores, and keeps the key in your Keychain.
             </p>
+            <p className="add-project-note">{PROTECT_NOTE}</p>
             {error && <p className="form-error">{error}</p>}
           </>
         )}
@@ -143,6 +144,10 @@ export function AddProjectDialog({
     </Modal>
   );
 }
+
+/** Why every board in the app gets a key: agents here run the cards on it. */
+const PROTECT_NOTE =
+  "A board without a key gets one, because agents on this Mac run the cards on it: anyone with the link can still view the board, but only people with the key can change it. The key is also in the .kban file.";
 
 function Choice({ mode, current, set, label }: { mode: Mode; current: Mode; set: (mode: Mode) => void; label: string }) {
   return (
@@ -253,6 +258,7 @@ export function AddProjectsDialog({
           Folders with a .kban file connect to that board; the others get a new board. To link a folder to a board
           that already exists, add it on its own.
         </p>
+        <p className="add-project-note">{PROTECT_NOTE}</p>
         <footer className="modal-footer">
           <button type="button" className="btn" onClick={() => onClose(added)} disabled={busy}>
             {finished ? "Close" : "Cancel"}

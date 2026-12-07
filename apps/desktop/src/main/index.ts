@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { DesktopProject, EventName, InvokeChannel, MainApi, MainEvents } from "../ipc/contract";
 import type { Op } from "@kban/shared/types";
 import { APP_ORIGIN, APP_SCHEME, resolveAsset } from "./assets";
-import { BoardSync, projectGet } from "./board-sync";
+import { BoardSync, projectGet, projectUpload } from "./board-sync";
 import { migrate } from "./db";
 import { buildMenu } from "./menu";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
@@ -15,7 +15,9 @@ import { SettingsStore } from "./settings";
 import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
+import { AgentStatuses } from "./agents/status";
 import { CardWorkers } from "./agents/workers";
+import { children } from "./agents/processes";
 import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents/mcp";
 import { Supervisor } from "./agents/supervisor";
 import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
@@ -25,6 +27,10 @@ import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { startUpdateChecks } from "./updates";
 import { registerTerminals } from "./terminal-ipc";
+import { pathInside, vscodeUrl } from "./editor";
+import { registerFiles } from "./files";
+import { subagentsOf } from "../ipc/subagents";
+import { registerGithub } from "./github";
 import { homedir, hostname, userInfo } from "node:os";
 
 app.setName("kban");
@@ -45,11 +51,23 @@ protocol.registerSchemesAsPrivileged([
   { scheme: APP_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } },
 ]);
 
+/** Whether a URL is one of the app's own pages. An exact origin match: "app://kban.other" isn't. */
+function isAppUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    // Node gives custom schemes a "null" origin, so compare the parts.
+    const u = new URL(url);
+    return `${u.protocol}//${u.host}` === APP_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
 /** Registers the handler for one renderer call. */
 function handle<C extends InvokeChannel>(channel: C, fn: (...args: Parameters<MainApi[C]>) => ReturnType<MainApi[C]> | Promise<ReturnType<MainApi[C]>>) {
   ipcMain.handle(channel, (event, ...args) => {
     // Only our own pages may call in.
-    if (!event.senderFrame?.url.startsWith(APP_ORIGIN)) throw new Error("Not allowed");
+    if (!isAppUrl(event.senderFrame?.url)) throw new Error("Not allowed");
     return fn(...(args as Parameters<MainApi[C]>));
   });
 }
@@ -69,7 +87,7 @@ function keepInApp(win: BrowserWindow) {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
-    if (url.startsWith(APP_ORIGIN)) return;
+    if (isAppUrl(url)) return;
     event.preventDefault();
     if (/^https?:\/\//.test(url)) void shell.openExternal(url);
   });
@@ -180,6 +198,8 @@ app.whenReady().then(async () => {
     repoPath: (id) => registry.get(id)?.repoPath ?? null,
     initDir: join(app.getPath("userData"), "shell-init"),
   });
+  registerFiles({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
+  registerGithub({ handle, repoPath: (id) => registry.get(id)?.repoPath ?? null });
 
   // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
   let boardConnected: (projectId: string) => void = () => {};
@@ -201,12 +221,27 @@ app.whenReady().then(async () => {
     terminals.close(id);
     registry.remove(id);
   });
+  // Every board in the app has a key, so only people with it can add the cards agents here run.
+  // Projects added before that get one now, or when their board is next online. Making the first
+  // key disconnects everyone without one, this app included: connect again with the new key.
+  const protectBoard = (id: string) =>
+    void registry.protect(id).then(
+      (made) => {
+        if (made && boards.status(id) === "locked") boards.retry(id);
+      },
+      (err) => console.warn(`kban: couldn't protect board ${id} with a key:`, err),
+    );
+  for (const project of registry.list()) if (!registry.key(project.id)) protectBoard(project.id);
+  boards.onStatus((id, status) => {
+    if (status === "open" && !registry.key(id)) protectBoard(id);
+  });
   handle("board:open", (id) => boards.open(id));
   handle("board:close", (id) => boards.close(id));
   handle("board:dispatch", (id, op) => boards.dispatch(id, op));
   handle("board:retry", (id) => boards.retry(id));
   handle("board:setKey", (id, key) => boards.setKey(id, key));
   handle("board:get", (id, path) => projectGet(registry, id, path));
+  handle("board:upload", (id, file) => projectUpload(registry, id, file));
   handle("board:wake", () => boards.wakeAll());
 
   const settings = new SettingsStore(db);
@@ -221,6 +256,8 @@ app.whenReady().then(async () => {
   if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
   const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor() });
+  handle("app:workspace", () => settings.workspace());
+  handle("app:setWorkspace", (patch) => settings.setWorkspace(patch));
   handle("settings:open", () => openSettings());
   handle("settings:checkClaude", async () => {
     claude = await locateClaude(process.env.PATH ?? "", homedir());
@@ -230,6 +267,7 @@ app.whenReady().then(async () => {
   handle("settings:get", () => ({
     app: appView(),
     projects: registry.list().map((project) => ({ project, settings: settings.project(project.id) })),
+    director: settings.project(DIRECTOR_PROJECT_ID),
   }));
   handle("settings:setDefaults", (patch) => {
     const next = settings.setDefaults(patch);
@@ -259,14 +297,20 @@ app.whenReady().then(async () => {
     claudeExecutable: () => claude?.path ?? null,
     clientApp: `kban-desktop/${app.getVersion()}`,
     defaults: () => settings.defaults(),
+    // Limits raised or lowered in Settings apply to running sessions from their next turn.
+    settings: (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
   });
   runtime.on((event) => broadcast("agent:event", event));
+  const statuses = new AgentStatuses({ runtime, sessions });
+  statuses.on((status) => broadcast("agent:status", status));
   const failure = (err: unknown) => {
     if (err instanceof RuntimeError) return { ok: false as const, error: err.message };
     console.error(err);
     return { ok: false as const, error: err instanceof Error ? err.message : String(err) };
   };
   handle("agents:list", (filter) => sessions.list(filter));
+  handle("agents:statuses", (filter) => statuses.list({ projectId: filter.projectId }));
+  handle("agents:seen", (id) => statuses.markSeen(id));
   handle("agents:start", (request) => {
     const choice = {
       ...(request.model !== undefined ? { model: request.model } : {}),
@@ -285,6 +329,9 @@ app.whenReady().then(async () => {
       const session = runtime.start({
         projectId: project.id,
         cardId: request.cardId ?? null,
+        // A new chat from the sessions pane isn't a card's worker, so it doesn't count toward the
+        // project's worker limit. Resumed and forked sessions keep the role they had.
+        ...(request.resume ? {} : { role: request.cardId ? ("worker" as const) : ("chat" as const) }),
         cwd: project.repoPath,
         settings: settings.project(project.id),
         ...(request.prompt ? { prompt: request.prompt } : {}),
@@ -322,9 +369,12 @@ app.whenReady().then(async () => {
     }
   });
   handle("agents:interrupt", (id) => runtime.interrupt(id));
-  handle("agents:stop", (id) => runtime.stop(id));
+  handle("agents:stop", (id) => {
+    workers.cancelPendingResume(id);
+    runtime.stop(id);
+  });
   handle("agents:approvals", () => runtime.pendingApprovals());
-  handle("agents:respond", (approvalId, allow, message) => runtime.respond(approvalId, allow, message));
+  handle("agents:respond", (approvalId, allow, message, always) => runtime.respond(approvalId, allow, message, always));
   handle("agents:toolCalls", (id) => sessions.toolCalls(id));
   const workers = new CardWorkers({
     runtime,
@@ -352,14 +402,19 @@ app.whenReady().then(async () => {
     },
     project: (id) => registry.get(id),
     settings: (id) => settings.project(id),
+    hasKey: (id) => registry.key(id) !== null,
     agentName: "claude",
     mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
   });
+  // Landings a crash or quit cut short are finished or undone before anything else lands.
+  void workers.recoverLandings().catch((err) => console.warn("kban: recovering landings failed:", err));
   supervisor.onChange((state) => broadcast("supervisor:state", state));
   // Offline boards pause their supervisor; it plays again when the board is back.
   boards.onStatus((projectId, status) => supervisor.boardStatus(projectId, status));
   // Cards added to the to-do column go to a running supervisor, which decides what to start.
   boards.onDoc((projectId, doc) => supervisor.boardChanged(projectId, doc));
+  // A card that's finished or deleted gets its worktree tidied (work that hasn't landed stays).
+  boards.onDoc((projectId, doc) => workers.boardChanged(projectId, doc));
   const overviewOf = (project: DesktopProject) => {
     const since = startOfDay(Date.now());
     return projectOverview({
@@ -367,9 +422,7 @@ app.whenReady().then(async () => {
       doc: boards.open(project.id).doc,
       boardStatus: boards.status(project.id),
       supervisor: supervisor.state(project.id).status,
-      sessions: sessions.list({ projectId: project.id }).slice(0, 200),
-      live: new Set(runtime.liveSessions().map((s) => s.id)),
-      approvals: new Set(runtime.pendingApprovals().map((a) => a.sessionId)),
+      statuses: statuses.list({ projectId: project.id }).slice(0, 200),
       spentToday: sessions.spentSince(project.id, since),
       startOfDay: since,
     });
@@ -413,7 +466,31 @@ app.whenReady().then(async () => {
   handle("agents:history", async (id) => {
     const session = sessions.get(id);
     if (!session) return [];
-    return sdk.getSessionMessages(id, { dir: session.cwd });
+    const dir = session.cwd;
+    const messages: unknown[] = await sdk.getSessionMessages(id, { dir });
+    // Each subagent's transcript is saved apart from the session's; its messages carry the id of the
+    // tool call that spawned it, so the chat files them under that call.
+    const agents = await sdk.listSubagents(id, { dir }).catch(() => []);
+    for (const agentId of agents) messages.push(...(await sdk.getSubagentMessages(id, agentId, { dir }).catch(() => [])));
+    return messages;
+  });
+  handle("agents:subagents", async (ids) => {
+    const found: Record<string, ReturnType<typeof subagentsOf>> = {};
+    await Promise.all(
+      ids.map(async (id) => {
+        const session = sessions.get(id);
+        if (!session) return;
+        try {
+          // Only a session that saved subagent transcripts has its own transcript read.
+          if (!(await sdk.listSubagents(id, { dir: session.cwd })).length) return;
+          const top = subagentsOf(await sdk.getSessionMessages(id, { dir: session.cwd })).filter((s) => !s.parentToolUseId);
+          if (top.length) found[id] = top;
+        } catch (err) {
+          console.warn("Couldn't read a session's subagents", err);
+        }
+      }),
+    );
+    return found;
   });
   handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
   handle("agents:planUsage", () => runtime.planUsage());
@@ -427,7 +504,20 @@ app.whenReady().then(async () => {
     const error = await shell.openPath(full);
     return error ? { ok: false, error } : { ok: true };
   });
-  // Sessions that were working when the app quit carry on; supervisors wait for play.
+  handle("app:openInVSCode", async (projectId, path) => {
+    const project = registry.get(projectId);
+    if (!project) return { ok: false, error: "That project isn't in the app." };
+    const full = pathInside(project.repoPath, typeof path === "string" ? path : ".");
+    if (!full) return { ok: false, error: "Only files in the project's repository can be opened." };
+    try {
+      await shell.openExternal(vscodeUrl(full));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Couldn't open VS Code. Is it installed?" };
+    }
+  });
+  // Sessions that were working when the app quit carry on (workers once their board is online);
+  // supervisors wait for play.
   supervisor.settleAfterRestart();
   runtime.resumeInterrupted(
     (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
@@ -435,7 +525,7 @@ app.whenReady().then(async () => {
       session.role === "director"
         ? director.start({ prompt, resume: session.id })
         : session.cardId && session.role === "worker"
-          ? workers.resume(session, prompt)
+          ? workers.resumeAfterRestart(session, prompt)
           : null,
   );
 
@@ -443,7 +533,11 @@ app.whenReady().then(async () => {
   boardConnected = (projectId) => {
     const doc = boards.open(projectId).doc;
     if (!doc) return;
+    // Workers that were working when the app quit, waiting for the board (before the badges are put right).
+    workers.boardOnline(projectId);
     for (const op of staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id))) boards.dispatch(projectId, op);
+    // Worktrees left by cards finished or deleted while the app wasn't watching.
+    void workers.sweep(projectId);
   };
   for (const project of registry.list()) if (boards.status(project.id) === "open") boardConnected(project.id);
 
@@ -455,7 +549,8 @@ app.whenReady().then(async () => {
 
   const presence = new Presence({
     runtime,
-    sessions,
+    statuses,
+    toast: (notice) => broadcast("app:toast", notice),
     window: () => mainWindow,
     showWindow: () => {
       if (!mainWindow) createWindow();
@@ -476,11 +571,18 @@ app.whenReady().then(async () => {
     void startUpdateChecks();
   }
 
+  let quitting = false;
   app.on("before-quit", (event) => {
+    if (quitting) return;
     if (!smokeShot && !presence.confirmQuit()) return event.preventDefault();
+    quitting = true;
     runtime.shutdown();
     boards.closeAll();
     terminals.closeAll();
+    // Landing's git commands and test runs stop too, with whatever they started; quit once they have.
+    if (!children.count) return void children.stopAll();
+    event.preventDefault();
+    void children.stopAll().then(() => app.quit());
   });
 
   buildMenu(() => mainWindow, openSettings);

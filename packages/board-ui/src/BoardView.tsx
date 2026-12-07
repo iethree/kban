@@ -3,14 +3,27 @@ import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { Plus } from "lucide-react";
 import { LIMITS, type Doc, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
+import { useCollapsed } from "./lib/collapsed";
 import { useReadOnly } from "./lib/readonly";
 import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { CardOverlay } from "./Card";
 import { BoardColumn } from "./Column";
 
-export function BoardView({ doc, dispatch, onOpenCard }: { doc: Doc; dispatch: (op: Op) => void; onOpenCard: (id: string) => void }) {
+export function BoardView({
+  projectId,
+  doc,
+  dispatch,
+  onOpenCard,
+}: {
+  projectId: string;
+  doc: Doc;
+  dispatch: (op: Op) => void;
+  onOpenCard: (id: string) => void;
+}) {
   const { items, activeCard, contextProps } = useCardDnd(doc, dispatch);
   const readOnly = useReadOnly();
+  // Which columns are collapsed, remembered per project in this browser (not shared on the board).
+  const [collapsed, toggleCollapsed] = useCollapsed(`kanban.collapsedColumns.${projectId}`);
 
   return (
     <DndContext {...contextProps}>
@@ -24,6 +37,8 @@ export function BoardView({ doc, dispatch, onOpenCard }: { doc: Doc; dispatch: (
             labelColors={doc.labelColors}
             index={i}
             columnCount={doc.columns.length}
+            collapsed={collapsed.has(column.id)}
+            onToggleCollapsed={toggleCollapsed}
             dispatch={dispatch}
             onOpenCard={onOpenCard}
           />
@@ -40,13 +55,19 @@ export function BoardView({ doc, dispatch, onOpenCard }: { doc: Doc; dispatch: (
   );
 }
 
-function AddColumn({ onAdd, disabled }: { onAdd: (name: string) => void; disabled: boolean }) {
+export function AddColumn({ onAdd, disabled }: { onAdd: (name: string) => void; disabled: boolean }) {
   const [value, setValue] = useState<string | null>(null);
   if (value === null) {
     return (
-      <button type="button" className="add-column" onClick={() => setValue("")} disabled={disabled}>
+      <button
+        type="button"
+        className="add-column"
+        aria-label="Add column"
+        title="Add column"
+        onClick={() => setValue("")}
+        disabled={disabled}
+      >
         <Plus size={15} />
-        Add column
       </button>
     );
   }

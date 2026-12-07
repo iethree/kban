@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { applyOp, emptyDoc } from "@kban/shared/reducer";
 import type { Doc, Op } from "@kban/shared/types";
@@ -8,8 +10,9 @@ import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers, type BoardToolHandlers } from "../src/main/agents/workers";
 import { autoApproved } from "./auto-approve";
-import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
+import { describeBoard, Supervisor, SUPERVISOR_BUILTIN_TOOLS, SUPERVISOR_TOOL_NAMES, untrustedBoard, type SupervisorToolHandlers } from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+import { makeRepo, sh } from "./git-repo";
 
 const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,14 +61,15 @@ function fakeQuery() {
   return { query, calls };
 }
 
-function setup(settings = DEFAULT_PROJECT_SETTINGS) {
+function setup(settings = DEFAULT_PROJECT_SETTINGS, keyed = true) {
   const db = new Database(":memory:");
   migrate(db);
   const sessions = new SessionStore(db);
   const fake = fakeQuery();
   const runtime = new AgentRuntime({ query: fake.query, store: sessions, claudeExecutable: () => "/usr/local/bin/claude", clientApp: "test" });
   const b = board();
-  const project = (id: string) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath: "/repo", hasKey: false, url: "" } : null);
+  const repo = makeRepo();
+  const project = (id: string) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath: repo, hasKey: false, url: "" } : null);
   const workerHandlers: BoardToolHandlers[] = [];
   const workers = new CardWorkers({
     runtime,
@@ -89,6 +93,7 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
     board: b.access,
     project,
     settings: () => settings,
+    hasKey: (id) => id === "p1" && keyed,
     agentName: "claude",
     mcpServer: (h) => {
       tools = h;
@@ -98,15 +103,15 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
     answerTimeoutMs: 50,
   });
   const supervisorCall = () => fake.calls.find((c) => Object.keys(c.options.mcpServers ?? {}).includes("kban_supervisor"))!;
-  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, ...fake };
+  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, repo, ...fake };
 }
 
 test("play starts a read-only supervisor with its board tools", async () => {
-  const { supervisor, supervisorCall, sessions } = setup();
+  const { supervisor, supervisorCall, sessions, repo } = setup();
   const state = supervisor.play("p1");
   await settle();
   expect(state.status).toBe("running");
-  expect(sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", title: "Supervisor", cwd: "/repo", cardId: null });
+  expect(sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", title: "Supervisor", cwd: repo, cardId: null });
   const opts = supervisorCall().options;
   expect(opts.tools).toEqual(SUPERVISOR_BUILTIN_TOOLS);
   expect(await autoApproved(opts, [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES, "Bash"])).toEqual([...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES]);
@@ -128,6 +133,48 @@ test("spawn_worker starts workers up to the limit, and refuses while paused", as
   expect(await tools().spawn_worker({ card: 3 })).toContain("paused");
 });
 
+test("spawn_worker refuses to start anything on a board the app has no key for", async () => {
+  const { supervisor, tools, board, workers } = setup(DEFAULT_PROJECT_SETTINGS, false);
+  supervisor.play("p1");
+  const reply = await tools().spawn_worker({ card: 1 });
+  expect(reply).toBe(untrustedBoard(1));
+  expect(reply).toContain("The user must start #1 in the app");
+  expect(workers.liveWorkers("p1")).toHaveLength(0);
+  expect(board.doc.cards.c1!.assignee).toBeFalsy();
+  // A start the user makes in the app is theirs to make.
+  await workers.start("p1", "c1");
+  expect(workers.liveWorkers("p1")).toHaveLength(1);
+});
+
+test("every worker the supervisor spawns runs in its own worktree and lands through the queue", async () => {
+  const { supervisor, tools, sessions, workers, workerHandlers, calls, repo } = setup();
+  supervisor.play("p1");
+  // The first worker too, alone on the project: none works in the user's checkout.
+  for (const card of [1, 2]) expect(await tools().spawn_worker({ card })).toContain(`Started a worker on #${card}`);
+  const [one, two] = workers.liveWorkers("p1");
+  const [wt1, wt2] = [sessions.worktree(one!.id)!, sessions.worktree(two!.id)!];
+  expect([wt1.branch, wt2.branch]).toEqual(["kban/1-fix-login", "kban/2-add-export"]);
+  expect([one!.cwd, two!.cwd]).toEqual([wt1.path, wt2.path]);
+  expect(one!.cwd).not.toBe(repo);
+  for (const c of calls.filter((c) => c.options.mcpServers?.kban)) {
+    const rules = (c.options.systemPrompt as { append: string }).append;
+    expect(rules).toContain("You're in a git worktree");
+    expect(rules).not.toContain("Push the branch");
+  }
+
+  // Both commit; each card_done lands its commit on main, one after the other.
+  for (const [wt, file] of [[wt1, "one.txt"], [wt2, "two.txt"]] as const) {
+    writeFileSync(join(wt.path, file), `${file}\n`);
+    sh(wt.path, "add", ".");
+    sh(wt.path, "commit", "-qm", file);
+  }
+  const done = await Promise.all([workerHandlers[0]!.card_done({ summary: "One" }), workerHandlers[1]!.card_done({ summary: "Two" })]);
+  expect(done.every((d) => d.startsWith("Moved #"))).toBe(true);
+  expect(sh(repo, "log", "--format=%s", "-2").split("\n").sort()).toEqual(["one.txt", "two.txt"]);
+  expect(sh(repo, "status", "--porcelain")).toBe("");
+  expect(existsSync(wt1.path) || existsSync(wt2.path)).toBe(false);
+});
+
 test("worker updates reach the supervisor as one message", async () => {
   const { supervisor, tools, supervisorCall } = setup();
   supervisor.play("p1");
@@ -136,6 +183,22 @@ test("worker updates reach the supervisor as one message", async () => {
   await settle(20);
   const update = supervisorCall().messages.find((m) => m.startsWith("Updates:"));
   expect(update).toContain("#1 Fix login: finished its turn");
+});
+
+test("the project's daily limit pauses the supervisor, and play refuses until it's raised", async () => {
+  const { supervisor, tools, sessions } = setup({ ...DEFAULT_PROJECT_SETTINGS, dailyBudgetUsd: 0.02 });
+  supervisor.play("p1");
+  await settle();
+  // The worker's turn brings the day to $0.02: the supervisor pauses, saying why.
+  await tools().spawn_worker({ card: 1 });
+  await settle(20);
+  const state = supervisor.state("p1");
+  expect(state).toMatchObject({ status: "paused", reason: expect.stringContaining("spent its $0.02 for today") });
+  const worker = sessions.list({ projectId: "p1" }).find((s) => s.role === "worker")!;
+  expect(worker).toMatchObject({ state: "needs-you", error: expect.stringContaining("for today") });
+  expect(() => supervisor.play("p1")).toThrow("for today");
+  expect(supervisor.state("p1").status).toBe("paused");
+  expect(await tools().message_worker({ card: 1, text: "keep going" })).toContain("for today");
 });
 
 test("cards added to the to-do column reach a running supervisor", async () => {
@@ -233,6 +296,14 @@ test("pauses while the board is offline and plays again when it's back", async (
   await supervisor.pause("p1");
   supervisor.boardStatus("p1", "open");
   expect(supervisor.state("p1").status).toBe("paused");
+});
+
+test("pauses when the board needs a key again", async () => {
+  const { supervisor } = setup();
+  supervisor.play("p1");
+  supervisor.boardStatus("p1", "locked");
+  await settle();
+  expect(supervisor.state("p1")).toMatchObject({ status: "paused", reason: "The board needs a key again." });
 });
 
 test("play after stop carries on the last supervisor session", async () => {

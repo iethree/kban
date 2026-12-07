@@ -141,3 +141,32 @@ test("closing stops reconnecting", async () => {
   await Bun.sleep(450);
   expect(FakeSocket.all.length).toBe(count);
 });
+
+test("undoes an edit the server refuses and says why until an edit goes through", () => {
+  const { conn, socket } = setup();
+  socket().open();
+  socket().receive({ t: "init", doc: doc(), version: 1, peers: 1 });
+  conn.dispatch(addCard);
+  const refused = socket().sent.at(-1) as Extract<ClientMessage, { t: "op" }>;
+  socket().receive({ t: "ack", opId: refused.opId, code: "project_full", error: "This project is full." });
+  expect(conn.getState().doc?.cards.k1).toBeUndefined();
+  expect(conn.getState()).toMatchObject({ pendingCount: 0, rejected: { code: "project_full", error: "This project is full." } });
+
+  // Someone else's edit doesn't clear it; this client's next accepted edit does.
+  socket().receive({ t: "op", opId: "other", op: { type: "updateProject", title: "Renamed" }, at: Date.now(), version: 2 });
+  expect(conn.getState().rejected).not.toBeNull();
+  conn.dispatch({ type: "updateProject", title: "Mine" });
+  const sent = socket().sent.at(-1) as Extract<ClientMessage, { t: "op" }>;
+  socket().receive({ t: "op", opId: sent.opId, op: sent.op, at: Date.now(), version: 3 });
+  expect(conn.getState().rejected).toBeNull();
+});
+
+test("a plain ack drops the edit without an error", () => {
+  const { conn, socket } = setup();
+  socket().open();
+  socket().receive({ t: "init", doc: doc(), version: 1, peers: 1 });
+  conn.dispatch(addCard);
+  const sent = socket().sent.at(-1) as Extract<ClientMessage, { t: "op" }>;
+  socket().receive({ t: "ack", opId: sent.opId });
+  expect(conn.getState()).toMatchObject({ pendingCount: 0, rejected: null });
+});

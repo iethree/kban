@@ -1,5 +1,6 @@
 import type { EffortLevel, ModelChoice } from "../../ipc/models";
 import type { SqlDatabase } from "../db";
+import type { LandingJournal, LandingRecord } from "./worktrees";
 
 /**
  * Where a session is. Matches the card run states on the board: "running" is working, "needs-you"
@@ -60,8 +61,19 @@ const toRecord = (r: Row): SessionRecord => ({
   updatedAt: r.updated_at,
 });
 
+interface LandingRow {
+  repo: string;
+  branch: string;
+  path: string;
+  target: string;
+  start_head: string;
+  commits: number;
+  commit_sha: string | null;
+  started_at: number;
+}
+
 /** Agent sessions on this Mac, which card each works on, what it cost and the tools it used. */
-export class SessionStore {
+export class SessionStore implements LandingJournal {
   constructor(
     private readonly db: SqlDatabase,
     private readonly now: () => number = Date.now,
@@ -99,9 +111,33 @@ export class SessionStore {
     this.db.prepare("UPDATE sessions SET state = ?, error = ?, updated_at = ? WHERE id = ?").run(state, error, this.now(), id);
   }
 
-  /** The SDK reports a running total per query; `cost` is that total plus what earlier queries spent. */
-  setCost(id: string, costUsd: number) {
-    this.db.prepare("UPDATE sessions SET cost_usd = ?, updated_at = ? WHERE id = ?").run(costUsd, this.now(), id);
+  /** The user opened the session just now: it isn't unseen until it next changes. */
+  markSeen(id: string) {
+    this.db.prepare("UPDATE sessions SET seen_at = ? WHERE id = ?").run(this.now(), id);
+  }
+
+  /** When the user last opened the session; null for never. */
+  seenAt(id: string): number | null {
+    const row = this.db.prepare("SELECT seen_at FROM sessions WHERE id = ?").get(id) as { seen_at: number | null } | undefined;
+    return row?.seen_at ?? null;
+  }
+
+  /** When the user last opened each session (null: never), in `projectId` if given. */
+  seenTimes(filter: { projectId?: string } = {}): Map<string, number | null> {
+    const rows = (
+      filter.projectId
+        ? this.db.prepare("SELECT id, seen_at FROM sessions WHERE project_id = ?").all(filter.projectId)
+        : this.db.prepare("SELECT id, seen_at FROM sessions").all()
+    ) as { id: string; seen_at: number | null }[];
+    return new Map(rows.map((r) => [r.id, r.seen_at]));
+  }
+
+  /** Records `usd` spent by the session just now: a row for the day's total, and the session's own total. */
+  addSpend(id: string, usd: number) {
+    if (!(usd > 0)) return;
+    const at = this.now();
+    this.db.prepare("INSERT INTO spend (session_id, at, usd) VALUES (?, ?, ?)").run(id, at, usd);
+    this.db.prepare("UPDATE sessions SET cost_usd = cost_usd + ?, updated_at = ? WHERE id = ?").run(usd, at, id);
   }
 
   /** The session's own model and effort; null goes back to the project's default. */
@@ -113,16 +149,20 @@ export class SessionStore {
     this.db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, id);
   }
 
-  /** What the project's sessions have cost since `since` (by when they last ran). */
+  /** What the project's sessions have spent since `since`, by when each turn spent it. */
   spentSince(projectId: string, since: number): number {
     const row = this.db
-      .prepare("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM sessions WHERE project_id = ? AND updated_at >= ?")
+      .prepare(
+        "SELECT COALESCE(SUM(sp.usd), 0) AS total FROM spend sp JOIN sessions s ON s.id = sp.session_id WHERE s.project_id = ? AND sp.at >= ?",
+      )
       .get(projectId, since) as { total: number };
     return row.total;
   }
 
+  /** Gives the session its worktree, or none. A worktree belongs to one session: a card started again takes it over. */
   setWorktree(sessionId: string, w: StoredWorktree | null) {
     if (!w) return void this.db.prepare("DELETE FROM worktrees WHERE session_id = ?").run(sessionId);
+    this.db.prepare("DELETE FROM worktrees WHERE path = ? AND session_id != ?").run(w.path, sessionId);
     this.db
       .prepare("INSERT OR REPLACE INTO worktrees (session_id, path, branch, target) VALUES (?, ?, ?, ?)")
       .run(sessionId, w.path, w.branch, w.target);
@@ -130,6 +170,44 @@ export class SessionStore {
 
   worktree(sessionId: string): StoredWorktree | null {
     return (this.db.prepare("SELECT path, branch, target FROM worktrees WHERE session_id = ?").get(sessionId) as StoredWorktree | undefined) ?? null;
+  }
+
+  /** The project's sessions' worktrees. */
+  worktreesOf(projectId: string): (StoredWorktree & { sessionId: string })[] {
+    return this.db
+      .prepare(
+        `SELECT w.session_id AS sessionId, w.path, w.branch, w.target FROM worktrees w JOIN sessions s ON s.id = w.session_id WHERE s.project_id = ?`,
+      )
+      .all(projectId) as (StoredWorktree & { sessionId: string })[];
+  }
+
+  /** Landings under way (see LandingQueue), in `repo` if given. */
+  landings(repo?: string): LandingRecord[] {
+    const rows = (
+      repo ? this.db.prepare("SELECT * FROM landings WHERE repo = ? ORDER BY started_at").all(repo) : this.db.prepare("SELECT * FROM landings ORDER BY started_at").all()
+    ) as LandingRow[];
+    return rows.map((r) => ({
+      repo: r.repo,
+      branch: r.branch,
+      path: r.path,
+      target: r.target,
+      startHead: r.start_head,
+      commits: r.commits,
+      commit: r.commit_sha,
+      startedAt: r.started_at,
+    }));
+  }
+
+  saveLanding(r: LandingRecord) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO landings (repo, branch, path, target, start_head, commits, commit_sha, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(r.repo, r.branch, r.path, r.target, r.startHead, r.commits, r.commit, r.startedAt);
+  }
+
+  clearLanding(repo: string, branch: string) {
+    this.db.prepare("DELETE FROM landings WHERE repo = ? AND branch = ?").run(repo, branch);
   }
 
   logToolCall(call: { sessionId: string; toolUseId: string; tool: string; summary: string; ok: boolean; durationMs?: number }) {

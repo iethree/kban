@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, ExternalLink, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
+import { Bot, CodeXml, ExternalLink, GitPullRequest, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
-import { loadPanes, savePanes, setPane, type Pane, type Panes } from "./panes";
+import { CodePanel } from "./code/CodePanel";
+import { GithubPanel } from "./github/GithubPanel";
+import { loadPanes, setPane, type Pane, type Panes } from "./panes";
+import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneSplit, type SplitPane } from "./PaneSplit";
 import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
+import { OpenInVSCode } from "./OpenInVSCode";
 import { LIMITS } from "@kban/shared/types";
 import { projectPath, type ProjectRoute } from "@kban/shared/urls";
 import { ActivityView } from "@kban/board-ui/ActivityView";
 import { BoardSkeleton, BoardView } from "@kban/board-ui/BoardView";
 import { CardModal } from "@kban/board-ui/CardModal";
+import { CardSearch } from "@kban/board-ui/CardSearch";
 import { DocumentsView } from "@kban/board-ui/Documents";
 import { EnterKeyDialog, KeyPrompt } from "@kban/board-ui/KeyForms";
 import { ListView } from "@kban/board-ui/ListView";
@@ -38,6 +43,8 @@ const PANE_BUTTONS = [
   { pane: "board", label: "the board", icon: SquareKanban },
   { pane: "chat", label: "agents", icon: Bot },
   { pane: "terminal", label: "the terminal", icon: SquareTerminal },
+  { pane: "code", label: "the code", icon: CodeXml },
+  { pane: "github", label: "pull requests", icon: GitPullRequest },
 ] as const;
 
 /** Each pane's narrowest and default widths. The board takes the rest of the window when it's shown. */
@@ -45,9 +52,11 @@ const PANE_SIZES: Record<Pane, Omit<SplitPane, "node">> = {
   board: { id: "board", label: "board", min: 320, width: 640 },
   chat: { id: "chat", label: "agents", min: 280, width: 380 },
   terminal: { id: "terminal", label: "terminal", min: 260, width: 540 },
+  code: { id: "code", label: "code", min: 360, width: 640 },
+  github: { id: "github", label: "pull requests", min: 280, width: 400 },
 };
 
-/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat and terminal panes. */
+/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal, code and pull request panes. */
 export function ProjectView({
   project,
   view,
@@ -60,14 +69,15 @@ export function ProjectView({
   /** A session to show in the chat panel, e.g. one the all-projects board opened. */
   focusSession?: { id: string } | null;
 }) {
-  const { doc, status, peers, pendingCount, keyProblem, readOnly, dispatch, subscribeActivity, setKey } = useBoard(project.id);
+  const { doc, status, peers, pendingCount, keyProblem, readOnly, rejected, dispatch, subscribeActivity, setKey } = useBoard(project.id);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
   const [enterKeyOpen, setEnterKeyOpen] = useState(false);
-  const [panes, setPanes] = useState<Panes>(() => loadPanes(localStorage));
+  // The app's workspace has loaded by now; panes saved only in localStorage are from before it kept them.
+  const [panes, setPanes] = useState<Panes>(() => savedWorkspace().panes ?? loadPanes(localStorage));
   const showPane = useCallback((pane: Pane, open: boolean) => {
     setPanes((current) => {
       const next = setPane(current, pane, open);
-      savePanes(localStorage, next);
+      saveWorkspace({ panes: next });
       return next;
     });
   }, []);
@@ -103,6 +113,10 @@ export function ProjectView({
     },
     [showPane],
   );
+  const cardFor = useCallback((number: number) => {
+    const card = Object.values(docRef.current?.cards ?? {}).find((c) => c.number === number);
+    return card ? { id: card.id, title: card.title } : null;
+  }, []);
   const openCardEntry = useMemo(() => {
     if (!doc || !openCardId) return null;
     const card = doc.cards[openCardId];
@@ -110,13 +124,40 @@ export function ProjectView({
     return card && column ? { card, column } : null;
   }, [doc, openCardId]);
 
+  const cardModal = doc && view.kind !== "docs" && openCardEntry && (
+    <CardModal
+      key={openCardEntry.card.id}
+      contained
+      card={openCardEntry.card}
+      column={openCardEntry.column}
+      columns={doc.columns}
+      cards={doc.cards}
+      labelColors={doc.labelColors}
+      dispatch={dispatch}
+      onClose={() => setOpenCardId(null)}
+      actions={
+        readOnly ? null : (
+          <CardAgent
+            projectId={project.id}
+            card={openCardEntry.card}
+            onOpenSession={(id) => {
+              setOpenCardId(null);
+              toggleChat(true);
+              setFocusSession({ id });
+            }}
+          />
+        )
+      }
+    />
+  );
+
   return (
     <ReadOnlyContext.Provider value={readOnly}>
       <div className="desk-workspace">
         <header className="desk-titlebar desk-project-bar">
           <span className="desk-project-name">{doc?.initialized ? doc.title || "Untitled project" : project.title}</span>
           <div className="desk-project-actions">
-            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} />
+            <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
             <SpendLabel projectId={project.id} />
             <SupervisorControls
               projectId={project.id}
@@ -146,6 +187,7 @@ export function ProjectView({
                 </button>
               ))}
             </div>
+            <OpenInVSCode projectId={project.id} />
             <a className="btn btn-sm btn-ghost" href={`${project.origin}${base}`} target="_blank" rel="noreferrer" title="Open on the web">
               <ExternalLink size={14} />
             </a>
@@ -166,7 +208,9 @@ export function ProjectView({
         panes.board && {
           ...PANE_SIZES.board,
           node: (
-        <div className="desk-project-view">
+        // The card dialog covers only this pane: the board behind it is inert, the other panes stay usable.
+        <div className="desk-board-pane">
+        <div className="desk-project-view" inert={!!cardModal}>
         {status === "locked" ? (
           <KeyPrompt problem={keyProblem} onKey={setKey} />
         ) : !doc ? (
@@ -198,6 +242,8 @@ export function ProjectView({
                   onCommit={(description) => dispatch({ type: "updateProject", description })}
                 />
               </div>
+              <div className="project-tools">
+              {view.kind !== "docs" && <CardSearch contained doc={doc} onOpenCard={openCard} />}
               <nav className="tabs" aria-label="Project sections">
                 {TABS.map((tab) => (
                   <button
@@ -212,11 +258,12 @@ export function ProjectView({
                   </button>
                 ))}
               </nav>
+              </div>
             </div>
 
             <div className="desk-view">
             {view.kind === "board" ? (
-              <BoardView doc={doc} dispatch={dispatch} onOpenCard={openCard} />
+              <BoardView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "list" ? (
               <ListView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
             ) : view.kind === "activity" ? (
@@ -230,6 +277,8 @@ export function ProjectView({
           </>
         )}
         </div>
+        {cardModal}
+        </div>
           ),
         },
         panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} onClose={() => toggleChat(false)} /> },
@@ -237,34 +286,27 @@ export function ProjectView({
           ...PANE_SIZES.terminal,
           node: <TerminalPanel key={project.id} project={project} onClose={() => showPane("terminal", false)} />,
         },
+        panes.code && {
+          ...PANE_SIZES.code,
+          node: <CodePanel key={project.id} project={project} onClose={() => showPane("code", false)} />,
+        },
+        panes.github && {
+          ...PANE_SIZES.github,
+          node: (
+            <GithubPanel
+              key={project.id}
+              project={project}
+              onClose={() => showPane("github", false)}
+              cardFor={cardFor}
+              onOpenCard={(id) => {
+                showPane("board", true);
+                openCard(id);
+              }}
+            />
+          ),
+        },
           ] as (SplitPane | false)[]).filter((pane): pane is SplitPane => !!pane)}
         />
-
-        {doc && view.kind !== "docs" && openCardEntry && (
-          <CardModal
-            key={openCardEntry.card.id}
-            card={openCardEntry.card}
-            column={openCardEntry.column}
-            columns={doc.columns}
-            cards={doc.cards}
-            labelColors={doc.labelColors}
-            dispatch={dispatch}
-            onClose={() => setOpenCardId(null)}
-            actions={
-              readOnly ? null : (
-                <CardAgent
-                  projectId={project.id}
-                  card={openCardEntry.card}
-                  onOpenSession={(id) => {
-                    setOpenCardId(null);
-                    toggleChat(true);
-                    setFocusSession({ id });
-                  }}
-                />
-              )
-            }
-          />
-        )}
 
         {enterKeyOpen && (
           <EnterKeyDialog problem={keyProblem} onKey={setKey} onClose={() => setEnterKeyOpen(false)} />

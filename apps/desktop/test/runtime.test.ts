@@ -2,21 +2,40 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { migrate } from "../src/main/db";
-import { AgentRuntime, RuntimeError, sdkPermissionMode, summarizeTool, type QueryFn, type RuntimeEvent } from "../src/main/agents/runtime";
+import { AgentRuntime, RuntimeError, sdkPermissionMode, sessionPermissions, summarizeTool, type QueryFn, type RuntimeEvent } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+import { preToolUse } from "./auto-approve";
 import { NO_CHOICE, type ModelChoice } from "../src/ipc/models";
 
 /**
  * Plays Claude Code: for each user message it optionally asks to use a tool (through canUseTool),
  * then reports a result costing $0.10 more than the last.
  */
-type Script = { askTool?: string; failAuth?: boolean; usage?: unknown; rateLimit?: unknown };
+type Script = { askTool?: string; suggestions?: unknown[]; failAuth?: boolean; usage?: unknown; rateLimit?: unknown };
 
 function fakeQuery(script: Script = {}) {
-  const calls: { options: Options; prompts: string[]; closed: boolean; interrupted: number; modes: string[]; switches: unknown[]; usageReads: number }[] = [];
+  const calls: {
+    options: Options;
+    prompts: string[];
+    closed: boolean;
+    interrupted: number;
+    modes: string[];
+    switches: unknown[];
+    usageReads: number;
+    decisions: unknown[];
+  }[] = [];
   const query: QueryFn = ({ prompt, options }) => {
-    const call = { options: options!, prompts: [] as string[], closed: false, interrupted: 0, modes: [] as string[], switches: [] as unknown[], usageReads: 0 };
+    const call = {
+      options: options!,
+      prompts: [] as string[],
+      closed: false,
+      interrupted: 0,
+      modes: [] as string[],
+      switches: [] as unknown[],
+      usageReads: 0,
+      decisions: [] as unknown[],
+    };
     calls.push(call);
     let cost = 0;
     async function* run(): AsyncGenerator<SDKMessage, void> {
@@ -24,7 +43,12 @@ function fakeQuery(script: Script = {}) {
         if (call.closed) return;
         call.prompts.push(msg.message.content as string);
         if (script.askTool) {
-          const decision = await options!.canUseTool!(script.askTool, { command: "rm -rf build" }, { signal: new AbortController().signal, toolUseID: "t1" } as never);
+          const decision = await options!.canUseTool!(
+            script.askTool,
+            { command: "rm -rf build" },
+            { signal: new AbortController().signal, toolUseID: "t1", suggestions: script.suggestions } as never,
+          );
+          call.decisions.push(decision);
           if (decision?.behavior === "allow") {
             await options!.hooks!.PostToolUse![0]!.hooks[0]!(
               { hook_event_name: "PostToolUse", tool_name: script.askTool, tool_input: { command: "rm -rf build" }, tool_use_id: "t1", tool_response: "", session_id: "x", transcript_path: "", cwd: "/" } as never,
@@ -105,6 +129,7 @@ test("starts a session with the local Claude Code, runs a turn and records its c
   expect(opts.cwd).toBe("/repo");
   expect(opts.permissionMode).toBe("auto");
   expect(opts.includePartialMessages).toBe(true);
+  expect(opts.forwardSubagentText).toBe(true);
   // Claude Code on this Mac, with its own sign-in: the app adds no credentials.
   expect(opts.pathToClaudeCodeExecutable).toBe("/usr/local/bin/claude");
   expect(opts.env!.CLAUDE_AGENT_SDK_CLIENT_APP).toBe("kban-desktop/test");
@@ -126,7 +151,7 @@ test("refuses to start without Claude Code or over the daily limit", () => {
 
   const { runtime, store } = setup();
   const s = store.create({ id: "old", projectId: "p1", cardId: null, role: "worker", cwd: "/r", title: "", state: "idle", forkedFrom: null });
-  store.setCost(s.id, 5);
+  store.addSpend(s.id, 5);
   expect(() => runtime.start({ projectId: "p1", cwd: "/r", settings: { ...settings, dailyBudgetUsd: 5 } })).toThrow("spent its $5 for today");
   expect(() => runtime.start({ projectId: "p2", cwd: "/r", settings: { ...settings, dailyBudgetUsd: 5 } })).not.toThrow();
 });
@@ -145,6 +170,61 @@ test("asks for approval, waits as needs-you, and logs the tool call", async () =
   expect(states(events)).toEqual(["running", "needs-you", "running", "idle"]);
   expect(store.toolCalls(s.id)).toMatchObject([{ tool: "Bash", summary: "Bash: rm -rf build", ok: true }]);
   expect(runtime.respond(approval.id, true)).toBe(false);
+});
+
+test("an approval says when it was asked, and whether it can be always allowed", async () => {
+  const { runtime } = setup({ askTool: "Bash" }, undefined, undefined, () => 42);
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings: { ...settings, permissionMode: "ask" } });
+  await settle();
+  // No suggestions from Claude Code: nothing to always allow.
+  expect(runtime.pendingApprovals()[0]).toMatchObject({ createdAt: 42, canAlwaysAllow: false });
+});
+
+test("always allow passes Claude Code's suggested rules back, kept to the session", async () => {
+  const suggestions = [
+    { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf build" }], behavior: "allow", destination: "localSettings" },
+    { type: "setMode", mode: "acceptEdits", destination: "session" },
+  ];
+  const { runtime, calls } = setup({ askTool: "Bash", suggestions });
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings: { ...settings, permissionMode: "ask" } });
+  await settle();
+  const approval = runtime.pendingApprovals()[0]!;
+  expect(approval.canAlwaysAllow).toBe(true);
+  expect(runtime.respond(approval.id, true, undefined, true)).toBe(true);
+  await settle();
+  expect(calls[0]!.decisions).toEqual([
+    {
+      behavior: "allow",
+      updatedInput: { command: "rm -rf build" },
+      updatedPermissions: [{ type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf build" }], behavior: "allow", destination: "session" }],
+    },
+  ]);
+});
+
+test("a plain allow doesn't add rules, even when Claude Code suggested some", async () => {
+  const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash" }], behavior: "allow", destination: "session" }];
+  const { runtime, calls } = setup({ askTool: "Bash", suggestions });
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings: { ...settings, permissionMode: "ask" } });
+  await settle();
+  runtime.respond(runtime.pendingApprovals()[0]!.id, true);
+  await settle();
+  expect(calls[0]!.decisions).toEqual([{ behavior: "allow", updatedInput: { command: "rm -rf build" } }]);
+});
+
+test("session permissions keep only allow rules and directories, for this session", () => {
+  expect(sessionPermissions(undefined)).toEqual([]);
+  expect(
+    sessionPermissions([
+      { type: "addRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "userSettings" },
+      { type: "addRules", rules: [{ toolName: "Bash" }], behavior: "deny", destination: "session" },
+      { type: "addDirectories", directories: ["/tmp"], destination: "projectSettings" },
+      { type: "setMode", mode: "bypassPermissions", destination: "session" },
+      { type: "removeRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "session" },
+    ]),
+  ).toEqual([
+    { type: "addRules", rules: [{ toolName: "Read" }], behavior: "allow", destination: "session" },
+    { type: "addDirectories", directories: ["/tmp"], destination: "session" },
+  ]);
 });
 
 test("a denied tool call is not logged as run", async () => {
@@ -187,7 +267,7 @@ test("resume continues the same session; fork starts a copy; the session budget 
 
   expect(() => runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, settings })).toThrow("already running");
   runtime.stop(s.id);
-  store.setCost(s.id, 1);
+  store.addSpend(s.id, 0.8);
   expect(() => runtime.start({ projectId: "p1", cwd: "/r", resume: s.id, settings: { ...settings, sessionBudgetUsd: 1 } })).toThrow("limit");
 });
 
@@ -324,4 +404,43 @@ test("summarizeTool", () => {
   expect(summarizeTool("Bash", { command: "ls\n  -la" })).toBe("Bash: ls -la");
   expect(summarizeTool("Edit", { file_path: "/a.ts" })).toBe("Edit: /a.ts");
   expect(summarizeTool("TodoWrite", {})).toBe("TodoWrite");
+});
+
+test("a worker can't push even in full auto, and isn't asked about it; other sessions aren't guarded", async () => {
+  const { runtime, calls } = setup();
+  const settings = { ...DEFAULT_PROJECT_SETTINGS, permissionMode: "fullAuto" as const };
+  runtime.start({ projectId: "p1", cwd: "/repo", settings, role: "worker" });
+  runtime.start({ projectId: "p1", cwd: "/repo", settings, role: "supervisor" });
+  const [worker, supervisor] = calls.map((c) => c.options);
+  expect(worker!.permissionMode).toBe("bypassPermissions");
+  expect(await preToolUse(worker!, "Bash", { command: "git push --force" }, "/repo")).toMatchObject({ decision: "deny", reason: expect.stringContaining("Blocked by the kban app") });
+  expect(await preToolUse(worker!, "Bash", { command: "git status" }, "/repo")).toBeNull();
+  const asked = await worker!.canUseTool!("Bash", { command: "git push" }, { signal: new AbortController().signal, toolUseID: "t1" } as never);
+  expect(asked).toMatchObject({ behavior: "deny", message: expect.stringContaining("can't push") });
+  expect(runtime.pendingApprovals()).toEqual([]);
+  expect(Object.values(worker!.env!)).toContain("url.kban-push-blocked::.pushInsteadOf");
+
+  expect(await preToolUse(supervisor!, "Bash", { command: "git push" }, "/repo")).toBeNull();
+  expect(Object.values(supervisor!.env!)).not.toContain("url.kban-push-blocked::.pushInsteadOf");
+});
+
+test("a worker runs without the app's secrets; other sessions keep its environment", () => {
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };
+  process.env.GH_TOKEN = "ghp_test";
+  process.env.ANTHROPIC_API_KEY = "sk-ant-test";
+  try {
+    const { runtime, calls } = setup();
+    runtime.start({ projectId: "p1", cwd: "/repo", settings: DEFAULT_PROJECT_SETTINGS, role: "worker" });
+    runtime.start({ projectId: "p1", cwd: "/repo", settings: DEFAULT_PROJECT_SETTINGS, role: "supervisor" });
+    const [worker, supervisor] = calls.map((c) => c.options.env!);
+    expect(worker!.GH_TOKEN).toBeUndefined();
+    expect(worker!.ANTHROPIC_API_KEY).toBe("sk-ant-test");
+    expect(worker!.PATH).toBe(process.env.PATH);
+    expect(supervisor!.GH_TOKEN).toBe("ghp_test");
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });

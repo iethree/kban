@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { editorMarkdown, editsSafely, markdownExtensions, resetHistory, sameContent } from "./lib/markdown-editor";
+import { useMediaUploader } from "./lib/media";
 import { useReadOnly } from "./lib/readonly";
 import { MarkdownSourceField, type MarkdownFieldProps } from "./Markdown";
 
@@ -19,6 +20,11 @@ export function MarkdownEditor(props: MarkdownFieldProps) {
   const { value, onCommit, placeholder, ariaLabel, maxLength, className = "" } = props;
   const readOnly = useReadOnly();
   const [tooLong, setTooLong] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  // Read when a file arrives, so the extensions needn't be rebuilt when it changes.
+  const mediaUploader = useMediaUploader();
+  const uploader = useRef(mediaUploader);
+  uploader.current = mediaUploader;
   const sync = useRef({
     /** The last value the editor was loaded with or committed. */
     loaded: value,
@@ -71,7 +77,10 @@ export function MarkdownEditor(props: MarkdownFieldProps) {
     if (!editsSafely(md, sync.baseline)) toSource();
   };
 
-  const extensions = useMemo(() => markdownExtensions({ placeholder }), [placeholder]);
+  const extensions = useMemo(
+    () => markdownExtensions({ placeholder, media: { uploader: () => uploader.current, onError: setUploadError } }),
+    [placeholder],
+  );
   const editor = useEditor(
     {
       extensions,
@@ -95,6 +104,7 @@ export function MarkdownEditor(props: MarkdownFieldProps) {
         },
       },
       onUpdate: ({ editor }) => {
+        setUploadError(null);
         clearTimeout(sync.timer);
         sync.timer = setTimeout(() => flush(editor), 500);
       },
@@ -155,6 +165,11 @@ export function MarkdownEditor(props: MarkdownFieldProps) {
         <p className="md-source-note is-error" role="alert">
           Not saved: {tooLong.toLocaleString()} characters of Markdown, and the limit is {maxLength.toLocaleString()}.
           Shorten it to save.
+        </p>
+      )}
+      {uploadError && (
+        <p className="md-source-note is-error" role="alert">
+          {uploadError}
         </p>
       )}
     </div>

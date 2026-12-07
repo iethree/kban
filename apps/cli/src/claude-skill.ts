@@ -36,11 +36,15 @@ Do these steps for each card. Do not stop after the first card.
    work: go to "When you finish".
 2. Run \`kban start <number>\` to claim the card and move it to the in-progress column. If the command exits
    with code 3, someone else claimed the card first: go back to step 1.
-3. Read the card's title and description. They are the specification. Read the code that the card is about.
+3. Read the card's title and description. They are the specification. Run \`kban comments <number>\` to read
+   its comments: comments from people are instructions or answers, and they override the description.
+   Read the code that the card is about.
 4. If the card is unclear, or it needs a decision that only the user can make, run
-   \`kban log <number> "**Blocked:** <your question>"\`. Leave the card where it is and go back to step 1.
-5. Do the work. Obey the repository's instructions (for example CLAUDE.md or AGENTS.md) and match its
-   conventions. Add or update tests, then run the tests and the type checks.
+   \`kban log <number> "**Blocked:** <your question>"\`, which posts a comment. Leave the card where it is and
+   go back to step 1. The user answers with a comment on the card.
+5. Do the work. Post notable progress with \`kban log <number> "<text>"\`. Before you commit, run
+   \`kban comments <number>\` again for new comments from people. Obey the repository's instructions (for
+   example CLAUDE.md or AGENTS.md) and match its conventions. Add or update tests, then run the tests and the type checks.
 6. Make one commit for the card, before you start the next card. Put all of the card's changes, and no
    changes for other cards, in that commit. Do not combine cards in one commit, and do not split a card into
    several commits. If the arguments above or the repository's instructions tell you not to commit, do not.

@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { describeOp, mergeActivity, type ActivityEntry, type ActivityEvent, type Actor } from "@kban/shared/activity";
 import { randomProjectColor } from "@kban/shared/colors";
 import { needsGuess } from "@kban/shared/column-icons";
-import { applyOp, claimConflict, emptyDoc, normalizeDoc, resolveCardRef } from "@kban/shared/reducer";
+import { applyOp, claimConflict, emptyDoc, resolveCardRef } from "@kban/shared/reducer";
 import type { ClientMessage, Doc, Op, ServerMessage } from "@kban/shared/types";
 import { KEY_CLOSE_CODE, KEY_HEADER, KEY_RE, OLD_KEY_HEADER, PUBLIC_ACCESS, generateKey, hashKey, keyHint, type KeyInfo, type PublicAccess } from "@kban/shared/keys";
 import { spellLabels } from "@kban/shared/labels";
@@ -10,15 +10,34 @@ import { cleanLabels, exportDoc, importDoc, newId, sanitizeOp } from "@kban/shar
 import { projectPath } from "@kban/shared/urls";
 import { dayOf, type DayCounts, type ProjectReport } from "@kban/shared/site-stats";
 import { guessColumnIcons } from "./icon-guess";
+import { storeMedia } from "./media";
 import { documentMarkdown, projectLlmsTxt } from "./llms";
+import { Backups, type BackupReason } from "./backups";
+import { readBodyWithin } from "./limited-body";
+import { OpIds } from "./op-ids";
+import {
+  MAX_IMPORT_FILE_BYTES,
+  PROJECT_FULL,
+  importTooLargeError,
+  projectBytes,
+  projectFullError,
+  refuseGrowth,
+  sizeDelta,
+} from "./project-size";
+import { SCHEMA_TOO_NEW, SCHEMA_VERSION, migrate } from "./schema";
 import { statsRoom } from "./stats-room";
 
-const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 const MAX_HTTP_OPS = 100;
 /** Activity rows kept per project; older ones are pruned. */
 const MAX_ACTIVITY = 10_000;
 /** How long usage counts wait before they're sent to the /stats registry, so a busy project reports a few times an hour. */
 const STATS_FLUSH_MS = 5 * 60_000;
+/**
+ * Request counts are kept in memory and written to storage at most this often (edits write them
+ * straight away, being writes anyway), so a burst of reads doesn't rewrite them each time. Requests
+ * counted since the last write are lost if the object is evicted first; they're only statistics.
+ */
+const STATS_SAVE_MS = 30_000;
 
 type Row = { id: string; data: string };
 type Obj = Record<string, unknown>;
@@ -34,45 +53,79 @@ export class ProjectRoom extends DurableObject<Env> {
   private sql: SqlStorage;
   private doc: Doc | null = null;
   private version = 0;
+  /** projectBytes(doc), kept up to date as ops apply so it's only measured in full on load. */
+  private bytes = 0;
   /** `columnId:name` pairs with a guess in flight, so repeated triggers don't ask twice. */
   private guessing = new Set<string>();
-  /** Usage counts not yet sent to the stats registry, by day; mirrored in meta so eviction doesn't lose them. */
+  /** Usage counts not yet sent to the stats registry, by day; saved to meta now and then (see STATS_SAVE_MS). */
   private pendingStats: Record<number, DayCounts> | null = null;
+  /** When pendingStats was last written to storage. */
+  private statsSavedAt = 0;
+  /**
+   * True while the object's storage has never been written: nobody has made a project with this
+   * id. Reads answer as for an empty project without touching storage, and the schema is only made
+   * by the first write (see ensureStorage), so a request for an id that doesn't exist stores nothing.
+   */
+  private blank: boolean;
+  /** Op ids already taken from sockets, so an op resent after a reconnect isn't applied twice. */
+  private opIds: OpIds;
+  /** Copies of the project taken before an import or restore replaced it. */
+  private backups: Backups;
+  /**
+   * The schema version of storage written by a newer build of the server (after a rollback), or null.
+   * Such storage is left alone: every request is refused rather than risk writing over what this
+   * build doesn't understand.
+   */
+  private tooNew: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
-    this.sql.exec(`CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, data TEXT NOT NULL)`);
-    this.sql.exec(
-      `CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, data TEXT NOT NULL)`,
-    );
-    this.sql.exec(
-      `CREATE TABLE IF NOT EXISTS keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, hint TEXT NOT NULL, created_at INTEGER NOT NULL)`,
-    );
+    this.blank = !hasMetaTable(this.sql);
+    // Runs before any request or socket message is delivered, since the constructor is synchronous.
+    const schema = this.blank ? { ok: true as const } : migrate(ctx.storage);
+    if (!schema.ok) {
+      this.tooNew = schema.found;
+      const found = Number.isNaN(schema.found) ? "an unreadable schema version" : `schema version ${schema.found}`;
+      console.error(`Project storage has ${found}, newer than this build's ${SCHEMA_VERSION}; refusing to touch it.`);
+    }
+    this.opIds = new OpIds(this.sql);
+    this.backups = new Backups(this.sql);
     // Keepalive pings from clients are answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   // -- persistence ----------------------------------------------------------
 
+  /** Makes the schema on blank storage; called before the first write. */
+  private ensureStorage() {
+    if (!this.blank) return;
+    // Blank storage has no schema version, so this always runs every migration.
+    migrate(this.ctx.storage);
+    this.blank = false;
+  }
+
+  /** Rows a query finds; none on blank storage, which has no tables yet. */
+  private rows<T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]): T[] {
+    return this.blank ? [] : this.sql.exec<T>(query, ...bindings).toArray();
+  }
+
   private load(): Doc {
     if (this.doc) return this.doc;
-    const meta = new Map(
-      this.sql.exec<{ key: string; value: string }>(`SELECT key, value FROM meta`).toArray().map((r) => [r.key, r.value]),
-    );
+    const meta = new Map(this.rows<{ key: string; value: string }>(`SELECT key, value FROM meta`).map((r) => [r.key, r.value]));
     const project = meta.get("project");
     this.version = Number(meta.get("version") ?? 0);
-    if (!project) return (this.doc = emptyDoc());
+    if (!project) {
+      this.doc = emptyDoc();
+      this.bytes = projectBytes(this.doc);
+      return this.doc;
+    }
     const rows = (table: string) =>
       Object.fromEntries(this.sql.exec<Row>(`SELECT id, data FROM ${table}`).toArray().map((r) => [r.id, JSON.parse(r.data)]));
-    const stored: Doc = { ...JSON.parse(project), cards: rows("cards"), documents: rows("documents") };
-    // Projects saved by older versions lack card numbers etc. Fill them in once and persist,
-    // so numbers stay stable across reloads.
-    const doc = normalizeDoc(stored);
-    if (doc !== stored) this.persist(emptyDoc(), doc);
+    // Projects saved by older builds were brought up to date by the migrations in schema.ts.
+    const doc: Doc = { ...JSON.parse(project), cards: rows("cards"), documents: rows("documents") };
     this.doc = doc;
+    this.bytes = projectBytes(doc);
     this.guessIcons();
     return doc;
   }
@@ -88,10 +141,12 @@ export class ProjectRoom extends DurableObject<Env> {
     }
   }
 
-  private save(prev: Doc, next: Doc) {
+  private save(prev: Doc, next: Doc, bytes: number) {
+    this.ensureStorage();
     this.version++;
     this.persist(prev, next);
     this.doc = next;
+    this.bytes = bytes;
   }
 
   private persist(prev: Doc, next: Doc) {
@@ -139,9 +194,7 @@ export class ProjectRoom extends DurableObject<Env> {
 
   /** Newest first, `limit` entries older than `before` (a seq), for the feed and stats. */
   private activityPage(before: number, limit: number): { entries: ActivityEntry[]; more: boolean } {
-    const rows = this.sql
-      .exec<{ seq: number; data: string }>(`SELECT seq, data FROM activity WHERE seq < ? ORDER BY seq DESC LIMIT ?`, before, limit + 1)
-      .toArray();
+    const rows = this.rows<{ seq: number; data: string }>(`SELECT seq, data FROM activity WHERE seq < ? ORDER BY seq DESC LIMIT ?`, before, limit + 1);
     return {
       entries: rows.slice(0, limit).map((r) => ({ ...JSON.parse(r.data), seq: r.seq })),
       more: rows.length > limit,
@@ -150,18 +203,22 @@ export class ProjectRoom extends DurableObject<Env> {
 
   /**
    * Applies a validated op, persists and broadcasts it, and records it in the
-   * activity feed as done by `user`. Returns whether anything changed.
+   * activity feed as done by `user`. Returns whether anything changed, or
+   * `{ full }` when the op was refused because it would grow the project past
+   * LIMITS.projectBytes (`full` being the size it would have made the project).
    */
-  private commit(op: Op, opId: string, user: Actor): boolean {
+  private commit(op: Op, opId: string, user: Actor): boolean | { full: number } {
     const at = Date.now();
     const prev = this.load();
     const next = applyOp(prev, op, at);
     if (next === prev) return false;
-    this.save(prev, next);
+    const bytes = this.bytes + sizeDelta(prev, next);
+    if (refuseGrowth(op, this.bytes, bytes)) return { full: bytes };
+    this.save(prev, next, bytes);
     this.broadcast({ t: "op", opId, op, at, version: this.version });
     this.record(describeOp(prev, next, op), at, user);
     // Icon guesses happen on their own when a project loads; they aren't anyone using it.
-    if (op.type !== "guessColumnIcon") this.countUsage({ [user]: 1 });
+    if (op.type !== "guessColumnIcon") this.countUsage({ [user]: 1 }, { save: true });
     if (op.type === "init" || op.type === "addColumn" || op.type === "renameColumn" || op.type === "setColumnIcon") {
       this.guessIcons();
     }
@@ -200,30 +257,46 @@ export class ProjectRoom extends DurableObject<Env> {
 
   private loadPendingStats(): Record<number, DayCounts> {
     if (this.pendingStats) return this.pendingStats;
-    const row = this.sql.exec<{ value: string }>(`SELECT value FROM meta WHERE key = 'stats_pending'`).toArray()[0];
+    const row = this.rows<{ value: string }>(`SELECT value FROM meta WHERE key = 'stats_pending'`)[0];
     return (this.pendingStats = row ? JSON.parse(row.value) : {});
   }
 
-  /** Adds to today's usage counts and makes sure an alarm will send them to the /stats registry. */
-  private countUsage(counts: Partial<DayCounts>, day = dayOf(Date.now())) {
+  /**
+   * Adds to today's usage counts and makes sure an alarm will send them to the /stats registry.
+   * Only a project that exists is counted, so a request for a made-up id leaves no trace.
+   * `save` writes the counts to storage now, rather than when STATS_SAVE_MS has passed.
+   */
+  private countUsage(counts: Partial<DayCounts>, { day = dayOf(Date.now()), save = false } = {}) {
+    if (!this.load().initialized) return;
     const pending = this.loadPendingStats();
     const first = Object.keys(pending).length === 0;
     const c = (pending[day] ??= { user: 0, agent: 0, requests: 0 });
     c.user += counts.user ?? 0;
     c.agent += counts.agent ?? 0;
     c.requests += counts.requests ?? 0;
-    this.sql.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('stats_pending', ?)`, JSON.stringify(pending));
+    const now = Date.now();
+    if (first || save || now - this.statsSavedAt >= STATS_SAVE_MS) {
+      this.sql.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('stats_pending', ?)`, JSON.stringify(pending));
+      this.statsSavedAt = now;
+    }
     // Counts are only ever pending while an alarm is set: the alarm clears them, or puts them back and sets another.
-    if (first) void this.ctx.storage.setAlarm(Date.now() + STATS_FLUSH_MS);
+    if (first) void this.ctx.storage.setAlarm(now + STATS_FLUSH_MS);
   }
 
   /** Sends pending usage counts, with the project's current size, to the /stats registry. */
   override async alarm() {
+    if (this.tooNew !== null) {
+      // Pending counts are only ever kept while an alarm is set; keep one set for the newer build to send them.
+      await this.ctx.storage.setAlarm(Date.now() + STATS_FLUSH_MS);
+      return;
+    }
     const days = this.loadPendingStats();
     if (!Object.keys(days).length) return;
     this.pendingStats = {};
     this.sql.exec(`DELETE FROM meta WHERE key = 'stats_pending'`);
     const doc = this.load();
+    // Counted by an older build, which counted requests for projects that didn't exist.
+    if (!doc.initialized) return;
     const report: ProjectReport = {
       id: this.ctx.id.toString(),
       initialized: doc.initialized,
@@ -238,14 +311,14 @@ export class ProjectRoom extends DurableObject<Env> {
       await statsRoom(this.env).report(report);
     } catch (err) {
       console.error("Stats report failed:", err);
-      for (const [day, counts] of Object.entries(days)) this.countUsage(counts, Number(day));
+      for (const [day, counts] of Object.entries(days)) this.countUsage(counts, { day: Number(day), save: true });
     }
   }
 
   // -- keys -----------------------------------------------------------------
 
   private hasKeys(): boolean {
-    return this.sql.exec(`SELECT 1 FROM keys LIMIT 1`).toArray().length > 0;
+    return this.rows(`SELECT 1 FROM keys LIMIT 1`).length > 0;
   }
 
   /**
@@ -268,7 +341,7 @@ export class ProjectRoom extends DurableObject<Env> {
 
   /** What people without a key may do once the project has keys. */
   private publicAccess(): PublicAccess {
-    const row = this.sql.exec<{ value: string }>(`SELECT value FROM meta WHERE key = 'public_access'`).toArray()[0];
+    const row = this.rows<{ value: string }>(`SELECT value FROM meta WHERE key = 'public_access'`)[0];
     return row?.value === "read" ? "read" : "none";
   }
 
@@ -288,10 +361,12 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   private listKeys(currentId: string | null): KeyInfo[] {
-    return this.sql
-      .exec<{ id: string; hint: string; created_at: number }>(`SELECT id, hint, created_at FROM keys ORDER BY created_at`)
-      .toArray()
-      .map((r) => ({ id: r.id, hint: r.hint, createdAt: r.created_at, current: r.id === currentId }));
+    return this.rows<{ id: string; hint: string; created_at: number }>(`SELECT id, hint, created_at FROM keys ORDER BY created_at`).map((r) => ({
+      id: r.id,
+      hint: r.hint,
+      createdAt: r.created_at,
+      current: r.id === currentId,
+    }));
   }
 
   /** Sends a socket that's allowed in the project and tells everyone else it arrived. */
@@ -334,7 +409,10 @@ export class ProjectRoom extends DurableObject<Env> {
     if (itemId === keyId) {
       return Response.json({ ok: false, error: "You can't revoke the key you're using. Use another key to revoke this one." }, { status: 409 });
     }
-    const removed = this.sql.exec(`DELETE FROM keys WHERE id = ? RETURNING id`, itemId).toArray().length > 0;
+    // The caller's key may have been revoked while its hash was checked; two keys revoking each
+    // other at once must not leave the project with none, which would open it to everyone.
+    if (keyId && !this.rows(`SELECT 1 FROM keys WHERE id = ?`, keyId).length) return keyDenied("invalid");
+    const removed = this.rows(`DELETE FROM keys WHERE id = ? RETURNING id`, itemId).length > 0;
     if (!removed) return Response.json({ ok: false, error: `No key with id "${itemId}".` }, { status: 404 });
     this.closeSockets((s) => s.keyId !== itemId, "invalid");
     return Response.json({ ok: true, revoked: itemId });
@@ -364,9 +442,19 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   override async fetch(request: Request): Promise<Response> {
+    if (this.tooNew !== null) return refuse(request, schemaTooNew());
+    // Counted before any edits it makes, which save the counts, so the request is saved with them.
+    const existed = this.load().initialized;
+    if (existed) this.countUsage({ requests: 1 });
+    const response = await this.route(request);
+    // The request that made the project counts too; one for a project that doesn't exist doesn't.
+    if (!existed) this.countUsage({ requests: 1 }, { save: true });
+    return response;
+  }
+
+  private async route(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const [, , , projectId, action = "", itemId] = url.pathname.split("/");
-    this.countUsage({ requests: 1 });
 
     if (action === "ws") {
       const { 0: client, 1: server } = new WebSocketPair();
@@ -417,6 +505,14 @@ export class ProjectRoom extends DurableObject<Env> {
       case "ops":
         return this.handleOps(request);
 
+      case "media": {
+        if (!this.load().initialized) return refuse(request, notFound());
+        const result = await storeMedia(request, this.env.MEDIA, url.origin, this.ctx.id.toString());
+        if (!result.ok) return refuse(request, Response.json({ ok: false, error: result.error }, { status: result.status }));
+        this.ctx.waitUntil(statsRoom(this.env).addMedia(result.media.size).catch((err) => console.error("Stats media report failed:", err)));
+        return Response.json({ ok: true, ...result.media }, { status: 201 });
+      }
+
       case "activity": {
         const doc = this.load();
         if (!doc.initialized) return notFound();
@@ -426,26 +522,65 @@ export class ProjectRoom extends DurableObject<Env> {
       }
 
       case "import": {
-        const length = Number(request.headers.get("Content-Length") ?? 0);
-        if (length > MAX_IMPORT_BYTES) return Response.json({ error: "File too large" }, { status: 413 });
+        let text: string | null;
+        try {
+          // Counted as it streams, so a chunked upload without a Content-Length can't get past the limit.
+          text = await readBodyWithin(request, MAX_IMPORT_FILE_BYTES);
+        } catch {
+          return badRequest("Couldn't read the request body.");
+        }
+        if (text === null) return Response.json({ ok: false, error: importTooLargeError() }, { status: 413 });
         let next: Doc;
         try {
-          next = importDoc(await request.json());
+          next = importDoc(JSON.parse(text));
         } catch (err) {
-          return Response.json({ error: err instanceof Error ? err.message : "Invalid JSON" }, { status: 400 });
+          return Response.json({ ok: false, error: err instanceof Error ? err.message : "Invalid JSON" }, { status: 400 });
         }
-        const prev = this.load();
-        if (prev.initialized) next.createdAt = prev.createdAt;
-        this.save(prev, next);
-        this.broadcast({ t: "reset", doc: next, version: this.version });
-        this.record([{ kind: "project.imported", title: next.title }], Date.now(), actorOf(request));
-        this.countUsage({ [actorOf(request)]: 1 });
-        this.guessIcons();
-        return Response.json({ ok: true });
+        return this.replace(next, actorOf(request), "import");
       }
+
+      case "backups":
+        return refuse(request, this.handleBackups(request, url.origin, projectId!, itemId));
     }
 
     return new Response("Not found", { status: 404 });
+  }
+
+  /**
+   * Replaces the whole project with `next` (an import, or a restored backup), first saving what was
+   * there as a backup. Returns the response for the request that asked for it.
+   */
+  private replace(next: Doc, by: Actor, reason: BackupReason): Response {
+    const prev = this.load();
+    if (prev.initialized) next.createdAt = prev.createdAt;
+    const bytes = projectBytes(next);
+    if (refuseGrowth(null, this.bytes, bytes)) return projectFull(bytes);
+    // Taken before anything is replaced; if it can't be written, neither is the import.
+    const backup = prev.initialized ? this.backups.save(prev, reason, by) : null;
+    this.save(prev, next, bytes);
+    this.broadcast({ t: "reset", doc: next, version: this.version });
+    this.record([{ kind: "project.imported", title: next.title }], Date.now(), by);
+    this.countUsage({ [by]: 1 }, { save: true });
+    this.guessIcons();
+    return Response.json({ ok: true, ...(backup === null ? {} : { backup }) });
+  }
+
+  /**
+   * `GET /backups` lists the project's backups, newest first; `GET /backups/<id>` is one as an export
+   * file (the format `/import` takes); `POST /backups/<id>` restores it, backing up the current project first.
+   */
+  private handleBackups(request: Request, origin: string, projectId: string, itemId: string | undefined): Response {
+    if (!itemId) {
+      const base = `${origin}/api/p/${projectId}/backups`;
+      // Blank storage has no backups table; nothing was ever backed up.
+      const list = this.blank ? [] : this.backups.list();
+      return Response.json({ backups: list.map((b) => ({ ...b, url: `${base}/${b.id}` })) });
+    }
+    const id = /^\d{1,15}$/.test(itemId) ? Number(itemId) : NaN;
+    const file = Number.isNaN(id) || this.blank ? null : this.backups.file(id);
+    if (file === null) return Response.json({ ok: false, error: `No backup with id "${itemId}".` }, { status: 404 });
+    if (request.method !== "POST") return new Response(file, { headers: { "Content-Type": "application/json; charset=utf-8" } });
+    return this.replace(importDoc(JSON.parse(file)), actorOf(request), "restore");
   }
 
   /**
@@ -474,6 +609,7 @@ export class ProjectRoom extends DurableObject<Env> {
     // earlier in the same batch (e.g. init, then addCard by column name).
     const ops: Op[] = [];
     let scratch = doc;
+    let bytes = this.bytes;
     for (const [i, raw] of rawOps.entries()) {
       const prepared = this.prepareOp(raw, scratch);
       if (typeof prepared === "string") return badRequest(`ops[${i}]: ${prepared}`);
@@ -494,13 +630,18 @@ export class ProjectRoom extends DurableObject<Env> {
         }
       }
       ops.push(op);
-      scratch = applyOp(scratch, op, Date.now());
+      const next = applyOp(scratch, op, Date.now());
+      // The whole batch is refused if any op in it would overfill the project, so none are applied.
+      const after = bytes + sizeDelta(scratch, next);
+      if (refuseGrowth(op, bytes, after)) return projectFull(after, i);
+      scratch = next;
+      bytes = after;
     }
 
     const results = ops.map((op) => {
       const id = opTargetId(op);
       // Everything sent to the HTTP API is attributed to "agent".
-      const changed = this.commit(op, `http-${newId()}`, "agent");
+      const changed = this.commit(op, `http-${newId()}`, "agent") === true;
       const number = id ? this.load().cards[id]?.number : undefined;
       return { type: op.type, id, ...(number ? { number } : {}), changed };
     });
@@ -536,6 +677,9 @@ export class ProjectRoom extends DurableObject<Env> {
       if (op.type === "addCard") op.card = fixed;
       else op.patch = fixed;
     }
+    // Everything over HTTP is an agent's: its comments are agent comments, and what it reads are people's comments.
+    if (op.type === "addComment" && isObj(op.comment)) op.comment = { ...op.comment, by: "agent", ...(op.comment.id === undefined ? { id: newId() } : {}) };
+    if (op.type === "readComments") op.by = "agent";
     if (op.type === "addDocument" && isObj(op.document) && op.document.id === undefined)
       op.document = { ...op.document, id: newId() };
     if (op.type === "addColumn" && op.id === undefined) op.id = newId();
@@ -551,7 +695,23 @@ export class ProjectRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
-    this.countUsage({ requests: 1 });
+    if (this.tooNew !== null) {
+      // A socket accepted by the newer build before a rollback. 1013 is "try again later".
+      try {
+        ws.close(1013, SCHEMA_TOO_NEW);
+      } catch {
+        // Already closing.
+      }
+      return;
+    }
+    // Counted like an HTTP request (see fetch).
+    const existed = this.load().initialized;
+    if (existed) this.countUsage({ requests: 1 });
+    await this.handleMessage(ws, raw);
+    if (!existed) this.countUsage({ requests: 1 }, { save: true });
+  }
+
+  private async handleMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     if (typeof raw !== "string") return;
     let msg: ClientMessage;
     try {
@@ -575,9 +735,22 @@ export class ProjectRoom extends DurableObject<Env> {
     // Viewers without a key can't edit; the ack makes their app drop the edit.
     if (state.readOnly) return ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
     const op = sanitizeOp(msg.op);
-    // Invalid or no-op ops are acked back so the sender drops them from its pending queue.
+    // Invalid, no-op and already-seen ops are acked back so the sender drops them from its pending queue.
+    // A repeat is a resend after a reconnect lost the echo; applying it again could duplicate a note.
+    // Until a project exists only an init op can change it, so no other op's id is worth storing.
     // Edits over the socket come from the browser app, so they're the user's.
-    if (!op || !this.commit(op, opId, "user")) ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
+    const ack = () => ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
+    if (!op || (op.type !== "init" && !this.load().initialized)) return ack();
+    this.ensureStorage();
+    if (!this.opIds.claim(opId)) return ack();
+    // The desktop app's agents edit over the same socket as its user; their comments say they're an agent's.
+    const result = this.commit(op, opId, op.type === "addComment" ? op.comment.by : "user");
+    if (typeof result === "object") {
+      // Tell the sender why its edit didn't stick; its app drops the edit and shows the error.
+      const refused: ServerMessage = { t: "ack", opId, code: PROJECT_FULL, error: projectFullError(result.full) };
+      return ws.send(JSON.stringify(refused));
+    }
+    if (!result) ack();
   }
 
   override async webSocketClose(ws: WebSocket, code: number, reason: string) {
@@ -593,6 +766,10 @@ export class ProjectRoom extends DurableObject<Env> {
     this.broadcast({ t: "presence", peers: this.peers(ws) }, ws);
   }
 }
+
+/** Every version of the schema has the meta table, so storage without one has never been written. */
+const hasMetaTable = (sql: SqlStorage) =>
+  sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).toArray().length > 0;
 
 function opTargetId(op: Op): string | undefined {
   switch (op.type) {
@@ -623,7 +800,7 @@ const READ_ACTIONS = new Set(["", "export", "llms.txt", "documents", "activity",
 const socketState = (ws: WebSocket): SocketState => (ws.deserializeAttachment() as SocketState | null) ?? {};
 
 /**
- * Who sent an HTTP request that isn't an op batch (currently only /import).
+ * Who sent an HTTP request that isn't an op batch (an import or a restore).
  * The browser app marks its own uploads with `X-Kban-Actor: user` (`X-Kanban-Actor` before the rename); anything
  * else over HTTP is treated as an agent.
  */
@@ -631,7 +808,17 @@ const actorOf = (request: Request): Actor =>
   (request.headers.get("X-Kban-Actor") ?? request.headers.get("X-Kanban-Actor")) === "user" ? "user" : "agent";
 
 /** Ops whose `id` is a card, which HTTP callers may give as a card number (12 or "#12"). */
-const CARD_OPS = new Set(["updateCard", "moveCard", "deleteCard", "claimCard", "appendToCard", "setCardRun"]);
+const CARD_OPS = new Set([
+  "updateCard",
+  "moveCard",
+  "deleteCard",
+  "claimCard",
+  "appendToCard",
+  "setCardRun",
+  "addComment",
+  "readComments",
+  "deleteComment",
+]);
 
 const keyDenied = (reason: "required" | "invalid") =>
   Response.json(
@@ -664,6 +851,24 @@ const readOnlyDenied = () =>
   Response.json(
     { ok: false, code: "read_only", error: `Without a key this project is read-only. Send a key in the ${KEY_HEADER} header to change it.` },
     { status: 403 },
+  );
+
+/** 413 for an import or op batch that would grow the project past LIMITS.projectBytes. */
+const projectFull = (bytes: number, index?: number) =>
+  Response.json(
+    { ok: false, code: PROJECT_FULL, error: `${index === undefined ? "" : `ops[${index}]: `}${projectFullError(bytes)}` },
+    { status: 413 },
+  );
+
+/** 503 while the project's storage is from a newer build: it's there, but this build can't safely open it. */
+const schemaTooNew = () =>
+  Response.json(
+    {
+      ok: false,
+      code: SCHEMA_TOO_NEW,
+      error: "This project was saved by a newer version of the kban server than the one running now. Try again in a few minutes.",
+    },
+    { status: 503, headers: { "Retry-After": "300" } },
   );
 
 const badRequest = (error: string) => Response.json({ ok: false, error }, { status: 400 });

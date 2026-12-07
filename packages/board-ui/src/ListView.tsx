@@ -1,4 +1,4 @@
-import { memo, useCallback, useState } from "react";
+import { memo, useState } from "react";
 import { DndContext, DragOverlay, useDroppable } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -6,7 +6,9 @@ import { AlignLeft, ChevronRight, Plus } from "lucide-react";
 import { columnIcon } from "@kban/shared/column-icons";
 import type { Card, Column, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
+import { useCollapsed } from "./lib/collapsed";
 import { useReadOnly } from "./lib/readonly";
+import { CommentCount } from "./Card";
 import { CardLabels } from "./Labels";
 import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { Composer } from "./Column";
@@ -25,7 +27,8 @@ export function ListView({
   onOpenCard: (id: string) => void;
 }) {
   const { items, activeCard, contextProps } = useCardDnd(doc, dispatch);
-  const [collapsed, toggle] = useCollapsedSections(projectId);
+  // Which sections are collapsed, remembered per project in this browser.
+  const [collapsed, toggle] = useCollapsed(`kanban.collapsed.${projectId}`);
 
   return (
     <DndContext {...contextProps}>
@@ -191,6 +194,7 @@ function ListRowContent({ card, labelColors, ...props }: RowProps) {
       <span className="list-title">
         <span className={`list-title-text${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</span>
         {card.description && <AlignLeft size={13} className="list-has-desc" aria-label="Has description" />}
+        <CommentCount card={card} />
         {card.run && <RunBadge run={card.run} />}
         <CardLabels labels={card.labels} colors={labelColors} className="list-labels" />
       </span>
@@ -212,33 +216,4 @@ function ListRowContent({ card, labelColors, ...props }: RowProps) {
       </span>
     </div>
   );
-}
-
-/** Which sections are collapsed, remembered per project in this browser. */
-function useCollapsedSections(projectId: string) {
-  const key = `kanban.collapsed.${projectId}`;
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem(key) ?? "[]"));
-    } catch {
-      return new Set();
-    }
-  });
-  const toggle = useCallback(
-    (columnId: string, open?: boolean) => {
-      setCollapsed((prev) => {
-        const next = new Set(prev);
-        const shouldOpen = open ?? next.has(columnId);
-        if (shouldOpen) next.delete(columnId);
-        else next.add(columnId);
-        if (next.size === prev.size && [...next].every((id) => prev.has(id))) return prev;
-        try {
-          localStorage.setItem(key, JSON.stringify([...next]));
-        } catch {}
-        return next;
-      });
-    },
-    [key],
-  );
-  return [collapsed, toggle] as const;
 }
