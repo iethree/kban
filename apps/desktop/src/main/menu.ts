@@ -1,5 +1,6 @@
 import { app, Menu, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
 import type { MenuCommand } from "../ipc/contract";
+import { checkForUpdates } from "./updater";
 
 /** The macOS menu bar. Commands that belong to the UI are sent to the focused window. */
 export function buildMenu(getWindow: () => BrowserWindow | null, openSettings: () => void) {
@@ -11,6 +12,7 @@ export function buildMenu(getWindow: () => BrowserWindow | null, openSettings: (
       label: app.name,
       submenu: [
         { role: "about" },
+        { label: "Check for Updates…", click: () => void checkForUpdates({ manual: true }) },
         { type: "separator" },
         { label: "Settings…", accelerator: "CmdOrCtrl+,", click: openSettings },
         { type: "separator" },

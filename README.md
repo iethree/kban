@@ -280,10 +280,13 @@ version is the next patch after the newest `desktop-v*` tag; raise `version` in
 `apps/desktop/package.json` to start a new minor or major series. Run **Desktop build** from the Actions
 tab to release without a push.
 
-Installed apps built by the workflow check for the newest release every six hours. Builds aren't signed
-yet, and macOS installs updates only into signed apps, so for now the app offers to open the new
-version's download page rather than installing it itself. Signing turns on automatic updates: see the
-comments in `apps/desktop/scripts/package.ts` and the workflow.
+Installed apps built by the workflow check for the newest release when they open, offering to install
+it, and every hour after, showing an icon beside Settings when there's one. **Check for Updates…** in
+the kban menu checks now. The app downloads the release's zip, checks its SHA-512 (from
+`latest-mac.yml`) and its code signature, and swaps itself for it once it quits
+(`apps/desktop/src/main/updates.ts`). Builds are signed ad hoc for now, which is enough for that check; to
+sign with a Developer ID and notarize, see the comments in `apps/desktop/scripts/package.ts` and the
+workflow.
 
 The app used to live on https://kanban.infopanel.org, which still points at the Worker and forwards
 everything to kban.dev (`apps/worker/src/moved.ts`):

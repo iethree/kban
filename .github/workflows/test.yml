@@ -120,3 +120,7 @@ jobs:
             test -f "$out/$f" || { echo "::error::missing $out/$f"; ls -la "$out"; exit 1; }
           done
           echo "All release files built for kban $version."
+          # Installed apps refuse an update whose signature doesn't verify (src/main/updates.ts).
+          app=$(find "$out" -maxdepth 2 -name kban.app | head -n 1)
+          test -n "$app" || { echo "::error::no kban.app in $out"; exit 1; }
+          codesign --verify --deep --strict "$app"

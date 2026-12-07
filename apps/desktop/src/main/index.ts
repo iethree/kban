@@ -25,7 +25,7 @@ import { projectOverview } from "./overview";
 import { spendLabel, staleRunOps } from "./attention";
 import { appIconPng } from "./icon";
 import { Presence } from "./presence";
-import { startUpdateChecks } from "./updates";
+import { availableUpdate, checkForUpdates, startUpdateChecks } from "./updater";
 import { registerTerminals } from "./terminal-ipc";
 import { pathInside, vscodeUrl } from "./editor";
 import { registerFiles } from "./files";
@@ -174,6 +174,8 @@ app.whenReady().then(async () => {
   });
 
   handle("app:info", () => ({ version: app.getVersion(), platform: process.platform }));
+  handle("app:update", () => availableUpdate());
+  handle("app:checkForUpdates", () => void checkForUpdates({ manual: true }));
 
   const db = new DatabaseSync(join(app.getPath("userData"), "kban.db"));
   migrate(db);
@@ -568,7 +570,7 @@ app.whenReady().then(async () => {
   });
   if (!smokeShot) {
     presence.start();
-    void startUpdateChecks();
+    startUpdateChecks((update) => broadcast("app:update", update));
   }
 
   let quitting = false;
