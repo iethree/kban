@@ -21,6 +21,10 @@ const version: string = process.env.KBAN_VERSION || pkg.version;
 const updateGithub = process.env.KBAN_UPDATE_GITHUB;
 const updateUrl = updateGithub ? undefined : process.env.KBAN_UPDATE_URL;
 const signed = !!(process.env.CSC_LINK || process.env.CSC_NAME);
+// electron-builder skips all signing in a pull request's CI build (it sees GITHUB_BASE_REF), which would
+// leave the bundle with a signature that doesn't verify. Its guard is there to keep signing secrets
+// away from pull requests; an ad hoc signature uses none, so let it sign.
+if (!signed) process.env.CSC_FOR_PULL_REQUEST = "true";
 if (updateGithub && !/^[\w.-]+\/[\w.-]+$/.test(updateGithub)) throw new Error(`KBAN_UPDATE_GITHUB "${updateGithub}" isn't <owner>/<repo>`);
 const installed = async (name: string) => (await Bun.file(`node_modules/${name}/package.json`).json()).version as string;
 
