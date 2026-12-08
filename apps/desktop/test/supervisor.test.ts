@@ -301,7 +301,7 @@ test("ask_supervisor waits for answer_worker; without an answer it falls back to
   // No answer in time: the question goes on the card for the user.
   const unanswered = await workerHandlers[0]!.ask_supervisor({ question: "Which colour?" });
   expect(unanswered).toContain("on the card");
-  expect(board.doc.cards.c1!.description).toContain("**Question:** Which colour?");
+  expect(board.doc.cards.c1!.comments!.map((c) => c.text)).toContain("**Question:** Which colour?");
 });
 
 test("stop ends the supervisor and the project's workers", async () => {
@@ -596,5 +596,6 @@ test("the supervisor's prompt describes its card tools and their limits", () => 
   expect(rules).toContain("card_create");
   expect(rules).toContain("Don't invent work");
   expect(rules).toContain("only if the user asked for that work in a message");
+  expect(rules).toContain("A card's description holds only the task's requirements. Put notes, answers, decisions and outcomes in card_comment");
   expect(SUPERVISOR_TOOL_NAMES).toEqual(expect.arrayContaining(["mcp__kban_supervisor__card_create", "mcp__kban_supervisor__card_update", "mcp__kban_supervisor__card_comment"]));
 });

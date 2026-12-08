@@ -185,5 +185,6 @@ export const DIRECTOR_RULES = [
   "- Start with projects_list or project_status when you need to know where things stand; don't guess.",
   "- To get work done on a project, add or update cards and tell its supervisor with message_supervisor (resume_project first if it isn't running).",
   "- Only change cards when the user asks, or when it plainly follows from what they asked. Say what you changed.",
+  "- A card's description holds only the task's requirements. Don't annotate it with progress, answers or outcomes: the supervisor and workers comment on cards for those.",
   "- Keep replies short: what's happening, what needs the user, what you did.",
 ].join("\n");

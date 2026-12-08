@@ -5,7 +5,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { applyOp, emptyDoc } from "@kban/shared/reducer";
-import type { Doc, Op } from "@kban/shared/types";
+import type { Card, Doc, Op } from "@kban/shared/types";
 import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
@@ -16,6 +16,8 @@ import { makeRepo, sh } from "./git-repo";
 import { Worktrees } from "../src/main/agents/worktrees";
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
+/** The comments agents left on a card, one after another. */
+const notes = (card: Card) => (card.comments ?? []).map((c) => c.text).join("\n\n");
 
 /** A board with Todo / In progress / Done and one card. */
 function board() {
@@ -150,7 +152,8 @@ test("card_done lands the commit, logs the summary and moves the card to done", 
   await settle();
   expect(landed).toEqual(["kban/1-fix-login"]);
   expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c1");
-  expect(board.doc.cards.c1!.description).toMatch(/claude — done:\*\*\s+Fixed in abc123\n\nLanded abc1234\./);
+  expect(board.doc.cards.c1!.comments!.at(-1)).toMatchObject({ author: "claude", by: "agent", text: "**Done:** Fixed in abc123\n\nLanded abc1234." });
+  expect(board.doc.cards.c1!.description).toBe("It loops.");
 });
 
 test("card_follow_up adds a to-do card assigned to the user and notes it on the worker's card", async () => {
@@ -162,14 +165,15 @@ test("card_follow_up adds a to-do card assigned to the user and notes it on the 
   expect(added).toMatchObject({ number: 2, assignee: "ryan" });
   expect(added.description).toBe("Run `bun run deploy`.\n\nFollow-up from #1 Fix login.");
   expect(board.doc.columns.find((c) => c.id === "todo")!.cardIds).toContain(added.id);
-  expect(board.doc.cards.c1!.description).toContain("Follow-up for ryan: #2 Deploy the login fix");
+  expect(notes(board.doc.cards.c1!)).toContain("Follow-up for ryan: #2 Deploy the login fix");
 });
 
 test("request_human puts the question on the card and leaves the session needing the user", async () => {
   const { workers, sessions, board } = setup({ name: "request_human", args: { question: "Which login flow?" } });
   const s = await workers.start("p1", "c1");
   await settle();
-  expect(board.doc.cards.c1!.description).toContain("**Question:** Which login flow?");
+  expect(notes(board.doc.cards.c1!)).toContain("**Question:** Which login flow?");
+  expect(board.doc.cards.c1!.description).toBe("It loops.");
   expect(sessions.get(s.id)!.state).toBe("needs-you");
   expect(board.doc.cards.c1!.run!.state).toBe("needs-you");
 });
@@ -218,9 +222,10 @@ test("every worker gets its own worktree, never the user's checkout, and card_do
   expect(second.cwd).toBe(wt.path);
   expect((calls[1]!.options.systemPrompt as { append: string }).append).toContain("worktree on branch kban/2-second-card");
 
-  // Without a commit, it can't land: it goes back to the worker to commit.
-  expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("didn't land");
-  expect(board.doc.cards.c2!.description).toContain("Landing failed");
+  // With uncommitted changes, it can't land: it goes back to the worker to commit.
+  writeFileSync(join(wt.path, "b.txt"), "b\n");
+  expect(await allHandlers[1]!.card_done({ summary: "Done" })).toContain("uncommitted changes");
+  expect(notes(board.doc.cards.c2!)).toContain("Landing failed");
 
   // Neither worker can push, or touch main or the main checkout from its worktree.
   const bash = (n: number, command: string, cwd: string) => preToolUse(calls[n]!.options, "Bash", { command }, cwd);
@@ -234,14 +239,13 @@ test("every worker gets its own worktree, never the user's checkout, and card_do
   expect(await bash(0, "git commit -m 'first card'", wt1.path)).toBeNull();
   for (const call of calls) expect(Object.values(call.options.env!)).toContain("url.kban-push-blocked::.pushInsteadOf");
 
-  writeFileSync(join(wt.path, "b.txt"), "b\n");
   sh(wt.path, "add", ".");
   sh(wt.path, "commit", "-qm", "second card");
   expect(await allHandlers[1]!.card_done({ summary: "Added b" })).toContain("Moved #2");
   expect(sh(repo, "log", "--format=%s", "-1")).toBe("second card");
   expect(existsSync(wt.path)).toBe(false);
   expect(sessions.worktree(second.id)).toBeNull();
-  expect(board.doc.cards.c2!.description).toMatch(/Added b\n\nLanded [0-9a-f]{7}\./);
+  expect(notes(board.doc.cards.c2!)).toMatch(/Added b\n\nLanded [0-9a-f]{7}\./);
 
   // The first worker's commit lands through the same queue, on top of the second's.
   writeFileSync(join(wt1.path, "c.txt"), "c\n");
@@ -251,6 +255,24 @@ test("every worker gets its own worktree, never the user's checkout, and card_do
   expect(sh(repo, "log", "--format=%s", "-2").split("\n")).toEqual(["first card", "second card"]);
   expect(sh(repo, "status", "--porcelain")).toBe("");
   expect(existsSync(wt1.path)).toBe(false);
+});
+
+test("a card that changes no files is done without a commit, and its worktree and branch go", async () => {
+  const { workers, board, sessions, allHandlers, repo, calls } = setup();
+  const session = await workers.start("p1", "c1");
+  await settle();
+  expect((calls[0]!.options.systemPrompt as { append: string }).append).toContain("needs no commit");
+  const wt = sessions.worktree(session.id)!;
+  const head = sh(repo, "rev-parse", "main");
+
+  expect(await allHandlers[0]!.card_done({ summary: "Reviewed: looks fine" })).toContain("Moved #1");
+  expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c1");
+  expect(notes(board.doc.cards.c1!)).toContain("Reviewed: looks fine\n\nNo commit: nothing to land.");
+  expect(notes(board.doc.cards.c1!)).not.toContain("Landing failed");
+  expect(sh(repo, "rev-parse", "main")).toBe(head);
+  expect(existsSync(wt.path)).toBe(false);
+  expect(sh(repo, "branch", "--list", wt.branch)).toBe("");
+  expect(sessions.worktree(session.id)).toBeNull();
 });
 
 test("a worker whose worktree can't be made doesn't start in the user's checkout", async () => {
@@ -281,6 +303,11 @@ test("won't start more workers than the project allows", async () => {
   board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c2", title: "Two", description: "" } } as Op);
   await workers.start("p1", "c1");
   await expect(workers.start("p1", "c2")).rejects.toThrow("limit");
+});
+
+test("workers are told their notes are comments and the description is only the task", () => {
+  const rules = workerRules(DEFAULT_PROJECT_SETTINGS, null);
+  expect(rules).toContain("Both post comments on the card. Never edit the card's description: it holds only the task's requirements.");
 });
 
 test("a resumed session from before workers had worktrees is told not to push", () => {
@@ -432,7 +459,7 @@ test("card_done during a quit doesn't report a failed landing; the next start de
     land: async () => ({ ok: false, reason: "interrupted", message: "The app quit while landing." }),
   });
   expect(await tools.card_done({ summary: "Done" })).toBe("The app quit while landing.");
-  expect(board.doc.cards.c1!.description).not.toContain("Landing failed");
+  expect(notes(board.doc.cards.c1!)).not.toContain("Landing failed");
   expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).not.toContain("c1");
 });
 
@@ -670,7 +697,7 @@ test("a conflicting landing goes back to the worker with the files to rebase, up
     expect(reply).toContain(`attempt ${attempt} of 3`);
     expect(runtime.question(session.id)).toBeNull();
   }
-  expect(board.doc.cards.c1!.description).toContain("Given back to the worker to rebase and resolve (attempt 3 of 3)");
+  expect(notes(board.doc.cards.c1!)).toContain("Given back to the worker to rebase and resolve (attempt 3 of 3)");
   expect(news[0]).toBe("its commit didn't land (rebasing onto main conflicts in a.txt); given back to its worker to fix (attempt 1 of 3)");
 
   // The fourth time, the user is asked.
@@ -731,7 +758,7 @@ test("retryLanding has the worker rebase and land again, counting toward the cap
   expect(await workers.retryLanding("p1", "c1")).toContain("attempt 3 of 3");
   expect(sent.at(-1)).toContain("conflicts in a.txt");
   expect(sent.at(-1)).toContain("git rebase main");
-  expect(board.doc.cards.c1!.description).toContain("Landing retried");
+  expect(notes(board.doc.cards.c1!)).toContain("Landing retried");
   await settle();
 
   // Out of tries: the user decides.

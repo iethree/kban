@@ -9,7 +9,7 @@ import { SessionStore } from "../src/main/agents/store";
 import { CardWorkers } from "../src/main/agents/workers";
 import { Supervisor } from "../src/main/agents/supervisor";
 import { autoApproved } from "./auto-approve";
-import { Director, DIRECTOR_PROJECT_ID, DIRECTOR_TOOL_NAMES, type DirectorToolHandlers } from "../src/main/agents/director";
+import { Director, DIRECTOR_PROJECT_ID, DIRECTOR_RULES, DIRECTOR_TOOL_NAMES, type DirectorToolHandlers } from "../src/main/agents/director";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
@@ -84,6 +84,7 @@ test("the Director runs outside any project, with only its own tools", async () 
   expect(calls[0]!.options.tools).toEqual([]);
   expect(await autoApproved(calls[0]!.options, [...DIRECTOR_TOOL_NAMES, "Bash"])).toEqual(DIRECTOR_TOOL_NAMES);
   expect(Object.keys(calls[0]!.options.mcpServers!)).toEqual(["kban_director"]);
+  expect(DIRECTOR_RULES).toContain("A card's description holds only the task's requirements.");
 });
 
 test("card tools find projects by title and cards by number", async () => {

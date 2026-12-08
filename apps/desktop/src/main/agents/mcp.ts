@@ -13,12 +13,12 @@ export function boardMcpServer(sdk: typeof Sdk, handlers: BoardToolHandlers) {
     name: "kban",
     version: "1.0.0",
     tools: [
-      tool("card_log", "Append a progress note to your card on the kban board.", { text: z.string().min(1).max(4000) }, async (args) =>
+      tool("card_log", "Post a progress note as a comment on your card on the kban board.", { text: z.string().min(1).max(4000) }, async (args) =>
         text(await handlers.card_log(args)),
       ),
       tool(
         "card_done",
-        "Finish your card: log a short summary (include the commit hash) and move it to the done column. Call this once, after committing.",
+        "Finish your card: comment a short summary (include the commit hash, if any) and move it to the done column. Call this once, after committing; a card that changes no files needs no commit.",
         { summary: z.string().min(1).max(4000) },
         async (args) => text(await handlers.card_done(args)),
       ),
@@ -36,7 +36,7 @@ export function boardMcpServer(sdk: typeof Sdk, handlers: BoardToolHandlers) {
       ),
       tool(
         "request_human",
-        "Ask the user something only they can decide. The question goes on the card and in the app; end your turn after calling this.",
+        "Ask the user something only they can decide. The question goes on the card as a comment and in the app; end your turn after calling this.",
         { question: z.string().min(1).max(4000) },
         async (args) => text(await handlers.request_human(args)),
       ),
@@ -89,7 +89,7 @@ export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHan
       ),
       tool(
         "card_update",
-        "Change a card's title, description, priority or size, or move it to another column, named as on the board. The description replaces the old one. Refused for cards claimed by someone else, and for moves to done or cancelled.",
+        "Change a card's title, description, priority or size, or move it to another column, named as on the board. The description replaces the old one and holds only what the task requires: put notes, answers and outcomes in card_comment. Refused for cards claimed by someone else, and for moves to done or cancelled.",
         { card, title: z.string().max(200).optional(), description: z.string().max(20000).optional(), priority, size, column: z.string().min(1).optional() },
         async (args) => text(await handlers.card_update(args)),
       ),
@@ -134,7 +134,7 @@ export function directorMcpServer(sdk: typeof Sdk, handlers: DirectorToolHandler
       ),
       tool(
         "card_update",
-        "Change a card's title, description, priority or size. The description replaces the old one.",
+        "Change a card's title, description, priority or size. The description replaces the old one and holds only what the task requires, not notes or outcomes.",
         { project, card, title: z.string().max(200).optional(), description: z.string().max(20000).optional(), priority, size },
         async (args) => text(await handlers.card_update(args)),
       ),

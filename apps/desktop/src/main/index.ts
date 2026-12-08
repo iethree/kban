@@ -24,7 +24,7 @@ import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents
 import { Supervisor } from "./agents/supervisor";
 import { Director, DIRECTOR_PROJECT_ID } from "./agents/director";
 import { projectOverview } from "./overview";
-import { inputNeededOps, spendLabel, staleInputNeededOps, staleRunOps } from "./attention";
+import { leftoverInputNeededOps, spendLabel, staleRunOps } from "./attention";
 import { appIconPng } from "./icon";
 import { Presence } from "./presence";
 import { availableUpdate, checkForUpdates, startUpdateChecks } from "./updater";
@@ -359,12 +359,6 @@ app.whenReady().then(async () => {
   runtime.on((event) => broadcast("agent:event", event));
   const statuses = new AgentStatuses({ runtime, sessions });
   statuses.on((status) => broadcast("agent:status", status));
-  // A card whose worker waits on a question for the user carries the input-needed label until it's answered.
-  statuses.on((next, prev) => {
-    if (!next.cardId || boards.status(next.projectId) !== "open") return;
-    const doc = boards.open(next.projectId).doc;
-    if (doc) for (const op of inputNeededOps(doc, next, prev)) boards.dispatch(next.projectId, op);
-  });
   const failure = (err: unknown) => {
     if (err instanceof RuntimeError) return { ok: false as const, error: err.message };
     console.error(err);
@@ -635,7 +629,7 @@ app.whenReady().then(async () => {
     workers.boardOnline(projectId);
     const stale = [
       ...staleRunOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id)),
-      ...staleInputNeededOps(doc, machine, (id) => sessions.get(id), (id) => runtime.isLive(id)),
+      ...leftoverInputNeededOps(doc, machine),
     ];
     for (const op of stale) boards.dispatch(projectId, op);
     // Worktrees left by cards finished or deleted while the app wasn't watching.
