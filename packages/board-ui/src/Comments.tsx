@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Trash2, UserRound } from "lucide-react";
+import { Bot, Pencil, Trash2, UserRound } from "lucide-react";
 import { unreadComments } from "@kban/shared/reducer";
 import { LIMITS, type Card, type Comment, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
@@ -50,6 +50,7 @@ export function CardComments({
               key={c.id}
               comment={c}
               fresh={fresh.has(c.id)}
+              onEdit={readOnly ? undefined : (text) => dispatch({ type: "editComment", id: card.id, commentId: c.id, text })}
               onDelete={readOnly ? undefined : () => dispatch({ type: "deleteComment", id: card.id, commentId: c.id })}
             />
           ))}
@@ -66,8 +67,20 @@ export function CardComments({
   );
 }
 
-function CommentItem({ comment: c, fresh, onDelete }: { comment: Comment; fresh: boolean; onDelete?: () => void }) {
+function CommentItem({
+  comment: c,
+  fresh,
+  onEdit,
+  onDelete,
+}: {
+  comment: Comment;
+  fresh: boolean;
+  onEdit?: (text: string) => void;
+  onDelete?: () => void;
+}) {
   const [confirm, setConfirm] = useState(false);
+  // The text being edited, or null when the comment is just shown.
+  const [draft, setDraft] = useState<string | null>(null);
   useEffect(() => {
     if (!confirm) return;
     const t = setTimeout(() => setConfirm(false), 3000);
@@ -88,27 +101,105 @@ function CommentItem({ comment: c, fresh, onDelete }: { comment: Comment; fresh:
         <time className="comment-time" dateTime={new Date(c.createdAt).toISOString()} title={new Date(c.createdAt).toLocaleString()}>
           {timeAgo(c.createdAt)}
         </time>
+        {c.editedAt !== undefined && (
+          <span className="comment-edited" title={`Edited ${new Date(c.editedAt).toLocaleString()}`}>
+            edited
+          </span>
+        )}
         {fresh && <span className="comment-new">new</span>}
         {unreadByAgent && (
           <span className="comment-status" title="No agent has read this yet">
             Not read by an agent
           </span>
         )}
-        {onDelete && (
-          <button
-            type="button"
-            className={`icon-btn comment-delete${confirm ? " is-confirm" : ""}`}
-            aria-label={confirm ? "Click again to delete the comment" : "Delete comment"}
-            title={confirm ? "Click again to delete" : "Delete comment"}
-            onClick={() => (confirm ? onDelete() : setConfirm(true))}
-          >
-            <Trash2 size={13} />
-          </button>
+        {draft === null && (onEdit || onDelete) && (
+          <span className="comment-tools">
+            {onEdit && (
+              <button type="button" className="icon-btn comment-tool comment-edit" aria-label="Edit comment" title="Edit comment" onClick={() => setDraft(c.text)}>
+                <Pencil size={13} />
+              </button>
+            )}
+            {onDelete && (
+              <button
+                type="button"
+                className={`icon-btn comment-tool comment-delete${confirm ? " is-confirm" : ""}`}
+                aria-label={confirm ? "Click again to delete the comment" : "Delete comment"}
+                title={confirm ? "Click again to delete" : "Delete comment"}
+                onClick={() => (confirm ? onDelete() : setConfirm(true))}
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+          </span>
         )}
       </div>
-      {/* Rendered through renderMarkdown, which sanitises the HTML. */}
-      <Markdown source={c.text} className="comment-body" />
+      {draft !== null && onEdit ? (
+        <CommentEditor
+          text={draft}
+          onChange={setDraft}
+          onCancel={() => setDraft(null)}
+          onSave={() => {
+            const text = draft.trim();
+            if (!text) return;
+            if (text !== c.text) onEdit(text);
+            setDraft(null);
+          }}
+        />
+      ) : (
+        // Rendered through renderMarkdown, which sanitises the HTML.
+        <Markdown source={c.text} className="comment-body" />
+      )}
     </li>
+  );
+}
+
+/** A comment's text being edited in place: Save (or ⌘/Ctrl+Enter) keeps it, Cancel (or Escape) drops the change. */
+function CommentEditor({ text, onChange, onSave, onCancel }: { text: string; onChange: (text: string) => void; onSave: () => void; onCancel: () => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useAutosize(ref, text);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  return (
+    <form
+      className="comment-editor"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSave();
+      }}
+    >
+      <textarea
+        ref={ref}
+        rows={2}
+        className="comment-input"
+        aria-label="Edit comment"
+        maxLength={LIMITS.comment}
+        value={text}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            onSave();
+          } else if (e.key === "Escape") {
+            // Cancels the edit, not the card dialog around it.
+            e.preventDefault();
+            e.stopPropagation();
+            onCancel();
+          }
+        }}
+      />
+      <div className="comment-actions">
+        <button type="button" className="btn btn-sm" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="btn btn-sm btn-primary" disabled={!text.trim()}>
+          Save
+        </button>
+      </div>
+    </form>
   );
 }
 

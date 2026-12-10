@@ -163,6 +163,7 @@ describe("comments", () => {
     expect(formatComment(comments[0]!)).toBe("2026-10-17 09:30 UTC  Ryan (person, unread)\n  Use the v2 API\n  and add tests\n");
     expect(formatComment(comments[1]!)).toBe("2026-10-17 09:30 UTC  claude (agent)\n  On it\n");
     expect(formatComment(comments[2]!)).toBe("2026-10-17 09:30 UTC  someone (person)\n  Thanks\n");
+    expect(formatComment({ ...comments[0]!, editedAt: at })).toBe("2026-10-17 09:30 UTC  Ryan (person, edited, unread)\n  Use the v2 API\n  and add tests\n");
   });
 
   test("the board line and card show unread comments from people", async () => {

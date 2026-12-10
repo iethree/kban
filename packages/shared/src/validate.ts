@@ -52,12 +52,14 @@ function cleanComments(v: unknown, now: number): Comment[] {
     if (seen.has(commentId)) commentId = newId();
     seen.add(commentId);
     const readAt = num(raw.readAt);
+    const editedAt = num(raw.editedAt);
     out.push({
       id: commentId,
       author: str(raw.author, LIMITS.assignee)?.trim() ?? "",
       by: commentBy(raw.by) ?? "user",
       text,
       createdAt: num(raw.createdAt) ?? now,
+      ...(editedAt === undefined ? {} : { editedAt }),
       ...(readAt === undefined ? {} : { readAt }),
     });
   }
@@ -260,6 +262,12 @@ export function sanitizeOp(raw: unknown): Op | null {
       const cardId = id(raw.id);
       if (!cardId) return null;
       return { type: "readComments", id: cardId, by: commentBy(raw.by) ?? "user" };
+    }
+    case "editComment": {
+      const cardId = id(raw.id);
+      const commentId = id(raw.commentId);
+      const text = str(raw.text, LIMITS.comment);
+      return cardId && commentId && text?.trim() ? { type: "editComment", id: cardId, commentId, text } : null;
     }
     case "deleteComment": {
       const cardId = id(raw.id);

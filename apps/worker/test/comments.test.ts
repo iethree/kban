@@ -56,6 +56,19 @@ describe("comments", () => {
     expect((await firstCard(p)).comments[1].readAt).toBeNumber();
   });
 
+  test("an agent can edit a comment over HTTP by card number; it's marked edited and unread again", async () => {
+    const p = await project();
+    await p.ops({ type: "addComment", id: 1, comment: { id: "k1", text: "Tests failing" } });
+    const res = await p.ops({ type: "editComment", id: "#1", commentId: "k1", text: "Tests passing" });
+    expect(res.status).toBe(200);
+    expect(res.body.results[0]).toMatchObject({ type: "editComment", number: 1, changed: true });
+    const [comment] = (await firstCard(p)).comments;
+    expect(comment).toMatchObject({ id: "k1", by: "agent", text: "Tests passing" });
+    expect(comment.editedAt).toBeNumber();
+    // Editing isn't a new comment, so the feed keeps only the original.
+    expect((await p.get("activity")).body.entries.filter((e: { kind: string }) => e.kind === "card.commented")).toHaveLength(1);
+  });
+
   test("the desktop app's agents can comment as agents over the socket", async () => {
     const p = await project();
     const ws = await p.connect();

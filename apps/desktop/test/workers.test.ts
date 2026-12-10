@@ -10,7 +10,7 @@ import { migrate } from "../src/main/db";
 import { AgentRuntime, type QueryFn } from "../src/main/agents/runtime";
 import { SessionStore } from "../src/main/agents/store";
 import { autoApproved, preToolUse } from "./auto-approve";
-import { BOARD_TOOL_NAMES, boardTools, CardWorkers, workerRules, type BoardToolHandlers, type WorkerDeps } from "../src/main/agents/workers";
+import { BOARD_TOOL_NAMES, boardTools, CardWorkers, workerPrompt, workerRules, type BoardToolHandlers, type WorkerDeps } from "../src/main/agents/workers";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { makeRepo, sh } from "./git-repo";
 import { Worktrees } from "../src/main/agents/worktrees";
@@ -154,6 +154,79 @@ test("card_done lands the commit, logs the summary and moves the card to done", 
   expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c1");
   expect(board.doc.cards.c1!.comments!.at(-1)).toMatchObject({ author: "claude", by: "agent", text: "**Done:** Fixed in abc123\n\nLanded abc1234." });
   expect(board.doc.cards.c1!.description).toBe("It loops.");
+});
+
+test("the first message holds the card and every comment on it, and marks people's comments read", async () => {
+  const { workers, board } = setup();
+  const at = Date.UTC(2026, 11, 10, 14, 3);
+  const comment = (id: string, author: string, by: "user" | "agent", text: string) =>
+    board.access.dispatch("p1", { type: "addComment", id: "c1", comment: { id, author, by, text } });
+  comment("k1", "Ryan", "user", "Use the v2 API\nand add tests");
+  comment("k2", "claude", "agent", "Earlier run: started on it");
+  comment("k3", "", "user", "Also the logout page");
+  board.access.dispatch("p1", { type: "editComment", id: "c1", commentId: "k3", text: "Also the logout page, please" });
+  const card = { ...board.doc.cards.c1!, comments: board.doc.cards.c1!.comments!.map((c) => ({ ...c, createdAt: at })) };
+
+  expect(workerPrompt(card, "Demo")).toBe(
+    [
+      'Work on card #1 on the kban board "Demo".',
+      "",
+      "# Fix login",
+      "",
+      "It loops.",
+      "",
+      "# Comments (3, oldest first)",
+      "",
+      "Read them all before you start: they can add to or change what the card asks.",
+      "",
+      "Ryan (person, 2026-12-10 14:03 UTC):\n  Use the v2 API\n  and add tests",
+      "",
+      "claude (agent, 2026-12-10 14:03 UTC):\n  Earlier run: started on it",
+      "",
+      "someone (person, 2026-12-10 14:03 UTC, edited):\n  Also the logout page, please",
+    ].join("\n"),
+  );
+  expect(workerPrompt({ ...card, comments: undefined }, "Demo")).not.toContain("# Comments");
+
+  await workers.start("p1", "c1");
+  await settle();
+  expect(board.ops).toContainEqual({ type: "readComments", id: "c1", by: "agent" });
+  expect(board.doc.cards.c1!.comments!.filter((c) => c.by === "user").every((c) => c.readAt !== undefined)).toBe(true);
+});
+
+test("card_done gives back people's comments that are new or edited since the worker read them, then finishes", async () => {
+  const landed: string[] = [];
+  const land: WorkerDeps["land"] = async (_repo, w) => {
+    landed.push(w.branch);
+    return { ok: true, commit: "abc1234def", commits: 1, pushed: false };
+  };
+  const { workers, board, allHandlers } = setup(undefined, undefined, undefined, land);
+  board.access.dispatch("p1", { type: "addComment", id: "c1", comment: { id: "k1", author: "Ryan", by: "user", text: "Use v1" } });
+  await workers.start("p1", "c1");
+  await settle();
+  const tools = allHandlers[0]!;
+
+  // The worker's own notes and other agents' comments don't hold it up.
+  await tools.card_log({ text: "Halfway" });
+  board.access.dispatch("p1", { type: "addComment", id: "c1", comment: { id: "k2", author: "supervisor", by: "agent", text: "FYI" } });
+  // A person changes their mind, and adds another comment.
+  board.access.dispatch("p1", { type: "editComment", id: "c1", commentId: "k1", text: "Use v2, not v1" });
+  board.access.dispatch("p1", { type: "addComment", id: "c1", comment: { id: "k3", author: "Sam", by: "user", text: "And keep the old route" } });
+
+  const reply = await tools.card_done({ summary: "Done" });
+  expect(reply).toStartWith("Not finished yet: 2 comments on your card are new or edited since you last read them.");
+  expect(reply).toContain("Ryan (person, ");
+  expect(reply).toContain(", edited):\n  Use v2, not v1");
+  expect(reply).toContain("Sam (person, ");
+  expect(reply).toContain("  And keep the old route");
+  expect(reply).not.toContain("FYI");
+  expect(reply).toContain("call card_done again");
+  expect(landed).toEqual([]);
+  expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).not.toContain("c1");
+
+  // Read now, so the next call finishes.
+  expect(await tools.card_done({ summary: "Done, on v2" })).toContain("Moved #1");
+  expect(landed).toEqual(["kban/1-fix-login"]);
 });
 
 test("card_follow_up adds a to-do card assigned to the user and notes it on the worker's card", async () => {
@@ -308,6 +381,7 @@ test("won't start more workers than the project allows", async () => {
 test("workers are told their notes are comments and the description is only the task", () => {
   const rules = workerRules(DEFAULT_PROJECT_SETTINGS, null);
   expect(rules).toContain("Both post comments on the card. Never edit the card's description: it holds only the task's requirements.");
+  expect(rules).toContain("Read the card's comments, in the first message, before you start");
 });
 
 test("a resumed session from before workers had worktrees is told not to push", () => {

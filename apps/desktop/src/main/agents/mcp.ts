@@ -18,7 +18,7 @@ export function boardMcpServer(sdk: typeof Sdk, handlers: BoardToolHandlers) {
       ),
       tool(
         "card_done",
-        "Finish your card: comment a short summary (include the commit hash, if any) and move it to the done column. Call this once, after committing; a card that changes no files needs no commit.",
+        "Finish your card: comment a short summary (include the commit hash, if any) and move it to the done column. Call this once, after committing; a card that changes no files needs no commit. If people commented on the card (or edited a comment) since you last read it, it returns those comments instead of finishing: act on them, then call it again.",
         { summary: z.string().min(1).max(4000) },
         async (args) => text(await handlers.card_done(args)),
       ),

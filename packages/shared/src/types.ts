@@ -32,10 +32,10 @@ export const RUN_STALE_MS = 5 * 60_000;
 export const isRunStale = (run: CardRun, now: number) => now - run.updatedAt > RUN_STALE_MS;
 
 /**
- * A comment on a card, from a person ("user") or an agent. Comments can't be edited, only deleted.
+ * A comment on a card, from a person ("user") or an agent. Comments can be edited and deleted.
  * `readAt` is when the other side read it: an agent for a person's comment, a person for an
  * agent's. Unread comments are how a person's input reaches an agent and an agent's update
- * reaches a person.
+ * reaches a person. Editing a comment makes it unread again, so the other side sees the new text.
  */
 export interface Comment {
   id: string;
@@ -44,6 +44,8 @@ export interface Comment {
   by: "user" | "agent";
   text: string;
   createdAt: number;
+  /** When its text last changed; missing on comments never edited. */
+  editedAt?: number;
   readAt?: number;
 }
 
@@ -142,6 +144,8 @@ export type Op =
   | { type: "addComment"; id: string; comment: Pick<Comment, "id" | "author" | "by" | "text"> }
   /** Marks every unread comment on the card that `by`'s side didn't write as read. */
   | { type: "readComments"; id: string; by: Comment["by"] }
+  /** Replaces a comment's text. It keeps its author; it's marked edited and unread again. */
+  | { type: "editComment"; id: string; commentId: string; text: string }
   | { type: "deleteComment"; id: string; commentId: string }
   | { type: "addDocument"; document: { id: string } & DocumentFields }
   | { type: "updateDocument"; id: string; patch: Partial<DocumentFields> }

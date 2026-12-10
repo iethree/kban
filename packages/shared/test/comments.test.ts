@@ -57,6 +57,22 @@ describe("comment ops", () => {
     expect(applyOp(none, { type: "deleteComment", id: "c1", commentId: "k2" }, 9)).toBe(none);
   });
 
+  test("editComment replaces the text, marks it edited and unread again, and ignores no-ops", () => {
+    const doc = run([comment("k1", "user", "Use v1"), comment("k2", "agent"), { type: "readComments", id: "c1", by: "agent" }], base);
+    expect(doc.cards.c1!.comments![0]!.readAt).toBe(1002);
+    const edited = applyOp(doc, { type: "editComment", id: "c1", commentId: "k1", text: "Use v2" }, 5000);
+    expect(edited.cards.c1!.comments![0]).toEqual({ id: "k1", author: "Ryan", by: "user", text: "Use v2", createdAt: 1000, editedAt: 5000 });
+    expect(edited.cards.c1!.comments![1]).toEqual(doc.cards.c1!.comments![1]!);
+    expect(edited.cards.c1!.updatedAt).toBe(5000);
+    // An agent that read the old text has to read the new one.
+    expect(unreadComments(edited.cards.c1!, "agent").map((c) => c.id)).toEqual(["k1"]);
+
+    expect(applyOp(edited, { type: "editComment", id: "c1", commentId: "k1", text: "Use v2" }, 6000)).toBe(edited);
+    expect(applyOp(edited, { type: "editComment", id: "c1", commentId: "k1", text: "  " }, 6000)).toBe(edited);
+    expect(applyOp(edited, { type: "editComment", id: "c1", commentId: "nope", text: "x" }, 6000)).toBe(edited);
+    expect(applyOp(edited, { type: "editComment", id: "nope", commentId: "k1", text: "x" }, 6000)).toBe(edited);
+  });
+
   test("only adding a comment appears in the activity feed", () => {
     const added = run([comment("k1", "user", "Please use **v2**")], base);
     expect(describeOp(base, added, comment("k1", "user", "Please use **v2**"))).toEqual([
@@ -66,6 +82,8 @@ describe("comment ops", () => {
     expect(describeOp(added, applyOp(added, read, 9), read)).toEqual([]);
     const del: Op = { type: "deleteComment", id: "c1", commentId: "k1" };
     expect(describeOp(added, applyOp(added, del, 9), del)).toEqual([]);
+    const edit: Op = { type: "editComment", id: "c1", commentId: "k1", text: "Use v3" };
+    expect(describeOp(added, applyOp(added, edit, 9), edit)).toEqual([]);
   });
 });
 
@@ -82,10 +100,18 @@ describe("validating comments", () => {
     expect(sanitizeOp({ type: "readComments", id: "c1", by: "agent" })).toEqual({ type: "readComments", id: "c1", by: "agent" });
     expect(sanitizeOp({ type: "readComments", id: "c1" })).toEqual({ type: "readComments", id: "c1", by: "user" });
     expect(sanitizeOp({ type: "deleteComment", id: "c1" })).toBeNull();
+    expect(sanitizeOp({ type: "editComment", id: "c1", commentId: "k1", text: "new", by: "agent" })).toEqual({ type: "editComment", id: "c1", commentId: "k1", text: "new" });
+    expect(sanitizeOp({ type: "editComment", id: "c1", commentId: "k1", text: " " })).toBeNull();
+    expect(sanitizeOp({ type: "editComment", id: "c1", text: "new" })).toBeNull();
+    expect((sanitizeOp({ type: "editComment", id: "c1", commentId: "k1", text: "x".repeat(LIMITS.comment + 5) }) as any).text).toHaveLength(LIMITS.comment);
   });
 
   test("export and import keep comments and drop malformed ones", () => {
-    const doc = run([comment("k1", "user"), comment("k2", "agent"), { type: "readComments", id: "c1", by: "agent" }], base);
+    const doc = run(
+      [comment("k1", "user"), comment("k2", "agent"), { type: "readComments", id: "c1", by: "agent" }, { type: "editComment", id: "c1", commentId: "k2", text: "edited" }],
+      base,
+    );
+    expect(doc.cards.c1!.comments![1]!.editedAt).toBe(1003);
     const back = importDoc(JSON.parse(JSON.stringify(exportDoc(doc))));
     expect(back.cards.c1!.comments).toEqual(doc.cards.c1!.comments);
 

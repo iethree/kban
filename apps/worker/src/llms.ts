@@ -91,6 +91,7 @@ existing ones ignoring case. Descriptions are Markdown.
 {"type": "claimCard", "id": 12, "assignee": "claude"}
 {"type": "addComment", "id": 12, "comment": {"author": "claude", "text": "Tests written, 2 failing"}}
 {"type": "readComments", "id": 12}
+{"type": "editComment", "id": 12, "commentId": "COMMENT_ID", "text": "Tests written, all passing"}
 {"type": "deleteComment", "id": 12, "commentId": "COMMENT_ID"}
 {"type": "appendToCard", "id": 12, "text": "Also handle the empty state."}
 {"type": "moveCard", "id": 12, "column": "In progress", "index": 0}
@@ -109,7 +110,8 @@ existing ones ignoring case. Descriptions are Markdown.
   \`"agent"\` for one sent through this API. A person's comment with no \`readAt\` is unread: it's input for
   whoever works on the card. Read it, then send \`readComments\` to mark every person's comment on the card read
   (it doesn't touch the card's \`updatedAt\`). \`addComment\`: \`author\` is your name, \`comment.id\` optional
-  (generated). Comments can't be edited, only deleted.
+  (generated). \`editComment\` replaces a comment's text (fix your own; leave other people's alone): the comment gets an
+  \`editedAt\` and loses its \`readAt\`, so an edited comment from a person is unread again and needs reading like a new one.
 - \`appendToCard\` adds a paragraph to the end of the description without touching the rest, so it can't
   overwrite someone else's edits. A description holds only the task's requirements: use \`appendToCard\` to add a
   requirement, and \`addComment\` for progress notes, questions, answers and outcomes.

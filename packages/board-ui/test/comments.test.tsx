@@ -139,3 +139,50 @@ test("an app can keep the name itself, e.g. the desktop app's settings", () => {
   expect(saved).toEqual(["Ryan L"]);
   expect(localStorage.getItem("kban:comment-name")).toBe("Browser name");
 });
+
+test("a comment can be edited in place: Save sends the new text, Escape and Cancel drop it", () => {
+  const ops: Op[] = [];
+  const el = mount(<CardComments card={card([c("k1", "user", "Use v1", 5)])} dispatch={(op) => ops.push(op)} />);
+  const startEdit = () => act(() => void el.querySelector<HTMLButtonElement>(".comment-edit")!.click());
+  const editor = () => el.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit comment"]');
+
+  startEdit();
+  expect(editor()!.value).toBe("Use v1");
+  expect(el.querySelector(".comment-body")).toBeNull();
+  setValue(editor()!, "  Use **v2** ");
+  act(() => void editor()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })));
+  expect(ops).toEqual([{ type: "editComment", id: "c1", commentId: "k1", text: "Use **v2**" }]);
+  expect(editor()).toBeNull();
+
+  // Escape cancels without closing anything around it.
+  startEdit();
+  setValue(editor()!, "never mind");
+  const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  let reachedOutside = false;
+  const outside = () => (reachedOutside = true);
+  document.addEventListener("keydown", outside);
+  act(() => void editor()!.dispatchEvent(esc));
+  document.removeEventListener("keydown", outside);
+  expect([editor(), reachedOutside, esc.defaultPrevented]).toEqual([null, false, true]);
+
+  // Unchanged text sends nothing; Cancel drops the change.
+  startEdit();
+  act(() => void el.querySelector<HTMLButtonElement>(".comment-editor .btn-primary")!.click());
+  startEdit();
+  setValue(editor()!, "something else");
+  act(() => void [...el.querySelectorAll<HTMLButtonElement>(".comment-editor button")].find((b) => b.textContent === "Cancel")!.click());
+  expect(ops).toHaveLength(1);
+  expect(el.querySelector(".comment-body")!.textContent!.trim()).toBe("Use v1");
+});
+
+test("an edited comment says so, and viewers without a key can't edit", () => {
+  const edited = { ...c("k1", "agent", "Done", 5), editedAt: 10 };
+  const el = mount(<CardComments card={card([edited])} dispatch={() => {}} />);
+  expect(el.querySelector(".comment-edited")!.textContent).toBe("edited");
+  const viewer = mount(
+    <ReadOnlyContext.Provider value={true}>
+      <CardComments card={card([edited])} dispatch={() => {}} />
+    </ReadOnlyContext.Provider>,
+  );
+  expect(viewer.querySelector(".comment-edit")).toBeNull();
+});

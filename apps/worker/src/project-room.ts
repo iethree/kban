@@ -817,6 +817,7 @@ const CARD_OPS = new Set([
   "setCardRun",
   "addComment",
   "readComments",
+  "editComment",
   "deleteComment",
 ]);
 

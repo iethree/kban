@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import type { Card, Doc, Op } from "@kban/shared/types";
+import { unreadComments } from "@kban/shared/reducer";
+import type { Card, Comment, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
 import { doneColumnOf, progressColumnOf, todoColumnOf } from "@kban/shared/workflow";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
@@ -356,6 +357,8 @@ export class CardWorkers {
       });
 
       const wiring = this.wiring(project, cardId, worktree, settings, options.extraInstructions);
+      // The card as it is now, not when the start was planned: comments may have come while the worktree was made.
+      const latest = deps.board.doc(projectId)?.cards[cardId] ?? card;
       let session: SessionRecord;
       try {
         session = deps.runtime.start({
@@ -365,7 +368,7 @@ export class CardWorkers {
           cwd: worktree.path,
           title: `#${card.number} ${card.title}`,
           settings,
-          prompt: workerPrompt(card, doc.title),
+          prompt: workerPrompt(latest, doc.title),
           ...wiring.options,
         });
       } catch (err) {
@@ -374,6 +377,8 @@ export class CardWorkers {
         await this.serially(projectId, () => trees.discard({ ...worktree, checkedOut: true })).catch(() => {});
         throw err;
       }
+      // The first message holds every comment on the card, so the worker has read people's comments.
+      if (unreadComments(latest, "agent").length) deps.board.dispatch(projectId, { type: "readComments", id: cardId, by: "agent" });
       // Claimed only once the worker has started: a start that fails (budget, no Claude Code) leaves the card as it was.
       const progress = progressColumnOf(doc.columns);
       deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
@@ -685,7 +690,14 @@ export function boardTools(
       let summary = given;
       if (!board.online(projectId)) return offline;
       const doc = board.doc(projectId);
-      if (!doc || !card()) return "The card isn't on the board any more.";
+      const current = card();
+      if (!doc || !current) return "The card isn't on the board any more.";
+      // People's comments added or edited since the worker last read them come first: they may change the task.
+      const unread = unreadComments(current, "agent");
+      if (unread.length) {
+        board.dispatch(projectId, { type: "readComments", id: cardId, by: "agent" });
+        return newCommentsMessage(unread);
+      }
       if (ctx.land) {
         const landed = await ctx.land();
         // The app is quitting; the landing is finished or undone when it opens again, and this worker resumed.
@@ -774,14 +786,39 @@ export function landingRetryMessage(result: LandFailure, target: string, attempt
   return `Your commit didn't land: ${result.message}\nPut it right here in your worktree, then call card_done again ${tries}.`;
 }
 
-/** The first message: the card itself. */
+/** One comment for an agent to read: "Ryan (person, 2026-12-10 14:03 UTC, edited):", then its text indented. */
+export function formatCommentForAgent(c: Comment): string {
+  const who = c.author || (c.by === "agent" ? "an agent" : "someone");
+  const when = `${new Date(c.createdAt).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const tags = [c.by === "agent" ? "agent" : "person", when, c.editedAt === undefined ? "" : "edited"].filter(Boolean).join(", ");
+  const body = c.text.trim().split("\n").map((line) => `  ${line}`).join("\n");
+  return `${who} (${tags}):\n${body}`;
+}
+
+/** What card_done says instead of finishing when people commented (or edited a comment) since the worker last read them. */
+export function newCommentsMessage(comments: Comment[]): string {
+  const n = comments.length;
+  return [
+    `Not finished yet: ${n === 1 ? "a comment on your card is" : `${n} comments on your card are`} new or edited since you last read them. Read ${n === 1 ? "it" : "them"} now:`,
+    "",
+    ...comments.map(formatCommentForAgent),
+    "",
+    "If they change what the card asks, do that first (and amend your commit). If one asks a question, answer it with card_log. Then call card_done again.",
+  ].join("\n");
+}
+
+/** The first message: the card itself, and every comment on it, oldest first. */
 export function workerPrompt(card: Card, boardTitle: string): string {
+  const comments = card.comments ?? [];
   return [
     `Work on card #${card.number} on the kban board "${boardTitle}".`,
     "",
     `# ${card.title || "(untitled)"}`,
     "",
     card.description.trim() || "(No description.)",
+    ...(comments.length
+      ? ["", `# Comments (${comments.length}, oldest first)`, "", "Read them all before you start: they can add to or change what the card asks.", "", comments.map(formatCommentForAgent).join("\n\n")]
+      : []),
   ].join("\n");
 }
 
@@ -804,6 +841,7 @@ export function workerRules(settings: ProjectSettings, worktree: Worktree | null
       ? `- You're in a git worktree on branch ${worktree.branch}, made for this card. Commit there. Don't merge or push, and don't rebase unless card_done or the supervisor asks you to: when you call card_done, the app rebases your commit onto ${worktree.target}, ${settings.testCommand ? "runs the tests, " : ""}and lands it. If that conflicts, card_done gives it back to you with the files to resolve: rebase your own branch then, never ${worktree.target}.`
       : "- Commit on the branch that's checked out. Don't push, merge or rebase.",
     worktree?.reused ? reusedNote(worktree) : "",
+    "- Read the card's comments, in the first message, before you start: people add details, answers and changes there. Before card_done finishes the card, it checks for comments from people that are new or edited since, and gives them back to you to act on first.",
     "- Use the card_log tool for notable progress or decisions, and card_done with a short summary (include the commit hash, if you made one) when you've finished. Both post comments on the card. Never edit the card's description: it holds only the task's requirements.",
     "- If the change needs something from the user after it lands that you can't do yourself (deploying, a release, setting a secret, running a migration against a real database, a manual check), call card_follow_up to make a card for it, assigned to them, saying exactly what to do and why. Mention the new card in your card_done summary. Don't make follow-up cards for work you could do yourself.",
     "- If you're blocked or need a decision, use ask_supervisor, or request_human for things only the user can decide, then end your turn.",

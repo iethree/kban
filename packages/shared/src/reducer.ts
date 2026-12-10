@@ -236,6 +236,17 @@ export function applyOp(doc: Doc, op: Op, now: number): Doc {
       return { ...doc, cards: { ...doc.cards, [op.id]: { ...card, comments } } };
     }
 
+    case "editComment": {
+      const card = doc.cards[op.id];
+      const old = card?.comments?.find((c) => c.id === op.commentId);
+      const text = op.text.slice(0, LIMITS.comment);
+      if (!card || !old || !text.trim() || text === old.text) return doc;
+      // Unread again: whoever read the old text hasn't read this one.
+      const { readAt: _, ...rest } = old;
+      const comments = card.comments!.map((c) => (c.id === op.commentId ? { ...rest, text, editedAt: now } : c));
+      return touch({ cards: { ...doc.cards, [op.id]: { ...card, comments, updatedAt: now } } });
+    }
+
     case "deleteComment": {
       const card = doc.cards[op.id];
       if (!card?.comments?.some((c) => c.id === op.commentId)) return doc;

@@ -179,8 +179,9 @@ export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
     case "setColumnIcon":
     case "setLabelColor":
     case "guessColumnIcon":
-    // Reading and removing comments are housekeeping; the comment itself was recorded when it was added.
+    // Reading, editing and removing comments are housekeeping; the comment itself was recorded when it was added.
     case "readComments":
+    case "editComment":
     case "deleteComment":
     // Run status changes every few minutes while an agent works; the card's own notes say what happened.
     case "setCardRun":

@@ -229,11 +229,11 @@ export function formatCard(card: BoardCard, ref: ProjectRef, projectTitle: strin
 
 /**
  * A comment with a header line: "2026-10-15 14:03 UTC  ryan (person, unread)", then its text indented.
- * "unread" marks a person's comment no agent has marked read.
+ * "edited" marks a comment whose text changed after it was posted; "unread" a person's comment no agent has marked read.
  */
 export function formatComment(c: Comment, s: Style = plain): string {
   const who = c.author || (c.by === "agent" ? "an agent" : "someone");
-  const tags = [c.by === "agent" ? "agent" : "person", c.by === "user" && c.readAt === undefined ? "unread" : ""].filter(Boolean);
+  const tags = [c.by === "agent" ? "agent" : "person", c.editedAt === undefined ? "" : "edited", c.by === "user" && c.readAt === undefined ? "unread" : ""].filter(Boolean);
   const head = `${s.dim(timestamp(c.createdAt))}  ${c.by === "agent" ? s.cyan(who) : person(s, who)} ${s.dim(`(${tags.join(", ")})`)}`;
   const body = c.text.trim().split("\n").map((line) => `  ${line}`).join("\n");
   return `${head}\n${body}\n`;

@@ -4058,15 +4058,24 @@ div.md-source.is-static:hover {
   font-style: italic;
 }
 
-.comment-delete {
+.comment-edited {
+  color: var(--text-3);
+}
+
+.comment-tools {
+  display: flex;
+  gap: 2px;
   margin-left: auto;
+}
+
+.comment-tool {
   width: 22px;
   height: 22px;
   opacity: 0;
 }
 
-.comment:hover .comment-delete,
-.comment-delete:focus-visible,
+.comment:hover .comment-tool,
+.comment-tool:focus-visible,
 .comment-delete.is-confirm {
   opacity: 1;
 }
@@ -4076,13 +4085,15 @@ div.md-source.is-static:hover {
   background: var(--danger-bg);
 }
 
-.comment-body {
+.comment-body,
+.comment-editor {
   margin-top: 4px;
   font-size: 13.5px;
   overflow-wrap: anywhere;
 }
 
-.comment-composer {
+.comment-composer,
+.comment-editor {
   display: flex;
   flex-direction: column;
   gap: 8px;
