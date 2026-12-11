@@ -692,7 +692,7 @@ export function boardTools(
         if (!landed.ok && landed.reason === "interrupted") return landed.message;
         if (landed.ok) {
           const pushNote = landed.pushError ? ` The push failed: ${landed.pushError}` : landed.pushed ? " Pushed." : "";
-          summary = `${summary.trim()}\n\nLanded ${landed.commit.slice(0, 7)}.${pushNote}`;
+          summary = `${summary.trim()}\n\nLanded ${landed.commit.slice(0, 7)} on ${landed.target}.${pushNote}`;
         } else if (landed.reason === "no-commit") {
           // A clean worktree with no commit: the card changed nothing in the repository (planning, a review, a deploy...).
           summary = `${summary.trim()}\n\nNo commit: nothing to land.`;

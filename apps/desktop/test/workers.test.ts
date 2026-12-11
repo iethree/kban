@@ -145,14 +145,14 @@ test("card_done lands the commit, logs the summary and moves the card to done", 
   const landed: string[] = [];
   const land: WorkerDeps["land"] = async (_repo, w) => {
     landed.push(w.branch);
-    return { ok: true, commit: "abc1234def", commits: 1, pushed: false };
+    return { ok: true, commit: "abc1234def", target: "main", commits: 1, pushed: false };
   };
   const { workers, board } = setup({ name: "card_done", args: { summary: "Fixed in abc123" } }, undefined, undefined, land);
   await workers.start("p1", "c1");
   await settle();
   expect(landed).toEqual(["kban/1-fix-login"]);
   expect(board.doc.columns.find((c) => c.id === "done")!.cardIds).toContain("c1");
-  expect(board.doc.cards.c1!.comments!.at(-1)).toMatchObject({ author: "claude", by: "agent", text: "**Done:** Fixed in abc123\n\nLanded abc1234." });
+  expect(board.doc.cards.c1!.comments!.at(-1)).toMatchObject({ author: "claude", by: "agent", text: "**Done:** Fixed in abc123\n\nLanded abc1234 on main." });
   expect(board.doc.cards.c1!.description).toBe("It loops.");
 });
 
@@ -245,7 +245,7 @@ test("every worker gets its own worktree, never the user's checkout, and card_do
   expect(sh(repo, "log", "--format=%s", "-1")).toBe("second card");
   expect(existsSync(wt.path)).toBe(false);
   expect(sessions.worktree(second.id)).toBeNull();
-  expect(notes(board.doc.cards.c2!)).toMatch(/Added b\n\nLanded [0-9a-f]{7}\./);
+  expect(notes(board.doc.cards.c2!)).toMatch(/Added b\n\nLanded [0-9a-f]{7} on main\./);
 
   // The first worker's commit lands through the same queue, on top of the second's.
   writeFileSync(join(wt1.path, "c.txt"), "c\n");
