@@ -201,10 +201,18 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
  * open pull requests briefly, then reads only the linked ones in full, so a busy repository costs
  * little.
  */
-export async function linkedPulls(repo: string, gh: string, run: Run): Promise<{ pulls: PullRequest[]; branches: number }> {
+export async function linkedPulls(
+  repo: string,
+  gh: string,
+  run: Run,
+): Promise<{ pulls: PullRequest[]; branches: number; repoUrl: string | null }> {
   const branches = await localBranches(repo, run).catch(() => {
     throw new GithubError("not-github", "The project's folder isn't a git repository.");
   });
+  // Asked alongside the list; the pane only loses its link to GitHub if this fails.
+  const repoUrl = run(gh, ["repo", "view", "--json", "url"], repo)
+    .then((out) => webUrl((JSON.parse(out) as { url?: unknown } | null)?.url))
+    .catch(() => null);
   let listed: ListedPull[];
   try {
     const out = await run(gh, ["pr", "list", "--state", "open", "--limit", String(LIST_LIMIT), "--json", LIST_FIELDS], repo);
@@ -226,7 +234,13 @@ export async function linkedPulls(repo: string, gh: string, run: Run): Promise<{
   return {
     pulls: pulls.filter((p): p is PullRequest => !!p).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.number - a.number),
     branches: branches.length,
+    repoUrl: await repoUrl,
   };
+}
+
+/** `url` if it's a web address, without a trailing slash; null otherwise. */
+export function webUrl(url: unknown): string | null {
+  return typeof url === "string" && /^https?:\/\/[^\s]+$/.test(url) ? url.replace(/\/+$/, "") : null;
 }
 
 type Handle = <C extends keyof GithubApi>(channel: C, fn: (...args: Parameters<GithubApi[C]>) => Promise<ReturnType<GithubApi[C]>>) => void;

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CircleCheck, CircleDot, CircleX, GitBranch, GitPullRequest, GitPullRequestDraft, RefreshCw, X } from "lucide-react";
+import { CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitPullRequest, GitPullRequestDraft, RefreshCw, X } from "lucide-react";
 import { timeAgo } from "@kban/board-ui/ui";
 import type { DesktopProject } from "../../ipc/contract";
 import type { GithubResult, PullRequest } from "../../ipc/github";
 import { kban } from "../bridge";
-import { checksLabel, problemHelp, REVIEW_LABEL } from "./github";
+import { checksLabel, problemHelp, pullsPageUrl, REVIEW_LABEL } from "./github";
 
 /** An open pane asks again this often; the main process answers from its cache within a minute. */
 const POLL_MS = 2 * 60_000;
@@ -54,13 +54,22 @@ export function GithubPanel({
     };
   }, [load]);
 
+  const repoName = project.repoPath.split("/").filter(Boolean).pop() ?? "";
+
   return (
     <aside className="gh-pane" aria-label="Pull requests">
       <header className="chat-header gh-header">
         <strong>Pull requests</strong>
-        <span className="terminal-cwd" title={project.repoPath}>
-          {project.repoPath.split("/").filter(Boolean).pop() ?? ""}
-        </span>
+        {result?.ok && result.repoUrl ? (
+          <a className="terminal-cwd gh-repo-link" href={pullsPageUrl(result.repoUrl)} target="_blank" rel="noreferrer" title="Open pull requests on GitHub">
+            {repoName}
+            <ExternalLink size={12} />
+          </a>
+        ) : (
+          <span className="terminal-cwd" title={project.repoPath}>
+            {repoName}
+          </span>
+        )}
         <span className="chat-header-fill" />
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load(true)} disabled={loading} title="Ask GitHub again">
           <RefreshCw size={14} className={loading ? "gh-spin" : undefined} />

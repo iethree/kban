@@ -13,9 +13,10 @@ import {
   registerGithub,
   summarizeChecks,
   toPullRequest,
+  webUrl,
   type Run,
 } from "../src/main/github";
-import { checksLabel, problemHelp } from "../src/renderer/github/github";
+import { checksLabel, problemHelp, pullsPageUrl } from "../src/renderer/github/github";
 import { makeRepo, sh } from "./git-repo";
 
 const realRun: Run = async (file, args, cwd) => {
@@ -145,6 +146,7 @@ function fakeGh(pulls: Record<string, unknown>[], calls: string[][] = []): Run {
     calls.push(args);
     if (args[0] === "pr" && args[1] === "list") return JSON.stringify(pulls.map(({ number, headRefName, isCrossRepository }) => ({ number, headRefName, isCrossRepository })));
     if (args[0] === "pr" && args[1] === "view") return JSON.stringify(pulls.find((p) => String(p.number) === args[2]));
+    if (args[0] === "repo" && args[1] === "view") return JSON.stringify({ url: "https://github.com/o/r" });
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
 }
@@ -167,9 +169,29 @@ test("only the linked pull requests are read in full, newest first", async () =>
     [4, "feature", null],
     [1, "kban/7-thing", 7],
   ]);
-  expect(calls.filter((c) => c[1] === "view").map((c) => c[2]).sort()).toEqual(["1", "4"]);
+  expect(result.repoUrl).toBe("https://github.com/o/r");
+  expect(calls.filter((c) => c[0] === "pr" && c[1] === "view").map((c) => c[2]).sort()).toEqual(["1", "4"]);
   // The app only reads: no gh call creates, edits or merges anything.
-  expect(calls.every((c) => c[0] === "pr" && (c[1] === "list" || c[1] === "view"))).toBe(true);
+  expect(calls.every((c) => (c[0] === "pr" && (c[1] === "list" || c[1] === "view")) || (c[0] === "repo" && c[1] === "view"))).toBe(true);
+});
+
+test("the pull requests still show when gh can't name the repository's page", async () => {
+  const repo = makeRepo();
+  sh(repo, "branch", "feature");
+  const base = fakeGh(PULLS);
+  const failing: Run = (file, args, cwd) => (args[0] === "repo" ? Promise.reject(new Error("HTTP 502")) : base(file, args, cwd));
+  const result = await linkedPulls(repo, "gh", failing);
+  expect(result.repoUrl).toBeNull();
+  expect(result.pulls.map((p) => p.number)).toEqual([4]);
+});
+
+test("the repository link goes to its pull requests page, and only to the web", () => {
+  expect(webUrl("https://github.com/o/r/")).toBe("https://github.com/o/r");
+  expect(webUrl("https://ghe.example.com/o/r")).toBe("https://ghe.example.com/o/r");
+  expect(webUrl("file:///etc/passwd")).toBeNull();
+  expect(webUrl(undefined)).toBeNull();
+  expect(pullsPageUrl("https://github.com/o/r")).toBe("https://github.com/o/r/pulls");
+  expect(pullsPageUrl("https://github.com/o/r/")).toBe("https://github.com/o/r/pulls");
 });
 
 function registered(opts: { run: Run; repo: string | null; gh?: string | null; now: () => number }) {
@@ -224,7 +246,7 @@ test("problems come back as results, and aren't kept", async () => {
   expect(await pulls("p1")).toEqual({ ok: false, problem: "signed-out", error: "The GitHub CLI isn't signed in." });
   signedIn = true;
   await Bun.sleep(0);
-  expect(await pulls("p1")).toEqual({ ok: true, pulls: [], branches: 1, fetchedAt: 0 });
+  expect(await pulls("p1")).toEqual({ ok: true, pulls: [], branches: 1, repoUrl: null, fetchedAt: 0 });
 
   expect(await registered({ run, repo: null, now: () => 0 })("p1")).toMatchObject({ ok: false, problem: "no-project" });
   expect(await registered({ run, repo, gh: null, now: () => 0 })("p1")).toMatchObject({ ok: false, problem: "no-gh" });

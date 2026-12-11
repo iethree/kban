@@ -37,7 +37,14 @@ export interface PullRequest {
 export type GithubProblem = "no-project" | "no-gh" | "signed-out" | "not-github" | "failed";
 
 export type GithubResult =
-  | { ok: true; pulls: PullRequest[]; branches: number; fetchedAt: number }
+  | {
+      ok: true;
+      pulls: PullRequest[];
+      branches: number;
+      /** The repository's page on GitHub, the one gh lists pull requests from; null if gh didn't say. */
+      repoUrl: string | null;
+      fetchedAt: number;
+    }
   | { ok: false; problem: GithubProblem; error: string };
 
 export interface GithubApi {

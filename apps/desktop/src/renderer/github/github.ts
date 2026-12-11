@@ -28,3 +28,8 @@ export function problemHelp(problem: GithubProblem): string | null {
       return null;
   }
 }
+
+/** The repository's pull requests page on GitHub. */
+export function pullsPageUrl(repoUrl: string): string {
+  return `${repoUrl.replace(/\/+$/, "")}/pulls`;
+}

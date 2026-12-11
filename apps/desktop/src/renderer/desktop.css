@@ -932,6 +932,17 @@ body.is-resizing-panes .desk-split-pane {
   min-width: 0;
 }
 
+.gh-repo-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+}
+
+.gh-repo-link:hover {
+  color: var(--accent);
+}
+
 .gh-pull-title {
   color: var(--text);
   font-weight: 550;
