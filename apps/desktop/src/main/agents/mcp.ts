@@ -57,7 +57,7 @@ export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHan
       tool("board_read", "Read the board: every column and its cards, with priority, size, who claimed them and agent state.", {}, async () =>
         text(await handlers.board_read({})),
       ),
-      tool("card_claim", "Claim a card for the agents without starting a worker yet.", { card }, async (args) => text(await handlers.card_claim(args))),
+      tool("card_claim", "Claim a card for the agents without starting a worker yet. Takes over someone else's claim.", { card }, async (args) => text(await handlers.card_claim(args))),
       tool(
         "spawn_worker",
         "Start a worker on a card. It claims the card and moves it to in progress. Refused beyond the project's worker limit or while paused.",
@@ -83,13 +83,13 @@ export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHan
       ),
       tool(
         "card_create",
-        "Add a card to the board, in the to-do column unless you name another (not done or cancelled). For work the user asked for, or a follow-up from the work; not for ideas of your own. You may start it only if the user asked for that work in a message. Returns the card's number.",
+        "Add a card to the board, in the to-do column unless you name another. For work the user asked for, or a follow-up from the work. Returns the card's number.",
         { title: z.string().min(1).max(200), description: z.string().max(20000).optional(), column: z.string().optional(), priority, size },
         async (args) => text(await handlers.card_create(args)),
       ),
       tool(
         "card_update",
-        "Change a card's title, description, priority or size, or move it to another column, named as on the board. The description replaces the old one and holds only what the task requires: put notes, answers and outcomes in card_comment. Refused for cards claimed by someone else, and for moves to done or cancelled.",
+        "Change a card's title, description, priority or size, or move it to another column, named as on the board. The description replaces the old one and holds only what the task requires: put notes, answers and outcomes in card_comment.",
         { card, title: z.string().max(200).optional(), description: z.string().max(20000).optional(), priority, size, column: z.string().min(1).optional() },
         async (args) => text(await handlers.card_update(args)),
       ),
