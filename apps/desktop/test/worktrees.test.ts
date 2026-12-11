@@ -70,7 +70,7 @@ test("lands a commit: rebases onto the moved branch, fast-forwards it, removes t
   writeFileSync(join(dir, "notes.md"), "draft");
 
   const result = await new LandingQueue(dir).land(w);
-  expect(result).toMatchObject({ ok: true, commits: 1, pushed: false });
+  expect(result).toMatchObject({ ok: true, target: "main", commits: 1, pushed: false });
   expect(sh(dir, "log", "--format=%s", "-3").split("\n")).toEqual(["card work", "other work", "start"]);
   expect(readFileSync(join(dir, "a.txt"), "utf8")).toBe("one\ntwo\n");
   expect(existsSync(w.path)).toBe(false);

@@ -1,12 +1,12 @@
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk";
 
 /**
- * What the supervisor may run with Bash: one read-only `gh` command, so it can look at CI runs, their
- * logs and pull requests itself. Nothing else runs: no other program, no pipes, chaining, redirection,
- * substitutions, variables or env-var prefixes. Commands that change anything on GitHub, push, or
- * print the token are refused; the supervisor asks the user or hands them to a worker.
+ * Which of the supervisor's Bash commands run without the user's approval: one read-only `gh` command,
+ * so it can look at CI runs, their logs and pull requests without asking. Anything else (other
+ * programs, pipes, chaining, redirection, substitutions, variables, commands that change GitHub or
+ * print the token) isn't refused: it goes through the project's permission mode like any other tool call.
  *
- * The command is read with a stricter reader than a shell's: anything it doesn't understand is refused.
+ * The command is read with a stricter reader than a shell's: anything it doesn't understand isn't approved here.
  */
 
 const PREFIX = "Blocked by the kban app";
@@ -83,7 +83,7 @@ export function ghWords(src: string): string[] | string {
   return words;
 }
 
-/** Why the supervisor may not run this Bash command, or null if it may. */
+/** Why this Bash command isn't approved without asking, or null if it is. */
 export function checkSupervisorBash(command: string): string | null {
   const reason = ghDenied(command);
   return reason ? `${PREFIX}: ${reason}.` : null;
@@ -156,17 +156,12 @@ function allowedList(): string {
 }
 
 /**
- * A PreToolUse hook for the supervisor: Bash may run a read-only gh command without asking; any
- * other Bash command is refused. Hooks run in every permission mode, and before the project's own
- * allow rules, so neither can widen this.
+ * A PreToolUse hook for the supervisor: a read-only gh command runs without asking. It refuses
+ * nothing: any other Bash command is left to the project's permission mode.
  */
 export const supervisorBashHook: HookCallback = async (input) => {
   if (input.hook_event_name !== "PreToolUse" || input.tool_name !== "Bash") return {};
   const command = (input.tool_input as { command?: unknown } | undefined)?.command;
-  const reason = typeof command === "string" ? checkSupervisorBash(command) : `${PREFIX}: the Bash call has no command.`;
-  return {
-    hookSpecificOutput: reason
-      ? { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason }
-      : { hookEventName: "PreToolUse", permissionDecision: "allow" },
-  };
+  if (typeof command !== "string" || checkSupervisorBash(command)) return {};
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow" } };
 };

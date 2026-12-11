@@ -392,6 +392,8 @@ export type LandResult =
   | {
       ok: true;
       commit: string;
+      /** The branch the commit landed on (the worktree's target). */
+      target: string;
       /** How many commits landed; 0 if unknown (one that had landed already, with no journal record). */
       commits: number;
       pushed: boolean;
@@ -604,7 +606,7 @@ export class LandingQueue {
     }
     await new Worktrees(this.repo).remove(w);
     this.journal?.clearLanding(this.repo, w.branch);
-    return { ok: true, commit, commits, pushed, ...(pushError ? { pushError } : {}), ...(alreadyLanded ? { alreadyLanded } : {}) };
+    return { ok: true, commit, target: w.target, commits, pushed, ...(pushError ? { pushError } : {}), ...(alreadyLanded ? { alreadyLanded } : {}) };
   }
 
   /**

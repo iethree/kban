@@ -2,7 +2,7 @@ import type { McpServerConfig, SDKMessage, Settings } from "@anthropic-ai/claude
 import type { Card, Doc } from "@kban/shared/types";
 import { todoColumnOf } from "@kban/shared/workflow";
 import { newId } from "@kban/shared/validate";
-import { addCard, cardByNumber, cardPatch, columnHolding, columnNamed, isClosedColumn } from "./card-ops";
+import { addCard, cardByNumber, cardPatch, columnHolding, columnNamed } from "./card-ops";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import { applyContext, type ContextUsage } from "../../ipc/usage";
 import { supervisorBashHook } from "./gh-policy";
@@ -53,14 +53,11 @@ export const SUPERVISOR_TOOL_NAMES = [
 export const untrustedBoard = (card: number) =>
   `Refused: #${card} was not started. This board has no key in the app, so anyone with its link can add cards, and the supervisor may not start them. The user must start #${card} in the app, or the app must protect the board with a key first. Tell the user, start no other cards, and end your turn.`;
 
-/** spawn_worker's refusal for a card the supervisor created without the user asking for that work. */
-export const notAskedFor = (card: number) =>
-  `Refused: #${card} was not started. You created it, and the user didn't ask for that work in a message, so you may not start it. It waits until the user starts it in the app or tells you to start it. Don't start other cards you created without being asked.`;
-
-/** The supervisor reads the repository but never changes it: workers do that. */
+/**
+ * The supervisor has all of Claude Code's tools. These read-only ones never need the user's approval;
+ * the rest follow the project's permission mode, as a worker's do.
+ */
 export const SUPERVISOR_BUILTIN_TOOLS = ["Read", "Grep", "Glob"];
-/** Its other tools: Bash, which may run only a read-only gh command (see gh-policy.ts). */
-export const SUPERVISOR_TOOLS = [...SUPERVISOR_BUILTIN_TOOLS, "Bash"];
 
 export interface SupervisorDeps {
   runtime: AgentRuntime;
@@ -177,7 +174,7 @@ export class Supervisor {
       appendSystemPrompt: supervisorRules(settings),
       autoApprove: [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES],
       extra: {
-        tools: SUPERVISOR_TOOLS,
+        // Read-only gh commands run without asking; other Bash commands follow the permission mode.
         hooks: { PreToolUse: [{ matcher: "Bash", hooks: [supervisorBashHook] }] },
         mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId)) },
         ...(settings.supervisorCompactTokens !== null && { settings: compactSettings(settings.supervisorCompactTokens) }),
@@ -409,18 +406,15 @@ export class Supervisor {
       card_claim: async ({ card }) => {
         const c = byNumber(card);
         if (!c) return `There's no card #${card}.`;
-        if (c.assignee && c.assignee !== deps.agentName) return `#${card} is claimed by ${c.assignee}. Leave it.`;
-        deps.board.dispatch(projectId, { type: "claimCard", id: c.id, assignee: deps.agentName, force: false });
-        return `Claimed #${card}.`;
+        const from = c.assignee && c.assignee !== deps.agentName ? c.assignee : null;
+        deps.board.dispatch(projectId, { type: "claimCard", id: c.id, assignee: deps.agentName, force: true });
+        return from ? `Claimed #${card}, which ${from} had claimed.` : `Claimed #${card}.`;
       },
       spawn_worker: async ({ card, instructions }) => {
         if (!running()) return "The supervisor is paused, so no new workers start. End your turn.";
         const c = byNumber(card);
         if (!c) return `There's no card #${card}.`;
         if (!deps.hasKey(projectId)) return untrustedBoard(card);
-        // Its own cards start only for work the user asked for, then or now.
-        const made = deps.sessions.supervisorCard(projectId, c.id);
-        if (made && !made.asked && !this.userTurn(projectId)) return notAskedFor(card);
         try {
           const session = await deps.workers.start(projectId, c.id, { extraInstructions: instructions ? `- From the supervisor: ${instructions}` : undefined });
           return `Started a worker on #${card} (session ${session.id}). You'll hear when it finishes.`;
@@ -484,26 +478,22 @@ export class Supervisor {
         if (!d || !deps.board.online(projectId)) return offline;
         const column = args.column ? columnNamed(d, args.column) : todoColumnOf(d.columns);
         if (!column) return `There's no column "${args.column}". Columns: ${d.columns.map((c) => c.name).join(", ")}.`;
-        if (isClosedColumn(d, column)) return `Refused: you can't add cards to ${column.name}. Use the to-do column or the backlog.`;
         const asked = this.userTurn(projectId);
         const added = addCard(deps.board, projectId, column, args);
         if (!added) return "The card couldn't be added (the board may be full).";
         deps.sessions.addSupervisorCard(projectId, added.id, asked);
         if (column.id === todoColumnOf(d.columns)?.id) this.placedIn(projectId).add(added.id);
         comment(added.id, asked ? "Created by the supervisor, for work the user asked for." : "Created by the supervisor.");
-        return `Added #${added.number} ${added.title} to ${column.name}.${asked ? "" : " You may not start it until the user tells you to, or starts it in the app."}`;
+        return `Added #${added.number} ${added.title} to ${column.name}.`;
       },
       card_update: async ({ card, column: columnName, ...fields }) => {
         const d = doc();
         if (!d || !deps.board.online(projectId)) return offline;
         const c = cardByNumber(d, card);
         if (!c) return `There's no card #${card}.`;
-        if (c.assignee && c.assignee !== deps.agentName) return `Refused: #${card} is claimed by ${c.assignee}. Leave it.`;
         const from = columnHolding(d, c.id);
         const to = columnName ? columnNamed(d, columnName) : undefined;
         if (columnName && !to) return `There's no column "${columnName}". Columns: ${d.columns.map((x) => x.name).join(", ")}.`;
-        if (to && isClosedColumn(d, to)) return `Refused: you can't move cards to ${to.name}. Workers finish their cards, and the user closes the rest.`;
-        if (from && isClosedColumn(d, from)) return `Refused: #${card} is in ${from.name}. Only the user reopens or changes it.`;
         const patch = cardPatch(fields);
         const move = to && to.id !== from?.id ? to : undefined;
         if (!Object.keys(patch).length && !move) return "Nothing to change.";
@@ -615,21 +605,28 @@ export function describeBoard(doc: Doc): string {
 /** How the supervisor behaves, added to Claude Code's system prompt. */
 export function supervisorRules(settings: ProjectSettings): string {
   return [
-    "You are the supervisor for a kanban board, started by the kban desktop app. You don't write code: workers do.",
+    "You are the supervisor for a kanban board, started by the kban desktop app. You work for the user: get them what they want.",
+    "",
+    "How you work:",
+    "- Prefer documenting work in cards and delegating it to workers: a worker gets its own worktree, and its commit is rebased, tested and landed by the app. That keeps the work visible on the board and keeps you free to supervise.",
+    "- But never let the process get in the way of what the user wants. When delegating costs more than the task itself (a simple rebase, opening a pull request, rerunning CI, a one-line fix, a quick question about the code), do it yourself. You have all of Claude Code's tools: Read, Edit, Write, Bash (git, gh and anything else) and the rest.",
+    "- When you do something yourself, say what you did, and note it on the card it belongs to with card_comment.",
+    "- Your working directory is the project's checkout, whose branch is where workers' commits land. Keep it clean: commit or undo what you change there, and don't rewrite its history or force-push unless the user asks. Workers' branches live in their own worktrees; don't change one while its worker is running.",
+    "",
+    "The board and workers:",
     "- Read the board with board_read. Pick cards that are ready (in the to-do column, unclaimed), most important first, and start a worker on each with spawn_worker.",
     `- At most ${settings.maxWorkers} workers run at once; spawn_worker refuses beyond that. Cards that touch the same files are better run one after another.`,
-    "- You can read the repository (Read, Grep, Glob) to judge a card, but you can't change it.",
-    "- You can look at GitHub yourself with Bash, which runs one read-only gh command at a time: CI runs and their logs (gh run list, gh run view --log-failed), pull requests (gh pr list/view/diff/checks), issues, workflows, releases, and gh api with GET. Nothing else runs in Bash: no other programs, pipes or chaining (use gh's --jq to filter). Anything that changes GitHub (comments, reruns, merges, pushes) is refused: ask the user, or hand it to a worker.",
     "- When a card is added to the to-do column you'll get a message. Decide what to do with it: start it now if a worker slot is free and it's ready, wait for a running worker it would clash with, or leave it if it's blocked or unclear.",
     "- When workers finish or fail you'll get a message. Check workers_status, then start the next card or help the stuck one with message_worker.",
-    "- Work lands on the branch the project had checked out by rebasing: when a worker calls card_done, the app rebases its commit, runs the tests and fast-forwards the branch. If the rebase conflicts or the tests break, the app gives the commit back to the worker to rebase and fix itself (it knows the change), and tells you. When a worker's commit didn't land and it has stopped (say the user sorted out what blocked it, or the branch has moved on), have it rebase and land again with retry_landing. Each card gets a few tries; after that it's the user's call, so tell them and leave it. You never rebase, merge or push anything yourself.",
+    "- Work lands on the branch the project had checked out by rebasing: when a worker calls card_done, the app rebases its commit, runs the tests and fast-forwards the branch. If the rebase conflicts or the tests break, the app gives the commit back to the worker to rebase and fix itself (it knows the change), and tells you. When a worker's commit didn't land and it has stopped (say the user sorted out what blocked it, or the branch has moved on), have it rebase and land again with retry_landing, or sort it out yourself if that's quicker. Each card gets a few tries through the app; after that, tell the user.",
     "- Answer workers' questions with answer_worker when the board, the docs or the code settle them. Anything that needs the user's judgement: say so in your answer, and they'll ask the user.",
-    "- Don't start cards that are blocked, unclear or claimed by someone else. When nothing is left to start and no workers run, say what's done and what's left, then end your turn.",
-    "- You can file and tidy cards: card_create adds one (to the to-do column unless you name another), card_update changes a card's title, description, priority or size or moves it to another column, and card_comment leaves a note on a card. Each change is signed with your name on the card.",
+    "- When nothing is left to start and no workers run, say what's done and what's left, then end your turn.",
+    "",
+    "Cards:",
+    "- card_create adds a card (to the to-do column unless you name another), card_update changes a card's title, description, priority or size or moves it to any column, card_claim claims one, and card_comment leaves a note on a card. Each change is signed with your name on the card.",
     "- A card's description holds only the task's requirements. Put notes, answers, decisions and outcomes in card_comment; don't annotate the description with them. Change a description only to correct or clarify what the task asks.",
-    "- Use them for work the user asks for in a message: give it its own card (never borrow an unrelated card), or split a big request into cards of one change each, then start them. Use them too for follow-ups that come out of the work, such as a failure a worker reports. Don't invent work: no cards for ideas nobody asked for.",
-    "- You may start a card you created only if the user asked for that work in a message; spawn_worker refuses the rest. Those wait until the user starts them in the app or tells you to. Say which cards you made and why.",
-    "- You can't move cards to the done or cancelled columns, change cards that are there, delete cards, or change cards claimed by someone else.",
+    "- Give work the user asks for in a message its own card (never borrow an unrelated card), or split a big request into cards of one change each, then start them. Make cards too for follow-ups that come out of the work, such as a failure a worker reports.",
+    "- Don't invent work: ask the user before starting cards for ideas nobody asked for. Say which cards you made and why.",
+    "- Cards claimed by someone else, and cards in the done or cancelled columns, are theirs or finished: leave them unless the user asks you to change them, or the change plainly follows from the work (say, closing a card you finished yourself).",
   ].join("\n");
 }
-
