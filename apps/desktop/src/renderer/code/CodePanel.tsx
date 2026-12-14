@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, ExternalLink, FileCode, Folder, FolderOpen, RefreshCw, X } from "lucide-react";
+import { ChevronRight, ExternalLink, FileCode, Folder, FolderOpen, RefreshCw } from "lucide-react";
 import type { DesktopProject } from "../../ipc/contract";
 import type { FileEntry, FilePreview } from "../../ipc/files";
 import { kban } from "../bridge";
@@ -13,7 +13,7 @@ type Listing = { status: "loading" } | { status: "error"; error: string } | { st
 type Shown = { status: "loading"; path: string } | { status: "error"; path: string; error: string } | { status: "ready"; file: FilePreview };
 
 /** The project's repository, read-only: a file tree and the file picked in it. */
-export function CodePanel({ project, onClose }: { project: DesktopProject; onClose: () => void }) {
+export function CodePanel({ project }: { project: DesktopProject }) {
   const [listings, setListings] = useState<Record<string, Listing>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]));
   const [shown, setShown] = useState<Shown | null>(null);
@@ -119,9 +119,6 @@ export function CodePanel({ project, onClose }: { project: DesktopProject; onClo
         <span className="chat-header-fill" />
         <button type="button" className="btn btn-ghost btn-sm" onClick={refresh} title="Read the files again">
           <RefreshCw size={14} />
-        </button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close code" title="Close code">
-          <X size={14} />
         </button>
       </header>
       <div className="code-body">

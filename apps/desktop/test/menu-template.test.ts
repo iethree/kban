@@ -117,6 +117,13 @@ describe("the menu bar", () => {
     expect(find(build({ ...PROJECT, canReopenPane: false }).template, "Reopen Closed Pane")?.enabled).toBe(false);
   });
 
+  test("View > Reset Pane Layout puts the panes back in a row", () => {
+    const { template, sent } = build(PROJECT);
+    (find(template, "Reset Pane Layout")!.click as () => void)();
+    expect(sent).toEqual(["reset-panes"]);
+    expect(find(build(INITIAL_MENU_STATE).template, "Reset Pane Layout")?.enabled).toBe(false);
+  });
+
   test("development builds add Reload and the developer tools", () => {
     expect(items(build(PROJECT, true).template).some((i) => i.role === "toggleDevTools")).toBe(true);
     expect(items(build(PROJECT, false).template).some((i) => i.role === "toggleDevTools")).toBe(false);

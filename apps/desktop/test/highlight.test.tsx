@@ -121,7 +121,7 @@ async function openFile(path: string) {
   document.body.append(host);
   const root = createRoot(host);
   const project = { id: "p1", repoPath: "/repo" } as Parameters<typeof CodePanel>[0]["project"];
-  await act(async () => root.render(<CodePanel project={project} onClose={() => {}} />));
+  await act(async () => root.render(<CodePanel project={project} />));
   await act(async () => await new Promise((r) => setTimeout(r, 0)));
   const item = [...host.querySelectorAll<HTMLButtonElement>(".code-tree-item")].find((b) => b.title === path)!;
   await act(async () => item.click());

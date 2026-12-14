@@ -819,6 +819,144 @@ body.is-resizing-panes .desk-split-pane {
   pointer-events: none;
 }
 
+/*
+ * A project's panes (PaneLayout): columns in a grid, with each pane laid over its column's grid area
+ * so that moving it to another column or stacking it doesn't mount it again.
+ */
+.desk-layout {
+  position: relative;
+}
+
+.desk-layout-column {
+  min-width: 0;
+  min-height: 0;
+}
+
+.desk-layout-pane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.desk-layout-pane > .desk-split-pane {
+  flex: 1;
+}
+
+.desk-layout-pane.is-moving {
+  opacity: 0.5;
+}
+
+.desk-row-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  cursor: row-resize;
+}
+
+.desk-row-handle::before {
+  inset: -4px 0;
+}
+
+body.is-resizing-rows {
+  cursor: row-resize;
+}
+
+/* Each pane's title bar: drag it to move the pane. */
+.desk-pane-titlebar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 4px 0 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.desk-pane-grip {
+  opacity: 0.5;
+}
+
+.desk-pane-titlebar:hover .desk-pane-grip {
+  opacity: 1;
+}
+
+.desk-pane-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-pane-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.desk-pane-close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+body.is-moving-pane,
+body.is-moving-pane .desk-pane-titlebar {
+  cursor: grabbing;
+}
+
+body.is-moving-pane .desk-split-pane {
+  pointer-events: none;
+}
+
+/* Where a dragged pane would go: the half of the pane under the pointer, on the nearest edge. */
+.desk-drop-indicator {
+  position: absolute;
+  z-index: 3;
+  border: 2px solid var(--accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  pointer-events: none;
+}
+
+.desk-drop-indicator.is-left {
+  inset: 0 50% 0 0;
+}
+
+.desk-drop-indicator.is-right {
+  inset: 0 0 0 50%;
+}
+
+.desk-drop-indicator.is-top {
+  inset: 0 0 50% 0;
+}
+
+.desk-drop-indicator.is-bottom {
+  inset: 50% 0 0 0;
+}
+
 /* Under the project's title bar, the panes' own headers are plain toolbars. */
 .desk-workspace .chat-header {
   height: 40px;

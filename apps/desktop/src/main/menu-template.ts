@@ -115,6 +115,7 @@ export function menuTemplate(state: MenuState, actions: MenuActions, options: { 
             click: command(`pane:${pane}`),
           }),
         ),
+        { label: "Reset Pane Layout", enabled: inProject, click: command("reset-panes") },
         { type: "separator" },
         { label: state.sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar", accelerator: "Ctrl+Cmd+S", click: command("toggle-sidebar") },
         { type: "separator" },

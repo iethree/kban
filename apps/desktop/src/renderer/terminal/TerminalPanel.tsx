@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw, X } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -25,7 +25,7 @@ function themeOf(el: HTMLElement): ITheme {
 }
 
 /** A shell in the project's repository. It keeps running while the pane is closed, until it exits or the app quits. */
-export function TerminalPanel({ project, onClose }: { project: DesktopProject; onClose: () => void }) {
+export function TerminalPanel({ project }: { project: DesktopProject }) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   /** The shell being shown, and the last output written from it. */
@@ -151,9 +151,6 @@ export function TerminalPanel({ project, onClose }: { project: DesktopProject; o
         <span className="chat-header-fill" />
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void restart()} title="Restart the shell">
           <RotateCcw size={14} />
-        </button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close terminal" title="Close terminal (the shell keeps running)">
-          <X size={14} />
         </button>
       </header>
       {error && <p className="form-error chat-error">{error}</p>}

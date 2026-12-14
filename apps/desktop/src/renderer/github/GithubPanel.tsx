@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitPullRequest, GitPullRequestDraft, RefreshCw, X } from "lucide-react";
+import { CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitPullRequest, GitPullRequestDraft, RefreshCw } from "lucide-react";
 import { timeAgo } from "@kban/board-ui/ui";
 import type { DesktopProject } from "../../ipc/contract";
 import type { GithubResult, PullRequest } from "../../ipc/github";
@@ -15,12 +15,10 @@ const POLL_MS = 2 * 60_000;
  */
 export function GithubPanel({
   project,
-  onClose,
   cardFor,
   onOpenCard,
 }: {
   project: DesktopProject;
-  onClose: () => void;
   /** The board's card with this number, if there is one. */
   cardFor: (number: number) => { id: string; title: string } | null;
   onOpenCard: (cardId: string) => void;
@@ -73,9 +71,6 @@ export function GithubPanel({
         <span className="chat-header-fill" />
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load(true)} disabled={loading} title="Ask GitHub again">
           <RefreshCw size={14} className={loading ? "gh-spin" : undefined} />
-        </button>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close pull requests" title="Close pull requests">
-          <X size={14} />
         </button>
       </header>
       <div className="gh-body">

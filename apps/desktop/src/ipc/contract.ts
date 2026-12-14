@@ -298,6 +298,7 @@ export type MenuCommand =
   | "find"
   | "close-pane"
   | "reopen-pane"
+  | "reset-panes"
   | "switch-project"
   | "previous-project"
   | "next-project"
