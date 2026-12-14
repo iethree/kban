@@ -1732,7 +1732,8 @@ button.gh-card:hover {
 /* The supervisor's session: pinned first, tinted with the accent and set apart from the rest. */
 .chat-sessions li.is-supervisor button {
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  box-shadow: inset 3px 0 0 var(--accent);
+  /* A ring round the whole box: a left-only stripe would square off the rounded corners. */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .chat-sessions li.is-supervisor button:hover {
@@ -2795,8 +2796,8 @@ p.chat-empty {
 .desk-toast {
   display: flex;
   align-items: flex-start;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--state-needs);
+  /* The state colours the whole border: a left-only stripe would square off the rounded corners. */
+  border: 1px solid color-mix(in srgb, var(--state-needs) 60%, var(--border));
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow-lift);
@@ -2804,7 +2805,7 @@ p.chat-empty {
 }
 
 .desk-toast.is-failed {
-  border-left-color: var(--state-failed);
+  border-color: color-mix(in srgb, var(--state-failed) 60%, var(--border));
 }
 
 .desk-toast-open {
