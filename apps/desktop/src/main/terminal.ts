@@ -29,12 +29,17 @@ export interface TerminalOptions {
 
 interface Shell {
   id: string;
+  projectId: string;
+  /** The tab's number, shown as its name; it keeps it when its shell starts again. */
+  number: number;
   cwd: string;
   pty: Pty;
   chunks: string[];
   length: number;
   seq: number;
   running: boolean;
+  /** How the shell ended, once it has. */
+  exitCode: number | null;
 }
 
 const BACKLOG_LIMIT = 256 * 1024;
@@ -125,9 +130,13 @@ export function shellLaunch(
   return { args: ["-l"], env: {} };
 }
 
-/** One shell per project, in its repository. Shells keep running while their pane is closed, until they exit or the app quits. */
+/**
+ * A project's shells, one per tab of its terminal pane, each in its repository. Shells keep running
+ * while the pane is closed, until their tab closes, they exit, the project is removed or the app quits.
+ */
 export class Terminals {
-  private shells = new Map<string, Shell>();
+  /** Each project's shells, in tab order. A shell that exited stays until its tab closes. */
+  private projects = new Map<string, Shell[]>();
   private started = 0;
   private readonly limit: number;
 
@@ -135,21 +144,32 @@ export class Terminals {
     this.limit = options.backlogLimit ?? BACKLOG_LIMIT;
   }
 
-  /** The project's running shell, or a new one in `cwd`. */
-  open(projectId: string, cwd: string, size: TerminalSize): TerminalAttach {
-    const shell = this.shells.get(projectId);
-    if (shell?.running) {
-      const { cols, rows } = clampSize(size);
-      shell.pty.resize(cols, rows);
-      return attach(shell);
-    }
-    return attach(this.start(projectId, cwd, size));
+  /** The project's shells, in tab order, with their backlogs. */
+  list(projectId: string): TerminalAttach[] {
+    return (this.projects.get(projectId) ?? []).map(attach);
   }
 
-  /** Ends the project's shell and starts another. */
-  restart(projectId: string, cwd: string, size: TerminalSize): TerminalAttach {
-    this.close(projectId);
-    return attach(this.start(projectId, cwd, size));
+  /** A new shell in `cwd`, in a new tab after the project's others. */
+  create(projectId: string, cwd: string, size: TerminalSize): TerminalAttach {
+    const shells = this.projects.get(projectId) ?? [];
+    const shell = this.start(projectId, nextNumber(shells), cwd, size);
+    this.projects.set(projectId, [...shells, shell]);
+    return attach(shell);
+  }
+
+  /** Ends the shell, if it's running, and starts another in its tab, in `cwd`. Null if there's no such shell. */
+  restart(id: string, cwd: string, size: TerminalSize): TerminalAttach | null {
+    const old = this.byId(id);
+    if (!old) return null;
+    this.kill(old);
+    const shell = this.start(old.projectId, old.number, cwd, size);
+    this.projects.set(old.projectId, this.projects.get(old.projectId)!.map((s) => (s === old ? shell : s)));
+    return attach(shell);
+  }
+
+  /** The project a shell belongs to, or null if there's no such shell. */
+  projectOf(id: string): string | null {
+    return this.byId(id)?.projectId ?? null;
   }
 
   write(id: string, data: string) {
@@ -164,44 +184,61 @@ export class Terminals {
     shell.pty.resize(cols, rows);
   }
 
-  /** Ends the project's shell, e.g. when the project is removed. */
-  close(projectId: string) {
-    const shell = this.shells.get(projectId);
+  /** Ends a shell and drops its tab. */
+  close(id: string) {
+    const shell = this.byId(id);
     if (!shell) return;
-    this.shells.delete(projectId);
-    if (shell.running) {
-      shell.running = false;
-      try {
-        shell.pty.kill();
-      } catch {}
-    }
+    const rest = this.projects.get(shell.projectId)!.filter((s) => s !== shell);
+    if (rest.length) this.projects.set(shell.projectId, rest);
+    else this.projects.delete(shell.projectId);
+    this.kill(shell);
+  }
+
+  /** Ends all the project's shells, e.g. when the project is removed. */
+  closeProject(projectId: string) {
+    const shells = this.projects.get(projectId) ?? [];
+    this.projects.delete(projectId);
+    for (const shell of shells) this.kill(shell);
   }
 
   closeAll() {
-    for (const projectId of [...this.shells.keys()]) this.close(projectId);
+    for (const projectId of [...this.projects.keys()]) this.closeProject(projectId);
   }
 
   private byId(id: string) {
-    for (const shell of this.shells.values()) if (shell.id === id) return shell;
+    for (const shells of this.projects.values()) for (const shell of shells) if (shell.id === id) return shell;
     return undefined;
   }
 
-  private start(projectId: string, cwd: string, size: TerminalSize): Shell {
+  /** Whether `shell` is still one of its project's tabs, so its output and exit still matter. */
+  private current(shell: Shell) {
+    return this.projects.get(shell.projectId)?.includes(shell) ?? false;
+  }
+
+  private kill(shell: Shell) {
+    if (!shell.running) return;
+    shell.running = false;
+    try {
+      shell.pty.kill();
+    } catch {}
+  }
+
+  private start(projectId: string, number: number, cwd: string, size: TerminalSize): Shell {
     const { cols, rows } = clampSize(size);
     // A login shell, so it reads the user's profile and has the PATH their terminal has, and then goes to the project.
     const launch = shellLaunch(this.options.shell, cwd, this.options.initDir?.() ?? null, this.options.env);
     const env = { ...shellEnv(this.options.env), ...launch.env };
     const pty = this.options.spawn(this.options.shell, launch.args, { cwd, env, cols, rows });
-    const shell: Shell = { id: `${projectId}:${++this.started}`, cwd, pty, chunks: [], length: 0, seq: 0, running: true };
-    this.shells.set(projectId, shell);
+    const shell: Shell = { id: `${projectId}:${++this.started}`, projectId, number, cwd, pty, chunks: [], length: 0, seq: 0, running: true, exitCode: null };
     pty.onData((data) => {
-      if (this.shells.get(projectId) !== shell) return;
+      if (!shell.running || !this.current(shell)) return;
       this.remember(shell, data);
       this.options.emit("terminal:data", { id: shell.id, seq: shell.seq, data });
     });
     pty.onExit(({ exitCode }) => {
-      if (this.shells.get(projectId) !== shell || !shell.running) return;
+      if (!shell.running || !this.current(shell)) return;
       shell.running = false;
+      shell.exitCode = exitCode;
       this.options.emit("terminal:exit", { id: shell.id, exitCode });
     });
     return shell;
@@ -220,6 +257,14 @@ export class Terminals {
   }
 }
 
+/** The lowest tab number none of `shells` has, so a new tab takes the place of one that closed. */
+export function nextNumber(shells: readonly { number: number }[]): number {
+  const taken = new Set(shells.map((s) => s.number));
+  let n = 1;
+  while (taken.has(n)) n++;
+  return n;
+}
+
 function attach(shell: Shell): TerminalAttach {
-  return { id: shell.id, cwd: shell.cwd, backlog: shell.chunks.join(""), seq: shell.seq };
+  return { id: shell.id, number: shell.number, cwd: shell.cwd, backlog: shell.chunks.join(""), seq: shell.seq, exitCode: shell.running ? null : shell.exitCode };
 }

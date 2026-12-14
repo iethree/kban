@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { RotateCcw } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { Plus, RotateCcw, SquareTerminal, X } from "lucide-react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import type { DesktopProject } from "../../ipc/contract";
-import type { TerminalApi, TerminalAttach, TerminalEvents, TerminalSize } from "../../ipc/terminal";
+import type { TerminalAttach, TerminalSize } from "../../ipc/terminal";
 import { kban } from "../bridge";
 import { openWebLink } from "./links";
+import { addTab, closeTab, NO_TABS, OutputRouter, replaceShell, selectTab, shellExited, tabsFromList, type TabsState } from "./tabs";
 
 /** The app's colours, so the terminal follows light and dark mode like the rest of the window. */
 function themeOf(el: HTMLElement): ITheme {
@@ -24,48 +25,175 @@ function themeOf(el: HTMLElement): ITheme {
   };
 }
 
-/** A shell in the project's repository. It keeps running while the pane is closed, until it exits or the app quits. */
+/** The shell each project showed last, so its pane opens on the same tab again. */
+const lastShown = new Map<string, string>();
+
+const tabLabel = (shell: TerminalAttach) => `Shell ${shell.number}`;
+
+/**
+ * Shells in the project's repository, one per tab. They keep running while the pane is closed or
+ * moved, until their tab closes, they exit, the project is removed or the app quits.
+ */
 export function TerminalPanel({ project }: { project: DesktopProject }) {
+  const [state, setState] = useState<TabsState>(NO_TABS);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const router = useRef(new OutputRouter()).current;
+  /** Exit codes of shells that ended, in case one ends before its tab is added. */
+  const exits = useRef(new Map<string, number>()).current;
+  /** The size of the tabs' terminals, for the next shell. */
+  const size = useRef<TerminalSize>({ cols: 80, rows: 24 });
+  const live = useRef(true);
+
+  const withExit = (shell: TerminalAttach): TerminalAttach => (exits.has(shell.id) ? { ...shell, exitCode: exits.get(shell.id)! } : shell);
+
+  const newTab = async () => {
+    const result = await kban.invoke("terminal:create", project.id, size.current);
+    if (!live.current) return;
+    if (!result.ok) return setError(result.error);
+    setError(null);
+    setState((s) => addTab(s, withExit(result.terminal)));
+  };
+
+  const restart = async (key: string, id: string) => {
+    const result = await kban.invoke("terminal:restart", id, size.current);
+    if (!live.current) return;
+    if (!result.ok) return setError(result.error);
+    setError(null);
+    router.forget(id);
+    setState((s) => replaceShell(s, key, withExit(result.terminal)));
+  };
+
+  const close = (key: string, id: string) => {
+    setState((s) => closeTab(s, key));
+    router.forget(id);
+    void kban.invoke("terminal:close", id);
+  };
+
+  useEffect(() => {
+    live.current = true;
+    const offData = kban.on("terminal:data", (event) => router.push(event));
+    const offExit = kban.on("terminal:exit", (event) => {
+      exits.set(event.id, event.exitCode);
+      setState((s) => shellExited(s, event.id, event.exitCode));
+    });
+    // Per run of this effect, so that only the last run's list is used when it runs twice.
+    let current = true;
+    void kban.invoke("terminal:list", project.id).then(async (shells) => {
+      if (!current) return;
+      if (shells.length) setState(tabsFromList(shells, lastShown.get(project.id) ?? null));
+      // The first time the pane opens, it opens with a shell.
+      else await newTab();
+      setLoaded(true);
+    });
+    return () => {
+      current = false;
+      live.current = false;
+      offData();
+      offExit();
+    };
+    // The panel is keyed by project.
+  }, []);
+
+  const activeTab = state.tabs.find((t) => t.key === state.active);
+  useEffect(() => {
+    if (activeTab) lastShown.set(project.id, activeTab.shell.id);
+  }, [activeTab?.shell.id]);
+
+  const onTabAuxClick = (key: string, id: string) => (event: MouseEvent) => {
+    // Middle-click closes a tab, as in a browser.
+    if (event.button === 1) close(key, id);
+  };
+
+  return (
+    <aside className="terminal-pane" aria-label="Terminal">
+      <header className="chat-header terminal-header">
+        <div className="terminal-tabs" role="tablist" aria-label="Terminals">
+          {state.tabs.map(({ key, shell }) => {
+            const active = key === state.active;
+            const label = tabLabel(shell);
+            return (
+              <div
+                key={key}
+                className={`terminal-tab${active ? " is-active" : ""}${shell.exitCode !== null ? " is-exited" : ""}`}
+                onAuxClick={onTabAuxClick(key, shell.id)}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  id={`terminal-tab-${key}`}
+                  aria-selected={active}
+                  aria-controls={`terminal-panel-${key}`}
+                  className="terminal-tab-label"
+                  title={shell.exitCode !== null ? `${label} (exited)` : label}
+                  onClick={() => setState((s) => selectTab(s, key))}
+                >
+                  <SquareTerminal size={12} aria-hidden />
+                  {label}
+                </button>
+                <button type="button" className="terminal-tab-close" onClick={() => close(key, shell.id)} aria-label={`Close ${label}`} title={`Close ${label}`}>
+                  <X size={11} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <button type="button" className="btn btn-ghost btn-sm terminal-new" onClick={() => void newTab()} aria-label="New terminal" title="New terminal">
+          <Plus size={14} />
+        </button>
+      </header>
+      {error && <p className="form-error chat-error">{error}</p>}
+      <div className="terminal-tab-panels">
+        {state.tabs.map(({ key, shell }) => (
+          <TerminalTab
+            key={key}
+            tabKey={key}
+            shell={shell}
+            active={key === state.active}
+            router={router}
+            onSize={(s) => (size.current = s)}
+            onRestart={() => void restart(key, shell.id)}
+          />
+        ))}
+        {loaded && !state.tabs.length && (
+          <div className="terminal-empty">
+            <p>No terminals open.</p>
+            <button type="button" className="btn btn-sm" onClick={() => void newTab()}>
+              <Plus size={14} />
+              New terminal
+            </button>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+/**
+ * One tab's terminal. It stays mounted while other tabs are shown, hidden rather than removed, so its
+ * scrollback and state are kept; when its shell starts again it's cleared for the new one.
+ */
+function TerminalTab({
+  tabKey,
+  shell,
+  active,
+  router,
+  onSize,
+  onRestart,
+}: {
+  tabKey: string;
+  shell: TerminalAttach;
+  active: boolean;
+  router: OutputRouter;
+  onSize: (size: TerminalSize) => void;
+  onRestart: () => void;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
-  /** The shell being shown, and the last output written from it. */
-  const current = useRef<{ id: string; seq: number } | null>(null);
-  /** Output that arrived while a shell was starting, before `terminal:open` answered. */
-  const pending = useRef<TerminalEvents["terminal:data"][]>([]);
-  const [attached, setAttached] = useState<TerminalAttach | null>(null);
-  const [exited, setExited] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const size = (): TerminalSize => ({ cols: term.current?.cols ?? 80, rows: term.current?.rows ?? 24 });
-
-  /** Shows the shell main started or found: its backlog, then whatever came after it. */
-  const show = (result: ReturnType<TerminalApi["terminal:open"]>, reset: boolean) => {
-    const t = term.current;
-    if (!t) return;
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-    setError(null);
-    setExited(null);
-    if (reset) t.reset();
-    const shown = { id: result.terminal.id, seq: result.terminal.seq };
-    current.current = shown;
-    t.write(result.terminal.backlog);
-    for (const event of pending.current.splice(0)) {
-      if (event.id === shown.id && event.seq > shown.seq) {
-        shown.seq = event.seq;
-        t.write(event.data);
-      }
-    }
-    setAttached(result.terminal);
-    t.focus();
-  };
-
-  const restart = async () => {
-    current.current = null;
-    show(await kban.invoke("terminal:restart", project.id, size()), true);
-  };
+  /** The shell this terminal shows now: input and resizes go to it. */
+  const shown = useRef<string | null>(null);
+  const callbacks = useRef({ onSize });
+  callbacks.current = { onSize };
 
   useEffect(() => {
     const el = host.current!;
@@ -87,82 +215,72 @@ export function TerminalPanel({ project }: { project: DesktopProject }) {
     t.loadAddon(new WebLinksAddon((_event, uri) => void openWebLink(uri)));
     t.open(el);
     term.current = t;
-    try {
-      f.fit();
-    } catch {}
-
-    // Output from the shell. Events can arrive before `terminal:open` answers; those already in its backlog are skipped.
-    const offData = kban.on("terminal:data", (event) => {
-      const shown = current.current;
-      if (!shown) return void pending.current.push(event);
-      if (event.id !== shown.id || event.seq <= shown.seq) return;
-      shown.seq = event.seq;
-      t.write(event.data);
-    });
-    const offExit = kban.on("terminal:exit", (event) => {
-      if (event.id === current.current?.id) setExited(event.exitCode);
-    });
-    const input = t.onData((data) => {
-      const shown = current.current;
-      if (shown) void kban.invoke("terminal:write", shown.id, data);
-    });
-    const resized = t.onResize(({ cols, rows }) => {
-      const shown = current.current;
-      if (shown) void kban.invoke("terminal:resize", shown.id, { cols, rows });
-    });
-    const observer = new ResizeObserver(() => {
+    const fit = () => {
+      // A pane that's collapsed to nothing has no size to fit to.
+      if (!el.clientWidth || !el.clientHeight) return;
       try {
         f.fit();
       } catch {}
+    };
+    fit();
+
+    const input = t.onData((data) => {
+      if (shown.current) void kban.invoke("terminal:write", shown.current, data);
     });
+    const resized = t.onResize(({ cols, rows }) => {
+      callbacks.current.onSize({ cols, rows });
+      if (shown.current) void kban.invoke("terminal:resize", shown.current, { cols, rows });
+    });
+    const observer = new ResizeObserver(fit);
     observer.observe(el);
     const scheme = matchMedia("(prefers-color-scheme: dark)");
     const retheme = () => (t.options.theme = themeOf(el));
     scheme.addEventListener("change", retheme);
 
-    let live = true;
-    void kban.invoke("terminal:open", project.id, { cols: t.cols, rows: t.rows }).then((result) => {
-      if (live) show(result, false);
-    });
-
     return () => {
-      live = false;
-      offData();
-      offExit();
       input.dispose();
       resized.dispose();
       observer.disconnect();
       scheme.removeEventListener("change", retheme);
       t.dispose();
       term.current = null;
-      current.current = null;
-      pending.current = [];
     };
-    // One terminal per mount: the panel is keyed by project.
   }, []);
 
+  // Shows the shell: its backlog, then whatever comes after it. A shell started again in this tab replaces the last one's output.
+  useEffect(() => {
+    const t = term.current!;
+    if (shown.current !== null) t.reset();
+    shown.current = shell.id;
+    t.write(shell.backlog);
+    const detach = router.attach(shell.id, shell.seq, (data) => t.write(data));
+    // The shell may have been started, or last shown, at another size.
+    callbacks.current.onSize({ cols: t.cols, rows: t.rows });
+    void kban.invoke("terminal:resize", shell.id, { cols: t.cols, rows: t.rows });
+    return detach;
+  }, [shell.id]);
+
+  useEffect(() => {
+    if (active) term.current?.focus();
+  }, [active, shell.id]);
+
   return (
-    <aside className="terminal-pane" aria-label="Terminal">
-      <header className="chat-header terminal-header">
-        <span className="terminal-cwd" title={attached?.cwd}>
-          {attached?.cwd.split("/").filter(Boolean).pop() ?? ""}
-        </span>
-        <span className="chat-header-fill" />
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void restart()} title="Restart the shell">
-          <RotateCcw size={14} />
-        </button>
-      </header>
-      {error && <p className="form-error chat-error">{error}</p>}
-      {exited !== null && (
+    <div
+      className={`terminal-tab-panel${active ? " is-active" : ""}`}
+      role="tabpanel"
+      id={`terminal-panel-${tabKey}`}
+      aria-labelledby={`terminal-tab-${tabKey}`}
+    >
+      {shell.exitCode !== null && (
         <div className="terminal-exited" role="status">
-          The shell exited{exited ? ` with code ${exited}` : ""}.
-          <button type="button" className="btn btn-sm" onClick={() => void restart()}>
+          The shell exited{shell.exitCode ? ` with code ${shell.exitCode}` : ""}.
+          <button type="button" className="btn btn-sm" onClick={onRestart}>
             <RotateCcw size={14} />
             Start a new shell
           </button>
         </div>
       )}
       <div className="terminal-host" ref={host} onClick={() => term.current?.focus()} />
-    </aside>
+    </div>
   );
 }

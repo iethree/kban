@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { TerminalEvents } from "../src/ipc/terminal";
-import { clampSize, shellEnv, Terminals, type Pty, type SpawnPty } from "../src/main/terminal";
+import { clampSize, nextNumber, shellEnv, Terminals, type Pty, type SpawnPty } from "../src/main/terminal";
 import { dragWidths, loadPanes, loadWidths, saveWidths, setPane, splitColumns } from "../src/renderer/panes";
 
 class FakePty implements Pty {
@@ -55,10 +55,12 @@ function setup(backlogLimit?: number) {
   return { terminals, ptys, events };
 }
 
+const SIZE = { cols: 80, rows: 24 };
+
 test("a project's shell starts in its repository as a login shell", () => {
   const { terminals, ptys } = setup();
-  const attached = terminals.open("p1", "/repo", { cols: 100, rows: 30 });
-  expect(attached).toEqual({ id: "p1:1", cwd: "/repo", backlog: "", seq: 0 });
+  const attached = terminals.create("p1", "/repo", { cols: 100, rows: 30 });
+  expect(attached).toEqual({ id: "p1:1", number: 1, cwd: "/repo", backlog: "", seq: 0, exitCode: null });
   expect(ptys).toHaveLength(1);
   expect(ptys[0]!.file).toBe("/bin/zsh");
   expect(ptys[0]!.args).toEqual(["-l"]);
@@ -67,73 +69,116 @@ test("a project's shell starts in its repository as a login shell", () => {
   expect(ptys[0]!.options.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
 });
 
-test("output is sent with a sequence number, and opening again returns it as the backlog", () => {
+test("output is sent with a sequence number, and listing the shells returns it as the backlog", () => {
   const { terminals, ptys, events } = setup();
-  terminals.open("p1", "/repo", { cols: 80, rows: 24 });
+  terminals.create("p1", "/repo", SIZE);
   ptys[0]!.output("$ ");
   ptys[0]!.output("ls\r\n");
   expect(events).toEqual([
     { event: "terminal:data", payload: { id: "p1:1", seq: 1, data: "$ " } },
     { event: "terminal:data", payload: { id: "p1:1", seq: 2, data: "ls\r\n" } },
   ]);
-  const again = terminals.open("p1", "/elsewhere", { cols: 120, rows: 40 });
-  expect(again).toEqual({ id: "p1:1", cwd: "/repo", backlog: "$ ls\r\n", seq: 2 });
-  // The running shell is reused and resized to the new pane, not started again.
+  expect(terminals.list("p1")).toEqual([{ id: "p1:1", number: 1, cwd: "/repo", backlog: "$ ls\r\n", seq: 2, exitCode: null }]);
+  // Listing reattaches to running shells; it starts none.
   expect(ptys).toHaveLength(1);
-  expect(ptys[0]!.sizes).toEqual([[120, 40]]);
+  expect(terminals.list("p2")).toEqual([]);
 });
 
-test("each project has its own shell, and input and resizes go to the right one", () => {
+test("a project has a shell per tab, in tab order, each with its own input, size and output", () => {
   const { terminals, ptys } = setup();
-  const a = terminals.open("p1", "/a", { cols: 80, rows: 24 });
-  const b = terminals.open("p2", "/b", { cols: 80, rows: 24 });
-  expect(a.id).not.toBe(b.id);
+  const a = terminals.create("p1", "/repo", SIZE);
+  const b = terminals.create("p1", "/repo", SIZE);
+  const c = terminals.create("p2", "/other", SIZE);
+  expect([a.id, b.id, c.id]).toEqual(["p1:1", "p1:2", "p2:3"]);
+  expect([a.number, b.number, c.number]).toEqual([1, 2, 1]);
   terminals.write(b.id, "echo hi\r");
   terminals.resize(a.id, { cols: 90, rows: 20 });
   expect(ptys[0]!.written).toEqual([]);
   expect(ptys[1]!.written).toEqual(["echo hi\r"]);
   expect(ptys[0]!.sizes).toEqual([[90, 20]]);
+  expect(ptys[1]!.sizes).toEqual([]);
+  ptys[0]!.output("a");
+  ptys[1]!.output("b");
+  expect(terminals.list("p1").map((t) => [t.id, t.backlog])).toEqual([["p1:1", "a"], ["p1:2", "b"]]);
+  expect(terminals.list("p2").map((t) => t.id)).toEqual(["p2:3"]);
   terminals.write("nope", "x");
+});
+
+test("closing a tab kills its shell and no other, and a new tab takes the lowest free number", () => {
+  const { terminals, ptys, events } = setup();
+  const a = terminals.create("p1", "/repo", SIZE);
+  terminals.create("p1", "/repo", SIZE);
+  terminals.create("p1", "/repo", SIZE);
+  terminals.close(a.id);
+  expect(ptys.map((p) => p.killed)).toEqual([true, false, false]);
+  expect(terminals.list("p1").map((t) => t.number)).toEqual([2, 3]);
+  // The killed shell's exit and late output aren't reported.
+  ptys[0]!.output("late");
+  expect(events).toEqual([]);
+  expect(terminals.create("p1", "/repo", SIZE).number).toBe(1);
+  expect(terminals.list("p1").map((t) => t.number)).toEqual([2, 3, 1]);
+  terminals.close(a.id);
+  expect(ptys.filter((p) => p.killed)).toHaveLength(1);
 });
 
 test("the backlog keeps only the latest output", () => {
   const { terminals, ptys } = setup(10);
-  terminals.open("p1", "/repo", { cols: 80, rows: 24 });
+  terminals.create("p1", "/repo", SIZE);
   ptys[0]!.output("0123456789");
   ptys[0]!.output("abcdef");
-  expect(terminals.open("p1", "/repo", { cols: 80, rows: 24 }).backlog).toBe("6789abcdef");
+  expect(terminals.list("p1")[0]!.backlog).toBe("6789abcdef");
   ptys[0]!.output("x".repeat(25));
-  expect(terminals.open("p1", "/repo", { cols: 80, rows: 24 }).backlog).toBe("x".repeat(10));
+  expect(terminals.list("p1")[0]!.backlog).toBe("x".repeat(10));
 });
 
-test("a shell that exits is reported, and the next open starts a new one", () => {
+test("a shell that exits is reported and keeps its tab until it's closed or started again", () => {
   const { terminals, ptys, events } = setup();
-  terminals.open("p1", "/repo", { cols: 80, rows: 24 });
+  const a = terminals.create("p1", "/repo", SIZE);
+  ptys[0]!.output("bye");
   ptys[0]!.exit(0);
   expect(events.at(-1)).toEqual({ event: "terminal:exit", payload: { id: "p1:1", exitCode: 0 } });
-  terminals.write("p1:1", "ignored");
+  terminals.write(a.id, "ignored");
   expect(ptys[0]!.written).toEqual([]);
-  const next = terminals.open("p1", "/repo", { cols: 80, rows: 24 });
-  expect(next).toEqual({ id: "p1:2", cwd: "/repo", backlog: "", seq: 0 });
-  expect(ptys).toHaveLength(2);
+  expect(terminals.list("p1")).toEqual([{ id: "p1:1", number: 1, cwd: "/repo", backlog: "bye", seq: 1, exitCode: 0 }]);
+  const next = terminals.restart(a.id, "/repo", SIZE);
+  expect(next).toEqual({ id: "p1:2", number: 1, cwd: "/repo", backlog: "", seq: 0, exitCode: null });
+  expect(terminals.list("p1").map((t) => t.id)).toEqual(["p1:2"]);
 });
 
-test("restart kills the shell quietly and starts another; late output from the old one is dropped", () => {
+test("restart kills the shell quietly and starts another in the same tab; late output from the old one is dropped", () => {
   const { terminals, ptys, events } = setup();
-  terminals.open("p1", "/repo", { cols: 80, rows: 24 });
-  const next = terminals.restart("p1", "/repo", { cols: 80, rows: 24 });
-  expect(ptys[0]!.killed).toBe(true);
-  expect(next.id).toBe("p1:2");
-  ptys[0]!.output("late");
+  terminals.create("p1", "/repo", SIZE);
+  const b = terminals.create("p1", "/repo", SIZE);
+  terminals.create("p1", "/repo", SIZE);
+  const next = terminals.restart(b.id, "/repo", SIZE)!;
+  expect(ptys[1]!.killed).toBe(true);
+  expect(next).toMatchObject({ id: "p1:4", number: 2 });
+  expect(terminals.list("p1").map((t) => t.id)).toEqual(["p1:1", "p1:4", "p1:3"]);
+  expect(terminals.projectOf(next.id)).toBe("p1");
+  ptys[1]!.output("late");
   expect(events).toEqual([]);
+  expect(terminals.restart("nope", "/repo", SIZE)).toBeNull();
+  expect(terminals.projectOf("nope")).toBeNull();
 });
 
-test("closeAll kills every shell", () => {
+test("closing a project kills its shells only; closeAll kills every shell", () => {
   const { terminals, ptys } = setup();
-  terminals.open("p1", "/a", { cols: 80, rows: 24 });
-  terminals.open("p2", "/b", { cols: 80, rows: 24 });
+  terminals.create("p1", "/a", SIZE);
+  terminals.create("p1", "/a", SIZE);
+  terminals.create("p2", "/b", SIZE);
+  terminals.closeProject("p1");
+  expect(ptys.map((p) => p.killed)).toEqual([true, true, false]);
+  expect(terminals.list("p1")).toEqual([]);
+  terminals.create("p3", "/c", SIZE);
   terminals.closeAll();
-  expect(ptys.map((p) => p.killed)).toEqual([true, true]);
+  expect(ptys.map((p) => p.killed)).toEqual([true, true, true, true]);
+  expect(terminals.list("p2")).toEqual([]);
+});
+
+test("the lowest free tab number is used", () => {
+  expect(nextNumber([])).toBe(1);
+  expect(nextNumber([{ number: 1 }, { number: 2 }])).toBe(3);
+  expect(nextNumber([{ number: 3 }, { number: 1 }])).toBe(2);
 });
 
 test("sizes are clamped to what a pseudo-terminal accepts", () => {

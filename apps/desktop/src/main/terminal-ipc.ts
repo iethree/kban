@@ -1,7 +1,7 @@
 import { accessSync, chmodSync, constants, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
-import type { TerminalApi, TerminalEvents } from "../ipc/terminal";
+import type { TerminalApi, TerminalAttach, TerminalEvents, TerminalResult } from "../ipc/terminal";
 import { SHELL_INIT_FILES, Terminals, type SpawnPty } from "./terminal";
 
 type Handle = <C extends keyof TerminalApi>(channel: C, fn: (...args: Parameters<TerminalApi[C]>) => ReturnType<TerminalApi[C]>) => void;
@@ -63,7 +63,7 @@ export function writeShellInit(dir: string): string | null {
   }
 }
 
-/** Registers the terminal pane's calls. Returns the terminals, so the app can end them when it quits. */
+/** Registers the terminal pane's calls. Returns the terminals, so the app can end them when a project is removed or it quits. */
 export function registerTerminals({
   handle,
   emit,
@@ -90,16 +90,24 @@ export function registerTerminals({
     if (path === null) throw new Error("There's no such project.");
     return isDirectory(path) ? path : homedir();
   };
-  const result = (fn: () => ReturnType<Terminals["open"]>) => {
+  const result = (fn: () => TerminalAttach | null): TerminalResult => {
     try {
-      return { ok: true as const, terminal: fn() };
+      const terminal = fn();
+      return terminal ? { ok: true, terminal } : { ok: false, error: "That terminal has closed." };
     } catch (err) {
       console.error(err);
-      return { ok: false as const, error: `Couldn't start a shell: ${err instanceof Error ? err.message : String(err)}` };
+      return { ok: false, error: `Couldn't start a shell: ${err instanceof Error ? err.message : String(err)}` };
     }
   };
-  handle("terminal:open", (projectId, size) => result(() => terminals.open(projectId, cwdOf(projectId), size)));
-  handle("terminal:restart", (projectId, size) => result(() => terminals.restart(projectId, cwdOf(projectId), size)));
+  handle("terminal:list", (projectId) => terminals.list(String(projectId)));
+  handle("terminal:create", (projectId, size) => result(() => terminals.create(projectId, cwdOf(projectId), size)));
+  handle("terminal:restart", (id, size) =>
+    result(() => {
+      const projectId = terminals.projectOf(id);
+      return projectId === null ? null : terminals.restart(id, cwdOf(projectId), size);
+    }),
+  );
+  handle("terminal:close", (id) => terminals.close(String(id)));
   handle("terminal:write", (id, data) => terminals.write(id, String(data)));
   handle("terminal:resize", (id, size) => terminals.resize(id, size));
   return terminals;

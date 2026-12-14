@@ -266,7 +266,7 @@ app.whenReady().then(async () => {
   });
   handle("projects:remove", (id) => {
     boards.close(id);
-    terminals.close(id);
+    terminals.closeProject(id);
     registry.remove(id);
   });
   // Every board in the app has a key, so only people with it can add the cards agents here run.

@@ -1074,6 +1074,123 @@ body.is-moving-pane .desk-split-pane {
   white-space: nowrap;
 }
 
+/* The terminal pane's tab strip: one tab per shell, and a button for another. */
+.terminal-header {
+  gap: 2px;
+  padding: 0 6px;
+}
+
+.terminal-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.terminal-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+  color: var(--text-3);
+}
+
+.terminal-tab:hover {
+  background: color-mix(in srgb, var(--text) 5%, var(--bg));
+  color: var(--text-2);
+}
+
+.terminal-tab.is-active {
+  background: color-mix(in srgb, var(--text) 9%, var(--bg));
+  color: var(--text);
+}
+
+.terminal-tab.is-exited .terminal-tab-label {
+  text-decoration: line-through;
+  text-decoration-color: var(--text-3);
+}
+
+.terminal-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 2px 4px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.terminal-tab-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.terminal-tab:is(:hover, :focus-within, .is-active) .terminal-tab-close {
+  opacity: 1;
+}
+
+.terminal-tab-close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+.terminal-new {
+  flex: none;
+}
+
+/* Every tab's terminal stays mounted, stacked; only the shown one is visible. */
+.terminal-tab-panels {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.terminal-tab-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+}
+
+.terminal-tab-panel.is-active {
+  visibility: visible;
+}
+
+.terminal-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  color: var(--text-3);
+}
+
+.terminal-empty p {
+  margin: 0;
+}
+
 .terminal-exited {
   display: flex;
   align-items: center;
