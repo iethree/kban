@@ -3,7 +3,9 @@ import { GripVertical, X } from "lucide-react";
 import {
   dragRows,
   dragWidths,
-  dropEdge,
+  dropAt,
+  dropLabel,
+  dropRect,
   flexPane,
   loadWidths,
   ROW_HANDLE,
@@ -158,59 +160,88 @@ export function PaneLayout({
     commit(next);
   };
 
-  // Moving: drag a pane's title bar onto another pane.
-  const move = useRef<{ pane: string; x: number; y: number; started: boolean } | null>(null);
+  // Moving: drag a pane's title bar onto another pane. The panes are measured once, when the drag
+  // begins, and the pointer is read at most once a frame. A ghost of the title bar follows the
+  // pointer without React drawing anything; React draws again only when the drop target changes.
+  const move = useRef<{
+    pane: string;
+    x: number;
+    y: number;
+    started: boolean;
+    /** Where the pointer was last. */
+    at: { x: number; y: number };
+    rects: { id: string; rect: DOMRect }[];
+    origin: { left: number; top: number };
+    frame: number;
+  } | null>(null);
+  const ghost = useRef<HTMLDivElement | null>(null);
   const [moving, setMoving] = useState<string | null>(null);
-  const [drop, setDrop] = useState<{ target: string; edge: DropEdge } | null>(null);
-  const dropAt = (pane: string, x: number, y: number): { target: string; edge: DropEdge } | null => {
-    for (const el of container.current?.querySelectorAll<HTMLElement>(":scope > [data-pane]") ?? []) {
-      const rect = el.getBoundingClientRect();
-      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
-      const target = el.dataset.pane!;
-      return target === pane ? null : { target, edge: dropEdge(rect, x, y) };
-    }
-    return null;
+  /** Where the pane would go, and the box that shows it; `shown` is false over no target, so the box fades where it was. */
+  const [drop, setDrop] = useState<{ target: string; edge: DropEdge; box: { left: number; top: number; width: number; height: number }; shown: boolean } | null>(null);
+  const placeGhost = (el: HTMLDivElement | null) => {
+    const at = move.current?.at;
+    if (el && at) el.style.transform = `translate(${at.x + 14}px, ${at.y + 8}px)`;
+  };
+  const followPointer = () => {
+    const m = move.current;
+    if (!m) return;
+    m.frame = 0;
+    placeGhost(ghost.current);
+    const next = dropAt(m.rects, m.pane, m.at.x, m.at.y);
+    setDrop((prev) => {
+      if (!next) return prev && prev.shown ? { ...prev, shown: false } : prev;
+      if (prev?.shown && prev.target === next.target && prev.edge === next.edge) return prev;
+      const rect = m.rects.find((r) => r.id === next.target)!.rect;
+      return { ...next, box: dropRect(rect, next.edge, m.origin), shown: true };
+    });
+  };
+  const stopMove = () => {
+    const m = move.current;
+    move.current = null;
+    if (m?.frame) cancelAnimationFrame(m.frame);
+    document.body.classList.remove("is-moving-pane");
+    setMoving(null);
+    setDrop(null);
+    return m;
   };
   const onTitleDown = (pane: string) => (event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    move.current = { pane, x: event.clientX, y: event.clientY, started: false };
+    const at = { x: event.clientX, y: event.clientY };
+    move.current = { pane, ...at, started: false, at, rects: [], origin: { left: 0, top: 0 }, frame: 0 };
   };
   const onTitleMove = (event: PointerEvent<HTMLElement>) => {
     const m = move.current;
     if (!m) return;
+    m.at = { x: event.clientX, y: event.clientY };
     if (!m.started) {
       if (Math.hypot(event.clientX - m.x, event.clientY - m.y) < DRAG_SLOP) return;
       m.started = true;
+      // The layout doesn't change while a pane is dragged, so these hold until it's dropped.
+      m.rects = [...(container.current?.querySelectorAll<HTMLElement>(":scope > [data-pane]") ?? [])].map((el) => ({ id: el.dataset.pane!, rect: el.getBoundingClientRect() }));
+      m.origin = container.current?.getBoundingClientRect() ?? m.origin;
       setMoving(m.pane);
       document.body.classList.add("is-moving-pane");
     }
-    setDrop(dropAt(m.pane, event.clientX, event.clientY));
+    if (!m.frame) m.frame = requestAnimationFrame(followPointer);
   };
   const endMove = (event: PointerEvent<HTMLElement>, commit: boolean) => {
-    const m = move.current;
-    if (!m) return;
-    move.current = null;
+    if (!move.current) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    document.body.classList.remove("is-moving-pane");
-    setMoving(null);
-    setDrop(null);
-    const target = m.started && commit ? dropAt(m.pane, event.clientX, event.clientY) : null;
+    const m = stopMove()!;
+    const target = m.started && commit ? dropAt(m.rects, m.pane, event.clientX, event.clientY) : null;
     if (target) onMove(m.pane, target.target, target.edge);
   };
   // Escape drops the pane back where it was.
   useEffect(() => {
     if (!moving) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      move.current = null;
-      document.body.classList.remove("is-moving-pane");
-      setMoving(null);
-      setDrop(null);
+      if (event.key === "Escape") stopMove();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [moving]);
+  const movingPane = moving ? byId.get(moving) : undefined;
 
   // Where each pane sits: its column, and its share of the column's height.
   const place = new Map<string, { column: number; top: string; height: string }>();
@@ -300,10 +331,25 @@ export function PaneLayout({
               </button>
             </header>
             <div className="desk-split-pane">{pane.node}</div>
-            {drop?.target === pane.id && <div className={`desk-drop-indicator is-${drop.edge}`} aria-hidden />}
           </section>
         );
       })}
+      {drop && (
+        <div
+          className={`desk-drop-indicator${drop.shown ? " is-shown" : ""}`}
+          style={{ transform: `translate(${drop.box.left}px, ${drop.box.top}px)`, width: drop.box.width, height: drop.box.height }}
+          aria-hidden
+        >
+          <span className="desk-drop-label">{dropLabel(drop.edge, byId.get(drop.target)?.label ?? drop.target)}</span>
+        </div>
+      )}
+      {movingPane && (
+        <div className="desk-pane-ghost" ref={(el) => { ghost.current = el; placeGhost(el); }} aria-hidden>
+          <GripVertical size={12} />
+          <movingPane.icon size={12} />
+          <span>{movingPane.label}</span>
+        </div>
+      )}
     </div>
   );
 }

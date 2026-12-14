@@ -214,3 +214,46 @@ export function dragRows(column: readonly string[], start: PaneWidths, handle: n
   next[bottom] = (pair - a) / room;
   return { ...start, ...next };
 }
+
+type Rect = { left: number; top: number; width: number; height: number };
+
+/**
+ * Where dropping `pane` at (x, y) would put it, from the panes' rects as they were when the drag began:
+ * the pane under the point and its nearest edge. Null over the pane itself or outside every pane.
+ */
+export function dropAt(rects: readonly { id: string; rect: Rect }[], pane: string, x: number, y: number): { target: string; edge: DropEdge } | null {
+  const hit = rects.find(({ rect }) => x >= rect.left && x <= rect.left + rect.width && y >= rect.top && y <= rect.top + rect.height);
+  return !hit || hit.id === pane ? null : { target: hit.id, edge: dropEdge(hit.rect, x, y) };
+}
+
+/** The half of the target's `rect` a drop on `edge` fills, relative to `origin` (the layout's own rect). */
+export function dropRect(rect: Rect, edge: DropEdge, origin: { left: number; top: number }): Rect {
+  const left = rect.left - origin.left;
+  const top = rect.top - origin.top;
+  const halfW = rect.width / 2;
+  const halfH = rect.height / 2;
+  switch (edge) {
+    case "left":
+      return { left, top, width: halfW, height: rect.height };
+    case "right":
+      return { left: left + halfW, top, width: halfW, height: rect.height };
+    case "top":
+      return { left, top, width: rect.width, height: halfH };
+    case "bottom":
+      return { left, top: top + halfH, width: rect.width, height: halfH };
+  }
+}
+
+/** What a drop on `target`'s `edge` does, in a few words for the drop indicator. */
+export function dropLabel(edge: DropEdge, target: string): string {
+  switch (edge) {
+    case "left":
+      return `Left of ${target}`;
+    case "right":
+      return `Right of ${target}`;
+    case "top":
+      return `Above ${target}`;
+    case "bottom":
+      return `Below ${target}`;
+  }
+}

@@ -144,7 +144,6 @@ export function TerminalPanel({ project }: { project: DesktopProject }) {
   return (
     <aside className="terminal-pane" aria-label="Terminal">
       <header className="chat-header terminal-header">
-        <strong>Terminal</strong>
         <span className="terminal-cwd" title={attached?.cwd}>
           {attached?.cwd.split("/").filter(Boolean).pop() ?? ""}
         </span>

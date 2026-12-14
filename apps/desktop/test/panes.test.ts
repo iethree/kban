@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_LAYOUT,
   dragRows,
+  dropAt,
   dropEdge,
+  dropLabel,
+  dropRect,
   loadLayout,
   movePane,
   normalizeLayout,
@@ -152,5 +155,35 @@ describe("stacked pane heights", () => {
     expect(shares[0]! * 300).toBeCloseTo(100);
     expect(shares[1]! * 300).toBeCloseTo(110);
     expect(shares[2]! * 300).toBeCloseTo(90);
+  });
+});
+
+describe("drag feedback", () => {
+  const rects = [
+    { id: "board", rect: { left: 0, top: 0, width: 200, height: 100 } },
+    { id: "chat", rect: { left: 201, top: 0, width: 100, height: 100 } },
+  ];
+
+  test("the drop under the pointer comes from the rects measured when the drag began", () => {
+    expect(dropAt(rects, "chat", 20, 50)).toEqual({ target: "board", edge: "left" });
+    expect(dropAt(rects, "chat", 100, 95)).toEqual({ target: "board", edge: "bottom" });
+    expect(dropAt(rects, "board", 290, 50)).toEqual({ target: "chat", edge: "right" });
+    // Over the dragged pane itself, or over no pane: nowhere to drop.
+    expect(dropAt(rects, "chat", 250, 50)).toBeNull();
+    expect(dropAt(rects, "chat", 500, 50)).toBeNull();
+  });
+
+  test("the indicator fills the target's half on the drop's edge, relative to the layout", () => {
+    const rect = { left: 110, top: 60, width: 200, height: 100 };
+    const origin = { left: 10, top: 50 };
+    expect(dropRect(rect, "left", origin)).toEqual({ left: 100, top: 10, width: 100, height: 100 });
+    expect(dropRect(rect, "right", origin)).toEqual({ left: 200, top: 10, width: 100, height: 100 });
+    expect(dropRect(rect, "top", origin)).toEqual({ left: 100, top: 10, width: 200, height: 50 });
+    expect(dropRect(rect, "bottom", origin)).toEqual({ left: 100, top: 60, width: 200, height: 50 });
+  });
+
+  test("the indicator says where the pane will go", () => {
+    expect(dropLabel("left", "Board")).toBe("Left of Board");
+    expect(dropLabel("bottom", "Agents")).toBe("Below Agents");
   });
 });

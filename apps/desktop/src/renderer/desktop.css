@@ -866,7 +866,11 @@ body.is-resizing-rows {
   cursor: row-resize;
 }
 
-/* Each pane's title bar: drag it to move the pane. */
+/*
+ * Each pane's title bar: drag it to move the pane. It blends into the pane until it's highlighted
+ * (pointed at, focused inside, or being dragged); then it takes a colour and shows its grip and close
+ * button. Those keep their room while hidden, so nothing shifts when they show.
+ */
 .desk-pane-titlebar {
   display: flex;
   flex: none;
@@ -874,9 +878,9 @@ body.is-resizing-rows {
   gap: 6px;
   height: 24px;
   padding: 0 4px 0 6px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg);
   color: var(--text-3);
+  transition: background-color 0.12s ease;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -887,12 +891,28 @@ body.is-resizing-rows {
   -webkit-app-region: no-drag;
 }
 
-.desk-pane-grip {
-  opacity: 0.5;
+.desk-pane-grip,
+.desk-pane-close {
+  opacity: 0;
+  transition: opacity 0.12s ease;
 }
 
-.desk-pane-titlebar:hover .desk-pane-grip {
+.desk-pane-titlebar:hover,
+.desk-pane-titlebar:focus-within,
+.desk-layout-pane.is-moving .desk-pane-titlebar {
+  background: color-mix(in srgb, var(--text) 7%, var(--bg));
+  color: var(--text-2);
+}
+
+.desk-pane-titlebar:hover :is(.desk-pane-grip, .desk-pane-close),
+.desk-pane-titlebar:focus-within :is(.desk-pane-grip, .desk-pane-close),
+.desk-layout-pane.is-moving .desk-pane-grip {
   opacity: 1;
+}
+
+/* No close button on a pane being dragged. */
+body.is-moving-pane .desk-pane-close {
+  opacity: 0;
 }
 
 .desk-pane-title {
@@ -931,30 +951,74 @@ body.is-moving-pane .desk-split-pane {
   pointer-events: none;
 }
 
-/* Where a dragged pane would go: the half of the pane under the pointer, on the nearest edge. */
+/*
+ * Where a dragged pane would go: the half of the pane under the pointer, on the nearest edge. One box
+ * for the whole layout, so it slides from one place to the next rather than jumping, and fades out
+ * where it was when the pointer leaves every target.
+ */
 .desk-drop-indicator {
   position: absolute;
+  top: 0;
+  left: 0;
   z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   border: 2px solid var(--accent);
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 18%, transparent);
+  opacity: 0;
   pointer-events: none;
+  transition:
+    transform 0.14s ease-out,
+    width 0.14s ease-out,
+    height 0.14s ease-out,
+    opacity 0.1s linear;
 }
 
-.desk-drop-indicator.is-left {
-  inset: 0 50% 0 0;
+.desk-drop-indicator.is-shown {
+  opacity: 1;
 }
 
-.desk-drop-indicator.is-right {
-  inset: 0 0 0 50%;
+.desk-drop-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.desk-drop-indicator.is-top {
-  inset: 0 0 50% 0;
+/* A copy of the dragged pane's title bar that follows the pointer. */
+.desk-pane-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.18);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  pointer-events: none;
+  will-change: transform;
 }
 
-.desk-drop-indicator.is-bottom {
-  inset: 50% 0 0 0;
+@media (prefers-reduced-motion: reduce) {
+  .desk-drop-indicator {
+    transition: none;
+  }
 }
 
 /* Under the project's title bar, the panes' own headers are plain toolbars. */
@@ -1012,6 +1076,7 @@ body.is-moving-pane .desk-split-pane {
 
 /* The GitHub pane: open pull requests for the repository's branches. */
 .gh-pane {
+  --gh-merged: #8250df;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1063,6 +1128,10 @@ body.is-moving-pane .desk-split-pane {
   color: var(--text-3);
 }
 
+.gh-pull-icon.is-merged {
+  color: var(--gh-merged);
+}
+
 .gh-pull-main {
   display: flex;
   flex-direction: column;
@@ -1070,11 +1139,62 @@ body.is-moving-pane .desk-split-pane {
   min-width: 0;
 }
 
+/* The repository's name, beside the open/merged switch: centred on the header like the switch is. */
 .gh-repo-link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  margin-left: 6px;
+  line-height: 16px;
   text-decoration: none;
+}
+
+.gh-segmented {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  -webkit-app-region: no-drag;
+}
+
+.gh-segmented-item {
+  height: 20px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.gh-segmented-item[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.12),
+    0 1px 1.5px rgb(0 0 0 / 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  .gh-pane {
+    --gh-merged: #a371f7;
+  }
+
+  .gh-segmented-item[aria-checked="true"] {
+    background: color-mix(in srgb, var(--text) 22%, transparent);
+    box-shadow: 0 1px 1px rgb(0 0 0 / 0.25);
+  }
+}
+
+.gh-more {
+  display: block;
+  margin: 10px auto;
 }
 
 .gh-repo-link:hover {
@@ -1142,6 +1262,13 @@ body.is-moving-pane .desk-split-pane {
   font: inherit;
   font-size: 11.5px;
   line-height: 18px;
+}
+
+/* A pull request's CI as one small icon; its tooltip gives the counts. */
+.gh-checks {
+  display: inline-flex;
+  align-items: center;
+  cursor: default;
 }
 
 .gh-checks.is-passing,
