@@ -2529,12 +2529,8 @@ button.gh-card:hover {
   margin-inline: max(10px, var(--chat-gutter));
 }
 
-/* The sessions list keeps to a narrower column still: its rows are short, and the new-session
-   composer under it lines up with them. */
-.chat.is-list {
-  --chat-measure: 560px;
-}
-
+/* The sessions list keeps to the same column as the chat, and the new-session composer under it
+   lines up with its rows. */
 .chat.is-list .chat-sessions {
   padding-inline: max(6px, var(--chat-gutter));
 }
