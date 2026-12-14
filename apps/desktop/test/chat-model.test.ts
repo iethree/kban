@@ -9,6 +9,7 @@ import {
   diffStat,
   durationLabel,
   EMPTY_CHAT,
+  endShowsWorking,
   imageRefs,
   inlineImages,
   isImagePath,
@@ -269,6 +270,28 @@ test("runs of tool calls, with the thinking between them, are one work row; text
   expect(shape(chatRows([think("th"), text("a")]))).toEqual(["th", "a"]);
   // The row keeps its first tool call's id, which streaming doesn't change.
   expect(chatRows([{ kind: "thinking", id: "stream:m:0", text: "" }, tool("t1", "Bash")])[0]).toMatchObject({ kind: "work", id: "work:t1" });
+});
+
+test("the end of the chat shows the agent working only on a run of tool calls or the thinking it's in", () => {
+  const user: ChatItem = { kind: "user", id: "u", text: "Fix it" };
+  const working = (items: ChatItem[]) => endShowsWorking(chatRows(items), activeThinking(items, true));
+  // Nothing yet, or the user's message not yet answered.
+  expect(working([])).toBe(false);
+  expect(working([user])).toBe(false);
+  // A reply, with the agent's next step still to come.
+  expect(working([user, text("a")])).toBe(false);
+  // One tool call on its own, which can take a while.
+  expect(working([user, tool("t1", "Bash", {}, null)])).toBe(false);
+  // A subagent, or a board tool, in a row of its own.
+  expect(working([user, tool("ag", "Agent", {}, null)])).toBe(false);
+  // The thinking it's in, on its own or at the end of a run.
+  expect(working([user, think("th")])).toBe(true);
+  expect(working([user, tool("t1", "Bash"), think("th")])).toBe(true);
+  // A run of two or more tool calls carries the equalizer.
+  expect(working([user, tool("t1", "Bash"), tool("t2", "Read", {}, null)])).toBe(true);
+  // A folded turn is finished work.
+  const folded = turnRows([user, tool("t1", "Bash"), tool("t2", "Bash"), text("a"), { kind: "result", id: "r", costUsd: 0 }], false);
+  expect(endShowsWorking(folded.slice(0, 2), null)).toBe(false);
 });
 
 test("a run's summary names two kinds of work, commands and edits first, and counts the rest", () => {

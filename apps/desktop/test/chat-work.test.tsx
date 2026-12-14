@@ -96,3 +96,33 @@ test("a finished turn folds its work under how long it took, leaving the answer 
   expect([...host.querySelectorAll(".chat-text")].map(text)).toEqual(["Looking.", "Fixed."]);
   expect(text(host.querySelector(".chat-fold-body .chat-work-head"))).toContain("Ran 2 commands");
 });
+
+test("a working session whose chat ends in a message, a reply or one tool call shows a Working row", () => {
+  const user: ChatItem = { kind: "user", id: "u", text: "Fix it" };
+  const { host, render } = mount([user], { running: true, folds: true });
+  expect(text(host.querySelector(".chat-working"))).toBe("Working");
+  expect(host.querySelector(".chat-working .run-eq")).not.toBeNull();
+
+  render([user, { kind: "text", id: "a", text: "Looking." }]);
+  expect(host.querySelector(".chat-working")).not.toBeNull();
+
+  render([user, { kind: "text", id: "a", text: "Looking." }, bash("t1", "bun test", false)]);
+  expect(host.querySelector(".chat-working")).not.toBeNull();
+
+  // A run of commands carries its own equalizer, so there's no second one.
+  render([user, bash("t1", "bun test"), bash("t2", "bun run build", false)]);
+  expect(host.querySelector(".chat-working")).toBeNull();
+  expect(host.querySelectorAll(".run-eq")).toHaveLength(1);
+
+  // Nor while it's thinking: the thinking row shows it.
+  render([user, { kind: "thinking", id: "th", text: "hmm" }]);
+  expect(host.querySelector(".chat-working")).toBeNull();
+  expect(host.querySelector(".chat-thinking.is-active .run-eq")).not.toBeNull();
+});
+
+test("a session that isn't working (finished, or waiting for the user) shows no Working row", () => {
+  const items: ChatItem[] = [{ kind: "user", id: "u", text: "Fix it" }, { kind: "text", id: "a", text: "Which file?" }];
+  const { host } = mount(items, { running: false, live: true, folds: true });
+  expect(host.querySelector(".chat-working")).toBeNull();
+  expect(host.querySelector(".run-eq")).toBeNull();
+});

@@ -2567,7 +2567,8 @@ p.chat-empty {
    board-ui) beside a label a highlight sweeps across. Both stop once anything follows it or the
    turn ends, when the item loses `.is-active`. */
 
-.chat-thinking.is-active .chat-thinking-label {
+.chat-thinking.is-active .chat-thinking-label,
+.chat-working-label {
   background: linear-gradient(90deg, var(--text-3) 35%, var(--text) 50%, var(--text-3) 65%) 0 0 / 250% 100% no-repeat;
   -webkit-background-clip: text;
   background-clip: text;
@@ -2587,11 +2588,24 @@ p.chat-empty {
 
 /* Without motion, plain text (the equalizer stands still; see board-ui's reduced-motion rules). */
 @media (prefers-reduced-motion: reduce) {
-  .chat-thinking.is-active .chat-thinking-label {
+  .chat-thinking.is-active .chat-thinking-label,
+  .chat-working-label {
     background: none;
     color: var(--text-2);
     animation: none;
   }
+}
+
+/* A session (or subagent) that's working while the end of its chat doesn't show it: the user's
+   message not yet answered, a reply with more to come, a single long tool call (#139). The same
+   equalizer and sweeping label as the thinking above, sized like a thinking row's summary. */
+.chat-working {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--text-3);
+  font-size: 12px;
 }
 
 /* == Native board (#115) =====================================================

@@ -35,6 +35,7 @@ import {
   composerPlaceholder,
   diffStat,
   durationLabel,
+  endShowsWorking,
   imageRefs,
   sessionTitle,
   supervisorFirst,
@@ -240,9 +241,17 @@ function SessionList({
   );
 }
 
-/** A session's run badge, from its status (or, until that arrives, its record). */
+/**
+ * A session's run badge, from its status (or, until that arrives, its record). A session whose
+ * process is live keeps working however long its turn has gone without a change.
+ */
 export function StatusBadge({ session, status }: { session: SessionRecord; status: AgentStatus | undefined }) {
-  return <RunBadge run={{ state: status?.state ?? session.state, sessionId: session.id, machine: "", person: "", updatedAt: status?.changedAt ?? session.updatedAt }} />;
+  return (
+    <RunBadge
+      run={{ state: status?.state ?? session.state, sessionId: session.id, machine: "", person: "", updatedAt: status?.changedAt ?? session.updatedAt }}
+      live={!!status?.live}
+    />
+  );
 }
 
 /** A session's subagents under it in the sessions list: the running ones first, then the latest. */
@@ -434,7 +443,26 @@ export function ItemList({
   onFork: (at?: string) => void;
 }) {
   const rows = folds ? turnRows(items, live) : chatRows(items);
-  return <Rows rows={rows} active={activeThinking(items, running)} running={running} onOpen={onOpen} onFork={onFork} />;
+  const active = activeThinking(items, running);
+  return (
+    <>
+      <Rows rows={rows} active={active} running={running} onOpen={onOpen} onFork={onFork} />
+      {running && !endShowsWorking(rows, active) && <Working />}
+    </>
+  );
+}
+
+/**
+ * The agent is working and nothing at the end of the chat says so: it hasn't answered the user's
+ * message yet, or it's between a reply and its next step, or one tool call is taking a while.
+ */
+function Working() {
+  return (
+    <div className="chat-working" role="status">
+      <RunVisualizer />
+      <span className="chat-working-label">Working</span>
+    </div>
+  );
 }
 
 function Rows({
@@ -765,7 +793,7 @@ function SubagentCard({ item, onOpen, onFork }: { item: Extract<ChatItem, { kind
           <SubagentMeta agent={agent} />
           <div className="chat-agent-thread">
             <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={onFork} />
-            {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
+            {!items.length && !(thread.running && agent.status === "running") && <p className="chat-agent-empty">No messages were saved.</p>}
           </div>
           {agent.report && (
             <div className="chat-text chat-agent-report">
@@ -817,7 +845,7 @@ function SubagentView({
           {agent.prompt && <div className="chat-user chat-agent-prompt">{agent.prompt}</div>}
           {/* A subagent's messages can't be forked from: it isn't a session of its own. */}
           <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={() => {}} />
-          {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
+          {!items.length && !(thread.running && agent.status === "running") && <p className="chat-agent-empty">No messages were saved.</p>}
           {agent.report && (
             <div className="chat-text chat-agent-report">
               <ChatMarkdown source={agent.report} />

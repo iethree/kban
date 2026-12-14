@@ -372,6 +372,20 @@ export function turnRows(items: readonly ChatItem[], live: boolean): ChatRow[] {
   return rows;
 }
 
+/**
+ * Whether the last of the rows already shows the agent working, so the chat needs no "Working" row
+ * after it: a run of two or more tool calls (it carries the equalizer while it's the work going on
+ * now), or the thinking the agent is in (`active`, see `activeThinking`). Anything else at the end
+ * (the user's message, a reply, a single tool call, a folded turn) or no rows at all says nothing.
+ */
+export function endShowsWorking(rows: readonly ChatRow[], active: string | null): boolean {
+  const last = rows.at(-1);
+  if (!last) return false;
+  if (last.kind === "item") return last.item.id === active;
+  if (last.kind === "fold") return false;
+  return last.items.filter((i) => i.kind === "tool").length >= 2 || last.items.at(-1)?.id === active;
+}
+
 /** Lines an edit or a write adds and takes away, leaving out the lines it keeps at either end. */
 export function diffStat(name: string, input: Record<string, unknown>): { added: number; removed: number } | null {
   const lines = (s: unknown) => (typeof s === "string" && s !== "" ? s.split("\n") : []);
