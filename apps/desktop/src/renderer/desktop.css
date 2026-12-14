@@ -869,15 +869,31 @@ body.is-resizing-rows {
 /*
  * Each pane's title bar: drag it to move the pane. It blends into the pane until it's highlighted
  * (pointed at, focused inside, or being dragged); then it takes a colour and shows its grip and close
- * button. Those keep their room while hidden, so nothing shifts when they show.
+ * button. Its icon and name sit at the pane's own content inset (--pane-title-inset), and the grip is
+ * laid over the gutter to their left, so the text lines up with the pane below and nothing shifts
+ * when the grip shows. The close button keeps its room while hidden.
  */
+.desk-layout-pane {
+  --pane-title-inset: 14px;
+}
+
+/* The board's toolbar and the overview's header sit at their own insets. */
+.desk-layout-pane:has(> .desk-split-pane .desk-board-toolbar) {
+  --pane-title-inset: 12px;
+}
+
+.desk-layout-pane:has(> .desk-split-pane > .desk-overview) {
+  --pane-title-inset: 20px;
+}
+
 .desk-pane-titlebar {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
   gap: 6px;
   height: 24px;
-  padding: 0 4px 0 6px;
+  padding: 0 4px 0 var(--pane-title-inset);
   background: var(--bg);
   color: var(--text-3);
   transition: background-color 0.12s ease;
@@ -895,6 +911,14 @@ body.is-resizing-rows {
 .desk-pane-close {
   opacity: 0;
   transition: opacity 0.12s ease;
+}
+
+.desk-pane-grip {
+  position: absolute;
+  top: 50%;
+  left: calc((var(--pane-title-inset) - 12px) / 2);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .desk-pane-titlebar:hover,
