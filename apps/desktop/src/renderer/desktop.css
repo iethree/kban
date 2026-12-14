@@ -819,6 +819,232 @@ body.is-resizing-panes .desk-split-pane {
   pointer-events: none;
 }
 
+/*
+ * A project's panes (PaneLayout): columns in a grid, with each pane laid over its column's grid area
+ * so that moving it to another column or stacking it doesn't mount it again.
+ */
+.desk-layout {
+  position: relative;
+}
+
+.desk-layout-column {
+  min-width: 0;
+  min-height: 0;
+}
+
+.desk-layout-pane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.desk-layout-pane > .desk-split-pane {
+  flex: 1;
+}
+
+.desk-layout-pane.is-moving {
+  opacity: 0.5;
+}
+
+.desk-row-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  cursor: row-resize;
+}
+
+.desk-row-handle::before {
+  inset: -4px 0;
+}
+
+body.is-resizing-rows {
+  cursor: row-resize;
+}
+
+/*
+ * Each pane's title bar: drag it to move the pane. It blends into the pane until it's highlighted
+ * (pointed at, focused inside, or being dragged); then it takes a colour and shows its grip and close
+ * button. Its icon and name sit at the pane's own content inset (--pane-title-inset), and the grip is
+ * laid over the gutter to their left, so the text lines up with the pane below and nothing shifts
+ * when the grip shows. The close button keeps its room while hidden.
+ */
+.desk-layout-pane {
+  --pane-title-inset: 14px;
+}
+
+/* The board's toolbar and the overview's header sit at their own insets. */
+.desk-layout-pane:has(> .desk-split-pane .desk-board-toolbar) {
+  --pane-title-inset: 12px;
+}
+
+.desk-layout-pane:has(> .desk-split-pane > .desk-overview) {
+  --pane-title-inset: 20px;
+}
+
+.desk-pane-titlebar {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 4px 0 var(--pane-title-inset);
+  background: var(--bg);
+  color: var(--text-3);
+  transition: background-color 0.12s ease;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.desk-pane-grip,
+.desk-pane-close {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.desk-pane-grip {
+  position: absolute;
+  top: 50%;
+  left: calc((var(--pane-title-inset) - 12px) / 2);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.desk-pane-titlebar:hover,
+.desk-pane-titlebar:focus-within,
+.desk-layout-pane.is-moving .desk-pane-titlebar {
+  background: color-mix(in srgb, var(--text) 7%, var(--bg));
+  color: var(--text-2);
+}
+
+.desk-pane-titlebar:hover :is(.desk-pane-grip, .desk-pane-close),
+.desk-pane-titlebar:focus-within :is(.desk-pane-grip, .desk-pane-close),
+.desk-layout-pane.is-moving .desk-pane-grip {
+  opacity: 1;
+}
+
+/* No close button on a pane being dragged. */
+body.is-moving-pane .desk-pane-close {
+  opacity: 0;
+}
+
+.desk-pane-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desk-pane-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.desk-pane-close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+body.is-moving-pane,
+body.is-moving-pane .desk-pane-titlebar {
+  cursor: grabbing;
+}
+
+body.is-moving-pane .desk-split-pane {
+  pointer-events: none;
+}
+
+/*
+ * Where a dragged pane would go: the half of the pane under the pointer, on the nearest edge. One box
+ * for the whole layout, so it slides from one place to the next rather than jumping, and fades out
+ * where it was when the pointer leaves every target.
+ */
+.desk-drop-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.14s ease-out,
+    width 0.14s ease-out,
+    height 0.14s ease-out,
+    opacity 0.1s linear;
+}
+
+.desk-drop-indicator.is-shown {
+  opacity: 1;
+}
+
+.desk-drop-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* A copy of the dragged pane's title bar that follows the pointer. */
+.desk-pane-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.18);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  pointer-events: none;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-drop-indicator {
+    transition: none;
+  }
+}
+
 /* Under the project's title bar, the panes' own headers are plain toolbars. */
 .desk-workspace .chat-header {
   height: 40px;
@@ -848,6 +1074,123 @@ body.is-resizing-panes .desk-split-pane {
   white-space: nowrap;
 }
 
+/* The terminal pane's tab strip: one tab per shell, and a button for another. */
+.terminal-header {
+  gap: 2px;
+  padding: 0 6px;
+}
+
+.terminal-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.terminal-tab {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+  color: var(--text-3);
+}
+
+.terminal-tab:hover {
+  background: color-mix(in srgb, var(--text) 5%, var(--bg));
+  color: var(--text-2);
+}
+
+.terminal-tab.is-active {
+  background: color-mix(in srgb, var(--text) 9%, var(--bg));
+  color: var(--text);
+}
+
+.terminal-tab.is-exited .terminal-tab-label {
+  text-decoration: line-through;
+  text-decoration-color: var(--text-3);
+}
+
+.terminal-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 2px 4px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.terminal-tab-close {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.terminal-tab:is(:hover, :focus-within, .is-active) .terminal-tab-close {
+  opacity: 1;
+}
+
+.terminal-tab-close:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+.terminal-new {
+  flex: none;
+}
+
+/* Every tab's terminal stays mounted, stacked; only the shown one is visible. */
+.terminal-tab-panels {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.terminal-tab-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+}
+
+.terminal-tab-panel.is-active {
+  visibility: visible;
+}
+
+.terminal-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  color: var(--text-3);
+}
+
+.terminal-empty p {
+  margin: 0;
+}
+
 .terminal-exited {
   display: flex;
   align-items: center;
@@ -874,6 +1217,7 @@ body.is-resizing-panes .desk-split-pane {
 
 /* The GitHub pane: open pull requests for the repository's branches. */
 .gh-pane {
+  --gh-merged: #8250df;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -925,11 +1269,76 @@ body.is-resizing-panes .desk-split-pane {
   color: var(--text-3);
 }
 
+.gh-pull-icon.is-merged {
+  color: var(--gh-merged);
+}
+
 .gh-pull-main {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+}
+
+/* The repository's name, at the start of the header: centred on it like the open/merged switch is. */
+.gh-repo-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  line-height: 16px;
+  text-decoration: none;
+}
+
+.gh-segmented {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  -webkit-app-region: no-drag;
+}
+
+.gh-segmented-item {
+  height: 20px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.gh-segmented-item[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow:
+    0 0 0 0.5px rgb(0 0 0 / 0.12),
+    0 1px 1.5px rgb(0 0 0 / 0.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  .gh-pane {
+    --gh-merged: #a371f7;
+  }
+
+  .gh-segmented-item[aria-checked="true"] {
+    background: color-mix(in srgb, var(--text) 22%, transparent);
+    box-shadow: 0 1px 1px rgb(0 0 0 / 0.25);
+  }
+}
+
+.gh-more {
+  display: block;
+  margin: 10px auto;
+}
+
+.gh-repo-link:hover {
+  color: var(--accent);
 }
 
 .gh-pull-title {
@@ -993,6 +1402,13 @@ body.is-resizing-panes .desk-split-pane {
   font: inherit;
   font-size: 11.5px;
   line-height: 18px;
+}
+
+/* A pull request's CI as one small icon; its tooltip gives the counts. */
+.gh-checks {
+  display: inline-flex;
+  align-items: center;
+  cursor: default;
 }
 
 .gh-checks.is-passing,
@@ -1433,7 +1849,8 @@ button.gh-card:hover {
 /* The supervisor's session: pinned first, tinted with the accent and set apart from the rest. */
 .chat-sessions li.is-supervisor button {
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
-  box-shadow: inset 3px 0 0 var(--accent);
+  /* A ring round the whole box: a left-only stripe would square off the rounded corners. */
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .chat-sessions li.is-supervisor button:hover {
@@ -2229,6 +2646,16 @@ button.gh-card:hover {
   margin-inline: max(10px, var(--chat-gutter));
 }
 
+/* The sessions list keeps to the same column as the chat, and the new-session composer under it
+   lines up with its rows. */
+.chat.is-list .chat-sessions {
+  padding-inline: max(6px, var(--chat-gutter));
+}
+
+.chat.is-list .chat-empty {
+  margin-inline: max(14px, var(--chat-gutter)) !important;
+}
+
 .card-agent {
   display: flex;
   flex-direction: column;
@@ -2482,8 +2909,8 @@ p.chat-empty {
 .desk-toast {
   display: flex;
   align-items: flex-start;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--state-needs);
+  /* The state colours the whole border: a left-only stripe would square off the rounded corners. */
+  border: 1px solid color-mix(in srgb, var(--state-needs) 60%, var(--border));
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow-lift);
@@ -2491,7 +2918,7 @@ p.chat-empty {
 }
 
 .desk-toast.is-failed {
-  border-left-color: var(--state-failed);
+  border-color: color-mix(in srgb, var(--state-failed) 60%, var(--border));
 }
 
 .desk-toast-open {
@@ -2556,7 +2983,8 @@ p.chat-empty {
    board-ui) beside a label a highlight sweeps across. Both stop once anything follows it or the
    turn ends, when the item loses `.is-active`. */
 
-.chat-thinking.is-active .chat-thinking-label {
+.chat-thinking.is-active .chat-thinking-label,
+.chat-working-label {
   background: linear-gradient(90deg, var(--text-3) 35%, var(--text) 50%, var(--text-3) 65%) 0 0 / 250% 100% no-repeat;
   -webkit-background-clip: text;
   background-clip: text;
@@ -2576,11 +3004,24 @@ p.chat-empty {
 
 /* Without motion, plain text (the equalizer stands still; see board-ui's reduced-motion rules). */
 @media (prefers-reduced-motion: reduce) {
-  .chat-thinking.is-active .chat-thinking-label {
+  .chat-thinking.is-active .chat-thinking-label,
+  .chat-working-label {
     background: none;
     color: var(--text-2);
     animation: none;
   }
+}
+
+/* A session (or subagent) that's working while the end of its chat doesn't show it: the user's
+   message not yet answered, a reply with more to come, a single long tool call (#139). The same
+   equalizer and sweeping label as the thinking above, sized like a thinking row's summary. */
+.chat-working {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--text-3);
+  font-size: 12px;
 }
 
 /* == Native board (#115) =====================================================
@@ -3142,3 +3583,155 @@ p.chat-empty {
 }
 
 /* == end Native board (#115) =============================================== */
+
+/* ------------------------------------------------ chat: runs of work and folded turns (#138) */
+/* A run of tool calls (and the thinking between them) under one line, its calls compact rows that
+   open on a click; a finished turn's work under "Worked for …", so the answer is what reads. */
+
+.chat-work {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.chat-work.is-failed {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+}
+
+.chat-work-head,
+.chat-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-work-head:hover,
+.chat-fold-head:hover {
+  color: var(--text-2);
+}
+
+.chat-work-chevron {
+  flex: none;
+  transition: transform 120ms ease;
+}
+
+[aria-expanded="true"] > .chat-work-chevron {
+  transform: rotate(90deg);
+}
+
+.chat-work-icon,
+.chat-tool-icon {
+  flex: none;
+  color: var(--text-3);
+}
+
+.chat-work-summary {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What the run is doing now, e.g. the command that's running. */
+.chat-work-now,
+.chat-fold-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-work-now {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.chat-work-head .run-eq {
+  flex: none;
+  margin-left: auto;
+}
+
+.chat-diffstat {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.chat-diffstat .add {
+  color: #16a34a;
+}
+
+.chat-diffstat .del {
+  color: var(--danger);
+}
+
+.chat-work-failed {
+  flex: none;
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* The run's calls: a box that scrolls once it's long, following the newest call. */
+.chat-work-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(18rem, 50vh);
+  padding: 4px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.chat-work-list .chat-tool,
+.chat-work-list .chat-thinking {
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+}
+
+.chat-work-list .chat-tool[open],
+.chat-work-list .chat-tool:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.chat-work-list .chat-tool.is-failed .chat-tool-name,
+.chat-work-list .chat-tool.is-failed .chat-tool-icon {
+  color: var(--danger);
+}
+
+/* A finished turn's work: a quiet line over the answer, with a rule under it like a turn's end. */
+.chat-fold-head {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-fold-title {
+  flex: none;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.chat-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}

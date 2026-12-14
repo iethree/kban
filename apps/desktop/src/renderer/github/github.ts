@@ -1,12 +1,16 @@
 import type { ChecksSummary, GithubProblem, PullRequest } from "../../ipc/github";
 
-/** How a pull request's checks went, in a few words; null when it has none. */
-export function checksLabel(checks: ChecksSummary): string | null {
+/** How a pull request's checks went, for the tooltip on its CI icon; null when it has none. */
+export function checksTooltip(checks: ChecksSummary): string | null {
   const total = checks.passed + checks.failed + checks.pending;
-  if (checks.state === "none") return null;
-  if (checks.state === "failing") return `${checks.failed} of ${total} ${total === 1 ? "check" : "checks"} failing`;
-  if (checks.state === "pending") return `${checks.pending} of ${total} ${total === 1 ? "check" : "checks"} running`;
-  return total === 1 ? "Check passed" : `${total} checks passed`;
+  if (checks.state === "none" || total === 0) return null;
+  if (checks.state === "passing") return total === 1 ? "1 check passed" : `All ${total} checks passed`;
+  const counts = [
+    checks.failed && `${checks.failed} failed`,
+    checks.pending && `${checks.pending} running`,
+    checks.passed && `${checks.passed} passed`,
+  ].filter(Boolean);
+  return `${checks.state === "failing" ? "Checks failing" : "Checks running"}: ${counts.join(", ")}`;
 }
 
 export const REVIEW_LABEL: Record<NonNullable<PullRequest["review"]>, string> = {
@@ -27,4 +31,9 @@ export function problemHelp(problem: GithubProblem): string | null {
     default:
       return null;
   }
+}
+
+/** The repository's pull requests page on GitHub. */
+export function pullsPageUrl(repoUrl: string): string {
+  return `${repoUrl.replace(/\/+$/, "")}/pulls`;
 }

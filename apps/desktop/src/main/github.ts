@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
-import type { ChecksSummary, GithubApi, GithubProblem, GithubResult, PullRequest } from "../ipc/github";
+import { MAX_PULLS, PULLS_PAGE, type ChecksSummary, type GithubApi, type GithubProblem, type GithubResult, type PullRequest, type PullState } from "../ipc/github";
 
 /**
- * The GitHub pane's data: the open pull requests for the branches in a project's repository. It asks
- * GitHub through the user's `gh` CLI, so it uses their existing sign-in; the app stores no token.
+ * The GitHub pane's data: the open pull requests for the branches in a project's repository, or the
+ * user's recently merged ones. It asks GitHub through the user's `gh` CLI, so it uses their existing
+ * sign-in; the app stores no token.
  */
 
 /** Runs a program and resolves with its stdout; rejects with an error carrying `code` and `stderr`. */
@@ -17,8 +18,6 @@ export const CACHE_MS = 60_000;
 export const MIN_REFRESH_MS = 10_000;
 /** Open pull requests read to find the linked ones. */
 export const LIST_LIMIT = 1000;
-/** Linked pull requests read in full; more than this are left out. */
-export const MAX_LINKED = 50;
 const DETAIL_CONCURRENCY = 4;
 
 const defaultRun: Run = (file, args, cwd) =>
@@ -76,6 +75,7 @@ export interface ListedPull {
   number: number;
   headRefName: string;
   isCrossRepository: boolean;
+  updatedAt?: string;
 }
 
 /**
@@ -132,13 +132,14 @@ export function cardNumberOf(branch: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
-/** A pull request from `gh pr view --json`, linked to `branch`. */
-export function toPullRequest(raw: unknown, branch: string): PullRequest | null {
+/** A pull request from `gh pr view --json` or `gh pr list --json`, linked to `branch`. */
+export function toPullRequest(raw: unknown, branch: string, state: PullState = "open"): PullRequest | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   if (typeof r.number !== "number" || typeof r.url !== "string") return null;
   const author = r.author && typeof r.author === "object" ? (r.author as { login?: unknown }).login : null;
   return {
+    state,
     number: r.number,
     title: typeof r.title === "string" ? r.title : "",
     url: r.url,
@@ -151,6 +152,7 @@ export function toPullRequest(raw: unknown, branch: string): PullRequest | null 
     review: (typeof r.reviewDecision === "string" && REVIEW[r.reviewDecision]) || null,
     checks: summarizeChecks(r.statusCheckRollup),
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : "",
+    mergedAt: state === "merged" && typeof r.mergedAt === "string" ? r.mergedAt : null,
   };
 }
 
@@ -179,8 +181,37 @@ export function ghError(err: unknown): GithubError {
   return new GithubError("failed", line ? `GitHub CLI: ${line}` : "The GitHub CLI failed.");
 }
 
-const LIST_FIELDS = "number,headRefName,isCrossRepository";
+const LIST_FIELDS = "number,headRefName,isCrossRepository,updatedAt";
 const VIEW_FIELDS = "number,title,url,headRefName,baseRefName,author,isDraft,reviewDecision,statusCheckRollup,updatedAt";
+/** A merged pull request's checks and review no longer matter, so the list gives all it needs. */
+const MERGED_FIELDS = "number,title,url,headRefName,baseRefName,author,updatedAt,mergedAt";
+
+/** A limit the pane asked for, as a whole number from 1 to MAX_PULLS. */
+export function clampLimit(limit: unknown): number {
+  return typeof limit === "number" && Number.isFinite(limit) ? Math.min(MAX_PULLS, Math.max(1, Math.floor(limit))) : PULLS_PAGE;
+}
+
+/** Reads a `gh … --json` answer, as a GithubError if it can't be read. */
+async function ghJson(run: Run, gh: string, args: string[], repo: string): Promise<unknown> {
+  try {
+    return JSON.parse(await run(gh, args, repo));
+  } catch (err) {
+    throw err instanceof SyntaxError ? new GithubError("failed", "The GitHub CLI's answer couldn't be read.") : ghError(err);
+  }
+}
+
+/** The repository's page on GitHub, the one gh lists pull requests from; null if gh can't say. */
+function repoUrlOf(repo: string, gh: string, run: Run): Promise<string | null> {
+  return run(gh, ["repo", "view", "--json", "url"], repo)
+    .then((out) => webUrl((JSON.parse(out) as { url?: unknown } | null)?.url))
+    .catch(() => null);
+}
+
+async function branchesOf(repo: string, run: Run): Promise<LocalBranch[]> {
+  return localBranches(repo, run).catch(() => {
+    throw new GithubError("not-github", "The project's folder isn't a git repository.");
+  });
+}
 
 /** Maps `items` through `fn`, `limit` at a time. */
 async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
@@ -196,26 +227,24 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
   return out;
 }
 
+type Pulls = { pulls: PullRequest[]; more: boolean; branches: number; repoUrl: string | null };
+
 /**
- * The open pull requests linked to the repository's local branches, newest update first. Lists the
- * open pull requests briefly, then reads only the linked ones in full, so a busy repository costs
- * little.
+ * The first `limit` open pull requests linked to the repository's local branches, newest update
+ * first. Lists the open pull requests briefly, then reads only those linked ones in full, so a busy
+ * repository costs little.
  */
-export async function linkedPulls(repo: string, gh: string, run: Run): Promise<{ pulls: PullRequest[]; branches: number }> {
-  const branches = await localBranches(repo, run).catch(() => {
-    throw new GithubError("not-github", "The project's folder isn't a git repository.");
-  });
-  let listed: ListedPull[];
-  try {
-    const out = await run(gh, ["pr", "list", "--state", "open", "--limit", String(LIST_LIMIT), "--json", LIST_FIELDS], repo);
-    listed = (JSON.parse(out) as unknown[]).filter(
-      (p): p is ListedPull => !!p && typeof (p as ListedPull).number === "number" && typeof (p as ListedPull).headRefName === "string",
-    );
-  } catch (err) {
-    throw err instanceof SyntaxError ? new GithubError("failed", "The GitHub CLI's answer couldn't be read.") : ghError(err);
-  }
-  const linked = [...linkPulls(listed, branches)].slice(0, MAX_LINKED);
-  const pulls = await mapLimit(linked, DETAIL_CONCURRENCY, async ([number, branch]) => {
+export async function linkedPulls(repo: string, gh: string, run: Run, limit: number = PULLS_PAGE): Promise<Pulls> {
+  const branches = await branchesOf(repo, run);
+  // Asked alongside the list; the pane only loses its link to GitHub if this fails.
+  const repoUrl = repoUrlOf(repo, gh, run);
+  const out = await ghJson(run, gh, ["pr", "list", "--state", "open", "--limit", String(LIST_LIMIT), "--json", LIST_FIELDS], repo);
+  const listed = (Array.isArray(out) ? out : []).filter(
+    (p): p is ListedPull => !!p && typeof (p as ListedPull).number === "number" && typeof (p as ListedPull).headRefName === "string",
+  );
+  const updated = new Map(listed.map((p) => [p.number, typeof p.updatedAt === "string" ? p.updatedAt : ""]));
+  const linked = [...linkPulls(listed, branches)].sort(([a], [b]) => updated.get(b)!.localeCompare(updated.get(a)!) || b - a);
+  const pulls = await mapLimit(linked.slice(0, limit), DETAIL_CONCURRENCY, async ([number, branch]) => {
     try {
       return toPullRequest(JSON.parse(await run(gh, ["pr", "view", String(number), "--json", VIEW_FIELDS], repo)), branch);
     } catch (err) {
@@ -225,15 +254,45 @@ export async function linkedPulls(repo: string, gh: string, run: Run): Promise<{
   });
   return {
     pulls: pulls.filter((p): p is PullRequest => !!p).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.number - a.number),
+    more: linked.length > limit,
     branches: branches.length,
+    repoUrl: await repoUrl,
   };
+}
+
+/**
+ * The signed-in user's first `limit` merged pull requests in the repository, newest merge first.
+ * Their branches are often gone from the repository once merged, so these go by author, not branch.
+ * One list call gives all the pane shows of them.
+ */
+export async function mergedPulls(repo: string, gh: string, run: Run, limit: number = PULLS_PAGE): Promise<Pulls> {
+  const branches = await branchesOf(repo, run);
+  const repoUrl = repoUrlOf(repo, gh, run);
+  // One more than asked for says whether there are more.
+  const args = ["pr", "list", "--state", "merged", "--author", "@me", "--search", "sort:updated-desc", "--limit", String(limit + 1), "--json", MERGED_FIELDS];
+  const out = await ghJson(run, gh, args, repo);
+  const pulls = (Array.isArray(out) ? out : [])
+    .map((raw) => toPullRequest(raw, typeof (raw as { headRefName?: unknown })?.headRefName === "string" ? (raw as { headRefName: string }).headRefName : "", "merged"))
+    .filter((p): p is PullRequest => !!p);
+  return {
+    pulls: pulls.sort((a, b) => (b.mergedAt ?? "").localeCompare(a.mergedAt ?? "") || b.number - a.number).slice(0, limit),
+    more: pulls.length > limit,
+    branches: branches.length,
+    repoUrl: await repoUrl,
+  };
+}
+
+/** `url` if it's a web address, without a trailing slash; null otherwise. */
+export function webUrl(url: unknown): string | null {
+  return typeof url === "string" && /^https?:\/\/[^\s]+$/.test(url) ? url.replace(/\/+$/, "") : null;
 }
 
 type Handle = <C extends keyof GithubApi>(channel: C, fn: (...args: Parameters<GithubApi[C]>) => Promise<ReturnType<GithubApi[C]>>) => void;
 
 /**
- * Registers the GitHub pane's call. Each project's answer is kept for CACHE_MS, and a refresh waits
- * MIN_REFRESH_MS after the last ask, so an open pane stays well inside GitHub's rate limits.
+ * Registers the GitHub pane's call. Each project's answer, for each list and length, is kept for
+ * CACHE_MS, and a refresh waits MIN_REFRESH_MS after the last ask, so an open pane stays well inside
+ * GitHub's rate limits.
  */
 export function registerGithub({
   handle,
@@ -249,28 +308,33 @@ export function registerGithub({
   now?: () => number;
 }) {
   const cache = new Map<string, { at: number; repo: string; result: Promise<GithubResult> }>();
-  const fetch = async (repo: string): Promise<GithubResult> => {
+  const fetch = async (repo: string, state: PullState, limit: number): Promise<GithubResult> => {
     const gh = locateGh();
     if (!gh) return { ok: false, problem: "no-gh", error: "The GitHub CLI (gh) isn't installed." };
     try {
-      return { ok: true, ...(await linkedPulls(repo, gh, run)), fetchedAt: now() };
+      const found = await (state === "merged" ? mergedPulls : linkedPulls)(repo, gh, run, limit);
+      return { ok: true, state, ...found, fetchedAt: now() };
     } catch (err) {
       const e = ghError(err);
       if (e.problem === "failed") console.error(err);
       return { ok: false, problem: e.problem, error: e.message };
     }
   };
-  handle("github:pulls", async (projectId, refresh) => {
+  handle("github:pulls", async (projectId, refresh, askedState, askedLimit) => {
     const repo = repoPath(projectId);
     if (repo === null) return { ok: false, problem: "no-project", error: "That project isn't in the app." };
-    const hit = cache.get(projectId);
+    const state: PullState = askedState === "merged" ? "merged" : "open";
+    const limit = clampLimit(askedLimit);
+    const key = `${projectId}\0${state}\0${limit}`;
+    for (const [k, entry] of cache) if (now() - entry.at >= CACHE_MS) cache.delete(k);
+    const hit = cache.get(key);
     const age = hit ? now() - hit.at : Infinity;
     if (hit && hit.repo === repo && age < (refresh ? MIN_REFRESH_MS : CACHE_MS)) return hit.result;
-    const result = fetch(repo);
-    cache.set(projectId, { at: now(), repo, result });
+    const result = fetch(repo, state, limit);
+    cache.set(key, { at: now(), repo, result });
     // A failure isn't kept: the user may fix it (install gh, sign in) and try again straight away.
     void result.then((r) => {
-      if (!r.ok && cache.get(projectId)?.result === result) cache.delete(projectId);
+      if (!r.ok && cache.get(key)?.result === result) cache.delete(key);
     });
     return result;
   });

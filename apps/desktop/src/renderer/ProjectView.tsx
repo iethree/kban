@@ -5,9 +5,9 @@ import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
 import { CodePanel } from "./code/CodePanel";
 import { GithubPanel } from "./github/GithubPanel";
-import { loadPanes, PANES, setPane, type Pane, type Panes } from "./panes";
+import { DEFAULT_LAYOUT, loadLayout, loadPanes, movePane, PANES, saveLayout, setPane, type Pane, type PaneLayout as Layout, type Panes } from "./panes";
 import { savedWorkspace, saveWorkspace } from "./workspace";
-import { PaneSplit, type SplitPane } from "./PaneSplit";
+import { PaneLayout, type LayoutPane } from "./PaneLayout";
 import { PlanUsageMeter } from "./PlanUsageMeter";
 import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
@@ -49,14 +49,16 @@ const PANE_BUTTONS = [
   { pane: "github", label: "pull requests", icon: GitPullRequest },
 ] as const;
 
-/** Each pane's narrowest and default widths. The board takes the rest of the window when it's shown. */
-const PANE_SIZES: Record<Pane, Omit<SplitPane, "node">> = {
-  board: { id: "board", label: "board", min: 320, width: 640 },
-  chat: { id: "chat", label: "agents", min: 280, width: 380 },
-  terminal: { id: "terminal", label: "terminal", min: 260, width: 540 },
-  code: { id: "code", label: "code", min: 360, width: 640 },
-  github: { id: "github", label: "pull requests", min: 280, width: 400 },
+/** Each pane's title, icon, and narrowest and default widths. The board's column takes the rest of the window when it's shown. */
+const PANE_SIZES: Record<Pane, Omit<LayoutPane, "node">> = {
+  board: { id: "board", label: "Board", icon: SquareKanban, min: 320, width: 640 },
+  chat: { id: "chat", label: "Agents", icon: Bot, min: 280, width: 380 },
+  terminal: { id: "terminal", label: "Terminal", icon: SquareTerminal, min: 260, width: 540 },
+  code: { id: "code", label: "Code", icon: CodeXml, min: 360, width: 640 },
+  github: { id: "github", label: "Pull requests", icon: GitPullRequest, min: 280, width: 400 },
 };
+
+const LAYOUT_KEY = "kban.paneLayout";
 
 /** Runs `fn` once React has drawn what the current changes show. */
 const afterRender = (fn: () => void) => requestAnimationFrame(() => requestAnimationFrame(fn));
@@ -88,6 +90,13 @@ export function ProjectView({
       return next;
     });
     setClosedPanes((list) => [...list.filter((p) => p !== pane), ...(open ? [] : [pane])]);
+  }, []);
+  // Where the panes sit, shown or not: columns, and panes stacked in them.
+  const [layout, setLayout] = useState<Layout>(() => loadLayout(localStorage, LAYOUT_KEY));
+  const [layoutReset, setLayoutReset] = useState<object | null>(null);
+  const changeLayout = useCallback((next: Layout) => {
+    setLayout(next);
+    saveLayout(localStorage, LAYOUT_KEY, next);
   }, []);
   const reopenable = [...closedPanes].reverse().find((p) => !panes[p]) ?? null;
   // A new object opens the card search (Edit > Find Cards…).
@@ -148,6 +157,9 @@ export function ProjectView({
     } else if (command.startsWith("pane:")) {
       const pane = command.slice("pane:".length) as Pane;
       showPane(pane, !panes[pane]);
+    } else if (command === "reset-panes") {
+      changeLayout(DEFAULT_LAYOUT);
+      setLayoutReset({});
     } else if (command === "reopen-pane") {
       if (reopenable) showPane(reopenable, true);
     } else if (command === "close-pane") {
@@ -290,9 +302,14 @@ export function ProjectView({
           </div>
         )}
 
-        <PaneSplit
-          storageKey="kban.paneWidths"
+        <PaneLayout
+          widthsKey="kban.paneWidths"
+          heightsKey="kban.paneHeights"
           flex="board"
+          columns={layout}
+          resetRequest={layoutReset}
+          onMove={(pane, target, edge) => changeLayout(movePane(layout, pane as Pane, target as Pane, edge))}
+          onClose={(pane) => showPane(pane as Pane, false)}
           panes={([
         panes.board && {
           ...PANE_SIZES.board,
@@ -366,14 +383,14 @@ export function ProjectView({
         </div>
           ),
         },
-        panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} onClose={() => toggleChat(false)} /> },
+        panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} /> },
         panes.terminal && {
           ...PANE_SIZES.terminal,
-          node: <TerminalPanel key={project.id} project={project} onClose={() => showPane("terminal", false)} />,
+          node: <TerminalPanel key={project.id} project={project} />,
         },
         panes.code && {
           ...PANE_SIZES.code,
-          node: <CodePanel key={project.id} project={project} onClose={() => showPane("code", false)} />,
+          node: <CodePanel key={project.id} project={project} />,
         },
         panes.github && {
           ...PANE_SIZES.github,
@@ -381,7 +398,6 @@ export function ProjectView({
             <GithubPanel
               key={project.id}
               project={project}
-              onClose={() => showPane("github", false)}
               cardFor={cardFor}
               onOpenCard={(id) => {
                 showPane("board", true);
@@ -390,7 +406,7 @@ export function ProjectView({
             />
           ),
         },
-          ] as (SplitPane | false)[]).filter((pane): pane is SplitPane => !!pane)}
+          ] as (LayoutPane | false)[]).filter((pane): pane is LayoutPane => !!pane)}
         />
 
         {enterKeyOpen && (

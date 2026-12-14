@@ -32,7 +32,7 @@ test("a terminal spawns its shell with the launch's arguments and environment", 
     env: { HOME: "/Users/me" },
     initDir: () => "/init",
   });
-  terminals.open("p1", "/repo", { cols: 80, rows: 24 });
+  terminals.create("p1", "/repo", { cols: 80, rows: 24 });
   expect(spawned[0]!.args).toEqual(["-l"]);
   expect(spawned[0]!.env).toMatchObject({ HOME: "/Users/me", ZDOTDIR: "/init/zsh", KBAN_TERMINAL_CWD: "/repo", TERM: "xterm-256color" });
 });

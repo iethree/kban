@@ -34,6 +34,12 @@ test("a running agent that stopped reporting is stale, not animated", () => {
   expect(html).not.toContain("run-eq");
 });
 
+test("a running agent whose process the app sees live is never stale, however long its turn", () => {
+  const html = renderToStaticMarkup(<RunBadge run={run({ updatedAt: Date.now() - 60 * 60_000 })} live />);
+  expect(html).toContain("run-eq");
+  expect(html).not.toContain("run-stale");
+});
+
 test("on a board card the run badge sits beside the title, not in the meta row", () => {
   const card: Card = {
     id: "c1",

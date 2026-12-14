@@ -104,3 +104,156 @@ export function loadPanes(storage: Storage): Panes {
     return { board: true, chat: true, terminal: false, code: false, github: false };
   }
 }
+
+/**
+ * Where a project's panes sit: columns from left to right, each a stack of panes from top to bottom.
+ * It names every pane, shown or not, so a pane shown again comes back where it was.
+ */
+export type PaneLayout = Pane[][];
+
+/** Where a pane goes when it's dropped on another: a column of its own beside it, or above or below it in its column. */
+export type DropEdge = "left" | "right" | "top" | "bottom";
+
+/** Every pane in a column of its own, in the order of the pane buttons. */
+export const DEFAULT_LAYOUT: PaneLayout = PANES.map((pane) => [pane]);
+
+const isPane = (value: unknown): value is Pane => typeof value === "string" && (PANES as readonly string[]).includes(value);
+
+/**
+ * A saved layout as one to use. One that isn't a list of lists of panes, or names a pane twice or
+ * one there isn't, is the default; a pane it leaves out gets a column of its own at the right.
+ */
+export function normalizeLayout(saved: unknown): PaneLayout {
+  if (!Array.isArray(saved) || !saved.every((column) => Array.isArray(column) && column.every(isPane))) return DEFAULT_LAYOUT;
+  const columns = (saved as Pane[][]).filter((column) => column.length > 0).map((column) => [...column]);
+  const named = columns.flat();
+  if (named.length === 0 || new Set(named).size !== named.length) return DEFAULT_LAYOUT;
+  return [...columns, ...PANES.filter((pane) => !named.includes(pane)).map((pane) => [pane])];
+}
+
+/** The columns on screen: the layout without the hidden panes, or the columns left empty without them. */
+export function visibleColumns(layout: PaneLayout, panes: Panes): Pane[][] {
+  return layout.map((column) => column.filter((pane) => panes[pane])).filter((column) => column.length > 0);
+}
+
+/**
+ * The layout after dropping `pane` on `target`'s `edge`: left or right puts it in a new column beside
+ * the target's, top or bottom stacks it above or below the target. A column it leaves empty goes.
+ */
+export function movePane(layout: PaneLayout, pane: Pane, target: Pane, edge: DropEdge): PaneLayout {
+  if (pane === target || !layout.some((column) => column.includes(target))) return layout;
+  const columns = layout.map((column) => column.filter((p) => p !== pane)).filter((column) => column.length > 0);
+  const col = columns.findIndex((column) => column.includes(target));
+  if (edge === "left" || edge === "right") {
+    columns.splice(edge === "left" ? col : col + 1, 0, [pane]);
+  } else {
+    const column = columns[col]!;
+    const row = column.indexOf(target);
+    column.splice(edge === "top" ? row : row + 1, 0, pane);
+  }
+  return columns;
+}
+
+/** The edge of a pane's `rect` that the point (x, y) is nearest, as a drop there would use. */
+export function dropEdge(rect: { left: number; top: number; width: number; height: number }, x: number, y: number): DropEdge {
+  const fx = rect.width > 0 ? (x - rect.left) / rect.width : 0.5;
+  const fy = rect.height > 0 ? (y - rect.top) / rect.height : 0.5;
+  const distances: [DropEdge, number][] = [
+    ["left", fx],
+    ["right", 1 - fx],
+    ["top", fy],
+    ["bottom", 1 - fy],
+  ];
+  return distances.reduce((best, next) => (next[1] < best[1] ? next : best))[0];
+}
+
+export function loadLayout(storage: Storage, key: string): PaneLayout {
+  try {
+    return normalizeLayout(JSON.parse(storage.getItem(key) ?? "null"));
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
+
+export function saveLayout(storage: Storage, key: string, layout: PaneLayout) {
+  try {
+    storage.setItem(key, JSON.stringify(layout));
+  } catch {}
+}
+
+/** The height of the handle between two stacked panes. */
+export const ROW_HANDLE = 1;
+
+/**
+ * Stacked panes' shares of their column's height, from the weights the user dragged them to
+ * (missing ones weigh 1). The shares add up to 1.
+ */
+export function rowShares(column: readonly string[], weights: PaneWidths): number[] {
+  const w = column.map((id) => weights[id] ?? 1);
+  const sum = w.reduce((a, b) => a + b, 0);
+  return w.map((x) => x / sum);
+}
+
+/**
+ * The weights after dragging the handle under row `handle` of `column` by `dy` pixels, from the
+ * weights when the drag began, in a column `height` pixels tall. Only the two panes beside the
+ * handle change, and neither gets shorter than `min` pixels.
+ */
+export function dragRows(column: readonly string[], start: PaneWidths, handle: number, dy: number, height: number, min: number): PaneWidths {
+  const top = column[handle];
+  const bottom = column[handle + 1];
+  if (!top || !bottom) return start;
+  const shares = rowShares(column, start);
+  const room = Math.max(1, height - (column.length - 1) * ROW_HANDLE);
+  const pair = (shares[handle]! + shares[handle + 1]!) * room;
+  const lo = Math.min(min, pair / 2);
+  const a = Math.min(pair - lo, Math.max(lo, shares[handle]! * room + dy));
+  const next: PaneWidths = {};
+  column.forEach((id, i) => (next[id] = shares[i]!));
+  next[top] = a / room;
+  next[bottom] = (pair - a) / room;
+  return { ...start, ...next };
+}
+
+type Rect = { left: number; top: number; width: number; height: number };
+
+/**
+ * Where dropping `pane` at (x, y) would put it, from the panes' rects as they were when the drag began:
+ * the pane under the point and its nearest edge. Null over the pane itself or outside every pane.
+ */
+export function dropAt(rects: readonly { id: string; rect: Rect }[], pane: string, x: number, y: number): { target: string; edge: DropEdge } | null {
+  const hit = rects.find(({ rect }) => x >= rect.left && x <= rect.left + rect.width && y >= rect.top && y <= rect.top + rect.height);
+  return !hit || hit.id === pane ? null : { target: hit.id, edge: dropEdge(hit.rect, x, y) };
+}
+
+/** The half of the target's `rect` a drop on `edge` fills, relative to `origin` (the layout's own rect). */
+export function dropRect(rect: Rect, edge: DropEdge, origin: { left: number; top: number }): Rect {
+  const left = rect.left - origin.left;
+  const top = rect.top - origin.top;
+  const halfW = rect.width / 2;
+  const halfH = rect.height / 2;
+  switch (edge) {
+    case "left":
+      return { left, top, width: halfW, height: rect.height };
+    case "right":
+      return { left: left + halfW, top, width: halfW, height: rect.height };
+    case "top":
+      return { left, top, width: rect.width, height: halfH };
+    case "bottom":
+      return { left, top: top + halfH, width: rect.width, height: halfH };
+  }
+}
+
+/** What a drop on `target`'s `edge` does, in a few words for the drop indicator. */
+export function dropLabel(edge: DropEdge, target: string): string {
+  switch (edge) {
+    case "left":
+      return `Left of ${target}`;
+    case "right":
+      return `Right of ${target}`;
+    case "top":
+      return `Above ${target}`;
+    case "bottom":
+      return `Below ${target}`;
+  }
+}

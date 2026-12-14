@@ -472,11 +472,12 @@ export function RunVisualizer() {
 
 /**
  * A card's agent session: a dot (a dancing dot-matrix equalizer while the agent works), plus a
- * label when someone needs to act.
+ * label when someone needs to act. `live` says the caller can see the agent's process is running,
+ * so a long turn that hasn't reported for a while still shows as working rather than stale.
  */
-export function RunBadge({ run }: { run: CardRun }) {
+export function RunBadge({ run, live = false }: { run: CardRun; live?: boolean }) {
   const now = useNow(30_000);
-  const stale = isRunStale(run, now);
+  const stale = !live && isRunStale(run, now);
   const state = stale ? "stale" : run.state;
   const label = stale ? "Agent stopped reporting" : RUN_LABEL[run.state];
   const where = [run.person, run.machine].filter(Boolean).join(" on ");

@@ -1,5 +1,25 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
-import { Bot, ChevronRight, CircleStop, ExternalLink, GitFork, Maximize2, Plus, Radar, SendHorizontal, X } from "lucide-react";
+import {
+  Bot,
+  Brain,
+  ChevronRight,
+  CircleStop,
+  ExternalLink,
+  Eye,
+  GitFork,
+  Globe,
+  Hammer,
+  Maximize2,
+  Plus,
+  Radar,
+  Search,
+  SendHorizontal,
+  SquarePen,
+  Terminal,
+  Wrench,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { RunBadge, RunVisualizer, timeAgo } from "@kban/board-ui/ui";
 import type { AgentStatus, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
@@ -11,16 +31,26 @@ import { ImageSource, Thumbnails } from "../images";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
   activeThinking,
+  chatRows,
   composerPlaceholder,
+  diffStat,
+  durationLabel,
+  endShowsWorking,
   imageRefs,
   sessionTitle,
   supervisorFirst,
   toolImagePaths,
   toolLabel,
   toolPath,
+  turnRows,
   waitingFor,
+  workKind,
+  workSummary,
+  workTotals,
   type ChatItem,
+  type ChatRow,
   type ChatState,
+  type InlineImage,
 } from "./model";
 import { ModelPicker, useModelDefaults } from "./ModelPicker";
 import { ContextMeter } from "./UsageMeter";
@@ -114,7 +144,7 @@ export function ChatPanel({
   };
 
   return (
-    <aside className="chat" aria-label="Agent chat">
+    <aside className={session ? "chat" : "chat is-list"} aria-label="Agent chat">
       <header className="chat-header">
         {session ? (
           <>
@@ -211,9 +241,17 @@ function SessionList({
   );
 }
 
-/** A session's run badge, from its status (or, until that arrives, its record). */
+/**
+ * A session's run badge, from its status (or, until that arrives, its record). A session whose
+ * process is live keeps working however long its turn has gone without a change.
+ */
 export function StatusBadge({ session, status }: { session: SessionRecord; status: AgentStatus | undefined }) {
-  return <RunBadge run={{ state: status?.state ?? session.state, sessionId: session.id, machine: "", person: "", updatedAt: status?.changedAt ?? session.updatedAt }} />;
+  return (
+    <RunBadge
+      run={{ state: status?.state ?? session.state, sessionId: session.id, machine: "", person: "", updatedAt: status?.changedAt ?? session.updatedAt }}
+      live={!!status?.live}
+    />
+  );
 }
 
 /** A session's subagents under it in the sessions list: the running ones first, then the latest. */
@@ -329,7 +367,7 @@ function SessionChat({
                 onOpen={open}
               />
             ) : (
-              <ItemList items={chat.items} running={running} onOpen={open} onFork={onFork} />
+              <ItemList items={chat.items} running={running} live={busy || running} folds onOpen={open} onFork={onFork} />
             )}
           </ThreadContext.Provider>
         </ImageSource.Provider>
@@ -384,31 +422,89 @@ function SessionChat({
   );
 }
 
-/** A list of items, the session's or a subagent's; `running` while it works, to show its thinking as working. */
-function ItemList({
+/**
+ * A list of items, the session's or a subagent's; `running` while it works, to show its thinking as
+ * working. Runs of tool calls show as one work row each; with `folds` (the session's own chat, while
+ * `live` says whether its last turn may still be going), each finished turn's work folds away too.
+ */
+export function ItemList({
   items,
   running,
+  live = running,
+  folds = false,
   onOpen,
   onFork,
 }: {
   items: ChatItem[];
   running: boolean;
+  live?: boolean;
+  folds?: boolean;
   onOpen: (path: string) => void;
   onFork: (at?: string) => void;
 }) {
+  const rows = folds ? turnRows(items, live) : chatRows(items);
   const active = activeThinking(items, running);
-  return items.map((item) => <Item key={item.id} item={item} active={item.id === active} onOpen={onOpen} onFork={onFork} />);
+  return (
+    <>
+      <Rows rows={rows} active={active} running={running} onOpen={onOpen} onFork={onFork} />
+      {running && !endShowsWorking(rows, active) && <Working />}
+    </>
+  );
+}
+
+/**
+ * The agent is working and nothing at the end of the chat says so: it hasn't answered the user's
+ * message yet, or it's between a reply and its next step, or one tool call is taking a while.
+ */
+function Working() {
+  return (
+    <div className="chat-working" role="status">
+      <RunVisualizer />
+      <span className="chat-working-label">Working</span>
+    </div>
+  );
+}
+
+function Rows({
+  rows,
+  active,
+  running,
+  onOpen,
+  onFork,
+}: {
+  rows: ChatRow[];
+  /** The thinking item the agent is in now. */
+  active: string | null;
+  running: boolean;
+  onOpen: (path: string) => void;
+  onFork: (at?: string) => void;
+}) {
+  return rows.map((row, i) => {
+    switch (row.kind) {
+      case "item":
+        return <Item key={row.item.id} item={row.item} active={row.item.id === active} onOpen={onOpen} onFork={onFork} />;
+      case "work":
+        return (
+          <WorkGroup key={row.id} items={row.items} live={running && i === rows.length - 1} active={active} onOpen={onOpen} onFork={onFork} />
+        );
+      case "fold":
+        return <TurnFold key={row.id} row={row} onOpen={onOpen} onFork={onFork} />;
+    }
+  });
 }
 
 function Item({
   item,
   active = false,
+  grouped = false,
   onOpen,
   onFork,
 }: {
   item: ChatItem;
   /** A thinking item the agent is in now. */
   active?: boolean;
+  /** In a run of work, where its output stays closed until asked for. */
+  grouped?: boolean;
   onOpen: (path: string) => void;
   onFork: (at?: string) => void;
 }) {
@@ -446,7 +542,7 @@ function Item({
         </details>
       );
     case "tool":
-      return isAgentTool(item.name) ? <SubagentCard item={item} onOpen={onOpen} onFork={onFork} /> : <ToolCard item={item} onOpen={onOpen} />;
+      return isAgentTool(item.name) ? <SubagentCard item={item} onOpen={onOpen} onFork={onFork} /> : <ToolCard item={item} grouped={grouped} onOpen={onOpen} />;
     case "notice":
       return <p className="chat-notice">{item.text}</p>;
     case "result":
@@ -454,24 +550,165 @@ function Item({
   }
 }
 
-function ToolCard({ item, onOpen }: { item: Extract<ChatItem, { kind: "tool" }>; onOpen: (path: string) => void }) {
+const WORK_ICONS: Record<ReturnType<typeof workKind>, LucideIcon> = {
+  command: Terminal,
+  read: Eye,
+  edit: SquarePen,
+  search: Search,
+  web: Globe,
+  other: Wrench,
+};
+
+/** A run's icon: its one kind of work, or a hammer for a mix; a brain for only thinking. */
+function workIcon(items: readonly ChatItem[]): LucideIcon {
+  const kinds = new Set(items.flatMap((i) => (i.kind === "tool" ? [workKind(i.name)] : [])));
+  if (!kinds.size) return Brain;
+  return kinds.size === 1 ? WORK_ICONS[[...kinds][0]!] : Hammer;
+}
+
+/** "+12 −3", the lines an edit or a run of them changed. */
+function DiffStat({ added, removed }: { added: number; removed: number }) {
+  if (!added && !removed) return null;
+  return (
+    <span className="chat-diffstat" aria-label={`${added} lines added, ${removed} removed`}>
+      {added > 0 && <span className="add">+{added}</span>}
+      {removed > 0 && <span className="del">−{removed}</span>}
+    </span>
+  );
+}
+
+/**
+ * The images a tool call read or made: the ones its result carries (a Read of an image), else
+ * files it named, once it has finished with them.
+ */
+function toolImages(item: Extract<ChatItem, { kind: "tool" }>): { inline: InlineImage[]; paths: string[] } {
+  const inline = item.result?.images ?? [];
+  const paths = inline.length || !item.result || item.result.isError ? [] : toolImagePaths(item.name, item.input);
+  return { inline, paths };
+}
+
+/** The images a list of items' tool calls read or made, to show while they're folded away. */
+function imagesOf(items: readonly ChatItem[]) {
+  const all = items.flatMap((i) => (i.kind === "tool" && !isAgentTool(i.name) ? [toolImages(i)] : []));
+  return { inline: all.flatMap((i) => i.inline), paths: [...new Set(all.flatMap((i) => i.paths))] };
+}
+
+/**
+ * A run of the agent's work under one line: "Ran 3 commands and read 2 files", with the lines it
+ * changed and how many calls failed. Open while it's the work going on now (`live`), following its
+ * newest call; closed once something follows it, unless the user opened it. A run with one tool
+ * call shows that call on its own.
+ */
+function WorkGroup({
+  items,
+  live,
+  active,
+  onOpen,
+  onFork,
+}: {
+  items: ChatItem[];
+  live: boolean;
+  active: string | null;
+  onOpen: (path: string) => void;
+  onFork: (at?: string) => void;
+}) {
+  const [toggled, setToggled] = useState<boolean | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const stuck = useRef(true);
+  const open = toggled ?? live;
+  const tools = items.filter((i) => i.kind === "tool");
+  // Follow the newest call while it's open, unless the user scrolled up in it.
+  useEffect(() => {
+    const el = list.current;
+    if (el && stuck.current) el.scrollTop = el.scrollHeight;
+  }, [items, open]);
+  if (tools.length < 2) return items.map((item) => <Item key={item.id} item={item} active={item.id === active} onOpen={onOpen} onFork={onFork} />);
+
+  const totals = workTotals(items);
+  const Icon = workIcon(items);
+  const now = live ? tools.findLast((t) => !t.result) : undefined;
+  const images = open ? null : imagesOf(items);
+  return (
+    <>
+      <div className={`chat-work${live ? " is-live" : ""}${totals.failed ? " is-failed" : ""}`}>
+        <button type="button" className="chat-work-head" aria-expanded={open} onClick={() => setToggled(!open)}>
+          <ChevronRight size={12} className="chat-work-chevron" aria-hidden />
+          <Icon size={12} className="chat-work-icon" aria-hidden />
+          <span className="chat-work-summary">{workSummary(items)}</span>
+          {now && <span className="chat-work-now">{toolLabel(now.name, now.input) || now.name}</span>}
+          <DiffStat added={totals.added} removed={totals.removed} />
+          {totals.failed > 0 && <span className="chat-work-failed">{totals.failed} failed</span>}
+          {live && <RunVisualizer />}
+        </button>
+        {open && (
+          <div
+            className="chat-work-list"
+            ref={list}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+            }}
+          >
+            {items.map((item) => (
+              <Item key={item.id} item={item} active={item.id === active} grouped onOpen={onOpen} onFork={onFork} />
+            ))}
+          </div>
+        )}
+      </div>
+      {images && <Thumbnails inline={images.inline} paths={images.paths} />}
+    </>
+  );
+}
+
+/**
+ * A finished turn's work, folded under "Worked for 2m 13s" so the turn's answer is what shows. Open,
+ * everything the agent did on the way, its runs of work grouped as usual.
+ */
+function TurnFold({ row, onOpen, onFork }: { row: Extract<ChatRow, { kind: "fold" }>; onOpen: (path: string) => void; onFork: (at?: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const totals = workTotals(row.items);
+  const images = open ? null : imagesOf(row.items);
+  return (
+    <>
+      <div className={`chat-fold${open ? " is-open" : ""}`}>
+        <button type="button" className="chat-fold-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ChevronRight size={12} className="chat-work-chevron" aria-hidden />
+          <span className="chat-fold-title">{row.durationMs ? `Worked for ${durationLabel(row.durationMs)}` : "Worked"}</span>
+          <span className="chat-fold-summary">{workSummary(row.items)}</span>
+          <DiffStat added={totals.added} removed={totals.removed} />
+          {totals.failed > 0 && <span className="chat-work-failed">{totals.failed} failed</span>}
+        </button>
+        {open && (
+          <div className="chat-fold-body">
+            <Rows rows={row.rows} active={null} running={false} onOpen={onOpen} onFork={onFork} />
+          </div>
+        )}
+      </div>
+      {images && <Thumbnails inline={images.inline} paths={images.paths} />}
+    </>
+  );
+}
+
+function ToolCard({ item, grouped = false, onOpen }: { item: Extract<ChatItem, { kind: "tool" }>; grouped?: boolean; onOpen: (path: string) => void }) {
   const label = toolLabel(item.name, item.input);
   const path = toolPath(item.input);
   const pending = !item.result;
   const failed = item.result?.isError;
   const isEdit = item.name === "Edit" && typeof item.input.old_string === "string";
-  // Reads and searches are noise once done; edits and commands are what the user wants to see.
-  const openByDefault = isEdit || item.name === "Write" || (item.name === "Bash" && !!failed);
-  // Images it read or made, outside the card so they show while it's closed: the ones its result
-  // carries (a Read of an image), else files it named, once it has finished with them.
-  const inline = item.result?.images ?? [];
-  const images = inline.length || !item.result || failed ? [] : toolImagePaths(item.name, item.input);
+  // Output and diffs open on a click; only a command that failed on its own opens by itself.
+  const openByDefault = !grouped && item.name === "Bash" && !!failed;
+  const stat = failed ? null : diffStat(item.name, item.input);
+  const Icon = WORK_ICONS[workKind(item.name)];
+  // Images it read or made, outside the card so they show while it's closed.
+  const { inline, paths: images } = toolImages(item);
   return (
     <>
       <details className={`chat-tool${failed ? " is-failed" : ""}${pending ? " is-pending" : ""}`} open={openByDefault}>
         <summary>
+          <Icon size={12} className="chat-tool-icon" aria-hidden />
           <span className="chat-tool-name">{item.name}</span>
           <span className="chat-tool-label">{label}</span>
+          {stat && <DiffStat {...stat} />}
           {path && (
             <button
               type="button"
@@ -556,7 +793,7 @@ function SubagentCard({ item, onOpen, onFork }: { item: Extract<ChatItem, { kind
           <SubagentMeta agent={agent} />
           <div className="chat-agent-thread">
             <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={onFork} />
-            {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
+            {!items.length && !(thread.running && agent.status === "running") && <p className="chat-agent-empty">No messages were saved.</p>}
           </div>
           {agent.report && (
             <div className="chat-text chat-agent-report">
@@ -608,7 +845,7 @@ function SubagentView({
           {agent.prompt && <div className="chat-user chat-agent-prompt">{agent.prompt}</div>}
           {/* A subagent's messages can't be forked from: it isn't a session of its own. */}
           <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={() => {}} />
-          {!items.length && <p className="chat-agent-empty">{agent.status === "running" ? "Working…" : "No messages were saved."}</p>}
+          {!items.length && !(thread.running && agent.status === "running") && <p className="chat-agent-empty">No messages were saved.</p>}
           {agent.report && (
             <div className="chat-text chat-agent-report">
               <ChatMarkdown source={agent.report} />

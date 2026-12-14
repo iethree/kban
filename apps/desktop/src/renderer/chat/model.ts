@@ -21,7 +21,8 @@ export type ChatItem =
     }
   /** Claude Code telling the agent about a background task, e.g. a command that finished. */
   | { kind: "notice"; id: string; text: string }
-  | { kind: "result"; id: string; costUsd: number; error?: string };
+  /** A turn's end: what it cost, how long it took (live turns only; transcripts don't keep it), and its error. */
+  | { kind: "result"; id: string; costUsd: number; durationMs?: number; error?: string };
 
 /** An image that came in a message, e.g. the one a Read of a screenshot returns, as a data: URL. */
 export interface InlineImage {
@@ -60,6 +61,7 @@ type AnyMessage = {
     delta?: { type: string; text?: string; thinking?: string };
   };
   total_cost_usd?: number;
+  duration_ms?: number;
   is_error?: boolean;
   result?: string;
   errors?: string[];
@@ -116,7 +118,13 @@ export function applyMessage(state: ChatState, raw: unknown): ChatState {
     // A turn finished: messages sent during it were picked up.
     const items = state.items.map((i) => (i.kind === "user" && i.queued ? { ...i, queued: false } : i));
     const error = m.is_error || (m.subtype && m.subtype !== "success") ? m.result || m.errors?.join("\n") || m.subtype : undefined;
-    items.push({ kind: "result", id: m.uuid ?? `result:${items.length}`, costUsd: m.total_cost_usd ?? 0, ...(error ? { error } : {}) });
+    items.push({
+      kind: "result",
+      id: m.uuid ?? `result:${items.length}`,
+      costUsd: m.total_cost_usd ?? 0,
+      ...(typeof m.duration_ms === "number" && m.duration_ms > 0 ? { durationMs: m.duration_ms } : {}),
+      ...(error ? { error } : {}),
+    });
     return { ...state, items, streaming: null };
   }
 
@@ -265,6 +273,232 @@ export function toolLabel(name: string, input: Record<string, unknown>): string 
 export function toolPath(input: Record<string, unknown>): string | null {
   const path = input.file_path ?? input.notebook_path;
   return typeof path === "string" ? path : null;
+}
+
+type ToolItem = Extract<ChatItem, { kind: "tool" }>;
+
+/**
+ * A row of the chat: an item on its own, or a run of the agent's work (its tool calls and the
+ * thinking between them) under one summary line, so commands and reads don't crowd out what it says.
+ */
+export type ChatRow =
+  | { kind: "item"; item: ChatItem }
+  | { kind: "work"; id: string; items: ChatItem[] }
+  /** A finished turn's work, folded under one line so its answer is what shows (see `turnRows`). */
+  | { kind: "fold"; id: string; rows: ChatRow[]; items: ChatItem[]; durationMs?: number };
+
+/**
+ * Tool calls that stand on their own rather than in a run of work: a subagent (it has its own
+ * card), and the board tools the agent uses to talk to people.
+ */
+const OWN_ROW_TOOLS = new Set([
+  "Agent",
+  "Task",
+  "mcp__kban__request_human",
+  "mcp__kban__ask_supervisor",
+  "mcp__kban__card_log",
+  "mcp__kban__card_done",
+  "mcp__kban__card_follow_up",
+]);
+
+const isWork = (i: ChatItem) => i.kind === "thinking" || (i.kind === "tool" && !OWN_ROW_TOOLS.has(i.name));
+
+/**
+ * Groups a list of items into rows: each run of tool calls, with the thinking between them, is one
+ * work row. A run with no tool call in it (thinking before a reply) stays as its items. The row's
+ * id is its first tool call's, which doesn't change when a streamed message is replaced by the
+ * finished one, so a row the user opened stays open.
+ */
+export function chatRows(items: readonly ChatItem[]): ChatRow[] {
+  const rows: ChatRow[] = [];
+  let run: ChatItem[] = [];
+  const flush = () => {
+    const first = run.find((i) => i.kind === "tool");
+    if (first) rows.push({ kind: "work", id: `work:${first.id}`, items: run });
+    else for (const item of run) rows.push({ kind: "item", item });
+    run = [];
+  };
+  for (const item of items) {
+    if (isWork(item)) run.push(item);
+    else {
+      flush();
+      rows.push({ kind: "item", item });
+    }
+  }
+  flush();
+  return rows;
+}
+
+/**
+ * Board tools that stay in sight when their turn folds: the agent asking someone something, or
+ * saying it's done, which the user would otherwise have to dig for.
+ */
+const KEPT_TOOLS = new Set(["mcp__kban__request_human", "mcp__kban__ask_supervisor", "mcp__kban__card_done", "mcp__kban__card_follow_up"]);
+
+/**
+ * The session's rows, with each finished turn's work folded away: a turn's last reply, its error,
+ * and what it asked or reported on the board stay in sight; the rest (commands, reads, edits,
+ * thinking, the replies along the way) goes under one "Worked for 2m 13s" row that opens to show it.
+ *
+ * A turn starts at each message the user sent (one queued while the agent works doesn't start a
+ * new one). It's finished once it has a result, another turn follows it, or the session isn't live
+ * (transcripts don't keep results). A turn with no tool calls has nothing to fold.
+ */
+export function turnRows(items: readonly ChatItem[], live: boolean): ChatRow[] {
+  const turns: { user: ChatItem | null; body: ChatItem[] }[] = [{ user: null, body: [] }];
+  for (const item of items) {
+    if (item.kind === "user" && !item.queued) turns.push({ user: item, body: [] });
+    else turns.at(-1)!.body.push(item);
+  }
+  const rows: ChatRow[] = [];
+  turns.forEach(({ user, body }, t) => {
+    if (user) rows.push({ kind: "item", item: user });
+    const finished = !live || t < turns.length - 1 || body.some((i) => i.kind === "result");
+    const answer = body.findLast((i) => i.kind === "text");
+    const kept = (i: ChatItem) =>
+      i === answer || i.kind === "result" || i.kind === "user" || (i.kind === "tool" && KEPT_TOOLS.has(i.name));
+    const folded = body.filter((i) => !kept(i));
+    if (!finished || !folded.some((i) => i.kind === "tool")) return rows.push(...chatRows(body));
+    const result = body.find((i): i is Extract<ChatItem, { kind: "result" }> => i.kind === "result");
+    rows.push({
+      kind: "fold",
+      id: `fold:${body[0]!.id}`,
+      rows: chatRows(folded),
+      items: folded,
+      ...(result?.durationMs ? { durationMs: result.durationMs } : {}),
+    });
+    rows.push(...chatRows(body.filter(kept)));
+  });
+  return rows;
+}
+
+/**
+ * Whether the last of the rows already shows the agent working, so the chat needs no "Working" row
+ * after it: a run of two or more tool calls (it carries the equalizer while it's the work going on
+ * now), or the thinking the agent is in (`active`, see `activeThinking`). Anything else at the end
+ * (the user's message, a reply, a single tool call, a folded turn) or no rows at all says nothing.
+ */
+export function endShowsWorking(rows: readonly ChatRow[], active: string | null): boolean {
+  const last = rows.at(-1);
+  if (!last) return false;
+  if (last.kind === "item") return last.item.id === active;
+  if (last.kind === "fold") return false;
+  return last.items.filter((i) => i.kind === "tool").length >= 2 || last.items.at(-1)?.id === active;
+}
+
+/** Lines an edit or a write adds and takes away, leaving out the lines it keeps at either end. */
+export function diffStat(name: string, input: Record<string, unknown>): { added: number; removed: number } | null {
+  const lines = (s: unknown) => (typeof s === "string" && s !== "" ? s.split("\n") : []);
+  if (name === "Write") return { added: lines(input.content).length, removed: 0 };
+  if (name === "Edit") {
+    const before = lines(input.old_string);
+    const after = lines(input.new_string);
+    let start = 0;
+    while (start < before.length && start < after.length && before[start] === after[start]) start++;
+    let end = 0;
+    while (end < before.length - start && end < after.length - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+    return { added: after.length - start - end, removed: before.length - start - end };
+  }
+  if (name === "MultiEdit" && Array.isArray(input.edits)) {
+    let added = 0;
+    let removed = 0;
+    for (const e of input.edits as Record<string, unknown>[]) {
+      const s = diffStat("Edit", e ?? {});
+      added += s?.added ?? 0;
+      removed += s?.removed ?? 0;
+    }
+    return { added, removed };
+  }
+  return null;
+}
+
+type WorkKind = "command" | "read" | "edit" | "search" | "web" | "other";
+
+/** What sort of work a tool call is, for a run's summary. */
+export function workKind(name: string): WorkKind {
+  switch (name) {
+    case "Bash":
+    case "BashOutput":
+    case "KillShell":
+    case "KillBash":
+      return "command";
+    case "Read":
+    case "NotebookRead":
+      return "read";
+    case "Edit":
+    case "MultiEdit":
+    case "Write":
+    case "NotebookEdit":
+      return "edit";
+    case "Grep":
+    case "Glob":
+    case "LS":
+      return "search";
+    case "WebFetch":
+    case "WebSearch":
+      return "web";
+    default:
+      return "other";
+  }
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The order a run's summary names kinds of work in: commands and edits first, as they're what the user most wants to know. */
+const SUMMARY_ORDER: WorkKind[] = ["command", "edit", "read", "search", "web", "other"];
+/** How many kinds of work a summary names before counting the rest as "other actions". */
+const SUMMARY_CLAUSES = 2;
+
+/**
+ * A run of work in a line: "Ran 3 commands and read 2 files", naming at most two kinds of work
+ * (commands and edits first) and counting the rest: "Ran 3 commands, edited 1 file and 4 other
+ * actions". Files count once however often they were read or edited. A run of only thinking: "Thought".
+ */
+export function workSummary(items: readonly ChatItem[]): string {
+  const tools = items.filter((i): i is ToolItem => i.kind === "tool");
+  const of = (kind: WorkKind) => tools.filter((t) => workKind(t.name) === kind);
+  const files = (list: ToolItem[]) => new Set(list.map((t) => toolPath(t.input) ?? t.id)).size;
+  const clause: Record<WorkKind, (list: ToolItem[]) => string> = {
+    command: (l) => `ran ${plural(l.length, "command", "commands")}`,
+    edit: (l) => `edited ${plural(files(l), "file", "files")}`,
+    read: (l) => `read ${plural(files(l), "file", "files")}`,
+    search: (l) => `searched ${plural(l.length, "time", "times")}`,
+    web: (l) => `looked up ${plural(l.length, "page", "pages")}`,
+    other: (l) => `used ${plural(l.length, "tool", "tools")}`,
+  };
+  const kinds = SUMMARY_ORDER.filter((k) => of(k).length);
+  const parts = kinds.slice(0, SUMMARY_CLAUSES).map((k) => clause[k](of(k)));
+  const rest = kinds.slice(SUMMARY_CLAUSES).reduce((n, k) => n + of(k).length, 0);
+  if (rest) parts.push(plural(rest, "other action", "other actions"));
+  if (!parts.length) return "Thought";
+  const text = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+  return text[0]!.toUpperCase() + text.slice(1);
+}
+
+/** A run's totals for its summary line: failed calls, calls still waiting on a result, and lines changed. */
+export function workTotals(items: readonly ChatItem[]): { failed: number; pending: number; added: number; removed: number } {
+  let failed = 0;
+  let pending = 0;
+  let added = 0;
+  let removed = 0;
+  for (const i of items) {
+    if (i.kind !== "tool") continue;
+    if (!i.result) pending++;
+    else if (i.result.isError) failed++;
+    // A failed edit changed nothing.
+    const stat = i.result?.isError ? null : diffStat(i.name, i.input);
+    added += stat?.added ?? 0;
+    removed += stat?.removed ?? 0;
+  }
+  return { failed, pending, added, removed };
+}
+
+/** "45s", "2m 13s", "1h 4m": how long a turn took. */
+export function durationLabel(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
 /** Something the agent is waiting on the user for, pinned above the composer: a tool call to allow, or a question. */
