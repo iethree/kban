@@ -4,7 +4,10 @@ import {
   activeThinking,
   addUserMessage,
   applyMessage,
+  chatRows,
   composerPlaceholder,
+  diffStat,
+  durationLabel,
   EMPTY_CHAT,
   imageRefs,
   inlineImages,
@@ -14,7 +17,12 @@ import {
   toolLabel,
   toolImagePaths,
   toolPath,
+  turnRows,
   waitingFor,
+  workSummary,
+  workTotals,
+  type ChatItem,
+  type ChatRow,
   type ChatState,
 } from "../src/renderer/chat/model";
 
@@ -226,4 +234,108 @@ test("images a tool call read, wrote or named", () => {
   expect(toolImagePaths("Grep", { pattern: "/tmp/x.png" })).toEqual([]);
   expect(isImagePath("a/B.GIF")).toBe(true);
   expect(isImagePath("a/b.png.ts")).toBe(false);
+});
+
+const tool = (id: string, name: string, input: Record<string, unknown> = {}, result: { isError?: boolean } | null = {}): ChatItem => ({
+  kind: "tool",
+  id,
+  name,
+  input,
+  ...(result ? { result: { text: "", isError: !!result.isError } } : {}),
+});
+const text = (id: string, t = "…"): ChatItem => ({ kind: "text", id, text: t });
+const think = (id: string): ChatItem => ({ kind: "thinking", id, text: "hmm" });
+const user = (id: string, queued = false): ChatItem => ({ kind: "user", id, text: "do it", ...(queued ? { queued } : {}) });
+const done = (id: string, durationMs?: number): ChatItem => ({ kind: "result", id, costUsd: 0, ...(durationMs ? { durationMs } : {}) });
+/** Rows by id, a work row as its items' ids, a fold as its rows. */
+const shape = (rows: ChatRow[]): unknown[] =>
+  rows.map((r) => (r.kind === "item" ? r.item.id : r.kind === "work" ? r.items.map((i) => i.id) : { fold: shape(r.rows) }));
+
+test("runs of tool calls, with the thinking between them, are one work row; text and subagents break them", () => {
+  const items = [
+    text("a"),
+    think("th1"),
+    tool("t1", "Bash"),
+    think("th2"),
+    tool("t2", "Read"),
+    text("b"),
+    tool("t3", "Bash"),
+    tool("ag", "Agent"),
+    tool("t4", "Grep"),
+    tool("t5", "mcp__kban__card_done"),
+  ];
+  expect(shape(chatRows(items))).toEqual(["a", ["th1", "t1", "th2", "t2"], "b", ["t3"], "ag", ["t4"], "t5"]);
+  // Thinking before a reply, with no tool call, stays as it is.
+  expect(shape(chatRows([think("th"), text("a")]))).toEqual(["th", "a"]);
+  // The row keeps its first tool call's id, which streaming doesn't change.
+  expect(chatRows([{ kind: "thinking", id: "stream:m:0", text: "" }, tool("t1", "Bash")])[0]).toMatchObject({ kind: "work", id: "work:t1" });
+});
+
+test("a run's summary names two kinds of work, commands and edits first, and counts the rest", () => {
+  expect(workSummary([tool("1", "Bash"), tool("2", "Bash")])).toBe("Ran 2 commands");
+  expect(workSummary([tool("1", "Read", { file_path: "/a" }), tool("2", "Read", { file_path: "/a" }), tool("3", "Bash")])).toBe(
+    "Ran 1 command and read 1 file",
+  );
+  expect(
+    workSummary([
+      tool("1", "Read", { file_path: "/a" }),
+      tool("2", "Edit", { file_path: "/b" }),
+      tool("3", "Bash"),
+      tool("4", "Grep"),
+      tool("5", "WebFetch"),
+    ]),
+  ).toBe("Ran 1 command, edited 1 file and 3 other actions");
+  expect(workSummary([think("t")])).toBe("Thought");
+});
+
+test("lines an edit changes, leaving out what it keeps", () => {
+  expect(diffStat("Edit", { old_string: "a\nb\nc", new_string: "a\nB\nB2\nc" })).toEqual({ added: 2, removed: 1 });
+  expect(diffStat("Edit", { old_string: "x", new_string: "" })).toEqual({ added: 0, removed: 1 });
+  expect(diffStat("Write", { content: "1\n2\n3" })).toEqual({ added: 3, removed: 0 });
+  expect(diffStat("MultiEdit", { edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "d\ne" }] })).toEqual({ added: 3, removed: 2 });
+  expect(diffStat("Bash", { command: "ls" })).toBeNull();
+});
+
+test("a run's totals: failed and pending calls, and the lines its edits changed", () => {
+  const items = [
+    tool("1", "Bash", {}, { isError: true }),
+    tool("2", "Bash", {}, null),
+    tool("3", "Edit", { old_string: "a", new_string: "b\nc" }),
+    // A failed edit changed nothing.
+    tool("4", "Edit", { old_string: "a", new_string: "b" }, { isError: true }),
+  ];
+  expect(workTotals(items)).toEqual({ failed: 2, pending: 1, added: 2, removed: 1 });
+});
+
+test("a finished turn's work folds away, leaving its answer, its result and what it said on the board", () => {
+  const items = [
+    user("u1"),
+    text("x"),
+    tool("t1", "Bash"),
+    text("y"),
+    tool("t2", "Edit"),
+    tool("t3", "Edit"),
+    tool("cd", "mcp__kban__card_done"),
+    text("answer"),
+    done("r1", 133_000),
+    user("u2"),
+    tool("t4", "Bash"),
+  ];
+  const rows = turnRows(items, true);
+  expect(shape(rows)).toEqual(["u1", { fold: ["x", ["t1"], "y", ["t2", "t3"]] }, "cd", "answer", "r1", "u2", ["t4"]]);
+  expect(rows[1]).toMatchObject({ kind: "fold", id: "fold:x", durationMs: 133_000 });
+  // Once the session isn't live, its last turn is finished too, though transcripts have no results.
+  expect(shape(turnRows(items, false)).slice(-2)).toEqual(["u2", { fold: [["t4"]] }]);
+});
+
+test("a turn with no tool calls has nothing to fold, and a queued message doesn't start a turn", () => {
+  expect(shape(turnRows([user("u1"), think("th"), text("hi"), done("r")], false))).toEqual(["u1", "th", "hi", "r"]);
+  const live = [user("u1"), tool("t1", "Bash"), user("q", true), tool("t2", "Bash", {}, null)];
+  expect(shape(turnRows(live, true))).toEqual(["u1", ["t1"], "q", ["t2"]]);
+});
+
+test("a turn's result keeps how long it took", () => {
+  const s = apply(EMPTY_CHAT, { type: "result", subtype: "success", uuid: "r", total_cost_usd: 0.1, duration_ms: 4200 });
+  expect(s.items).toEqual([{ kind: "result", id: "r", costUsd: 0.1, durationMs: 4200 }]);
+  expect([durationLabel(4200), durationLabel(133_000), durationLabel(3_840_000)]).toEqual(["4s", "2m 13s", "1h 4m"]);
 });

@@ -3153,3 +3153,155 @@ p.chat-empty {
 }
 
 /* == end Native board (#115) =============================================== */
+
+/* ------------------------------------------------ chat: runs of work and folded turns (#138) */
+/* A run of tool calls (and the thinking between them) under one line, its calls compact rows that
+   open on a click; a finished turn's work under "Worked for …", so the answer is what reads. */
+
+.chat-work {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.chat-work.is-failed {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+}
+
+.chat-work-head,
+.chat-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-work-head:hover,
+.chat-fold-head:hover {
+  color: var(--text-2);
+}
+
+.chat-work-chevron {
+  flex: none;
+  transition: transform 120ms ease;
+}
+
+[aria-expanded="true"] > .chat-work-chevron {
+  transform: rotate(90deg);
+}
+
+.chat-work-icon,
+.chat-tool-icon {
+  flex: none;
+  color: var(--text-3);
+}
+
+.chat-work-summary {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What the run is doing now, e.g. the command that's running. */
+.chat-work-now,
+.chat-fold-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-work-now {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.chat-work-head .run-eq {
+  flex: none;
+  margin-left: auto;
+}
+
+.chat-diffstat {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.chat-diffstat .add {
+  color: #16a34a;
+}
+
+.chat-diffstat .del {
+  color: var(--danger);
+}
+
+.chat-work-failed {
+  flex: none;
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* The run's calls: a box that scrolls once it's long, following the newest call. */
+.chat-work-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(18rem, 50vh);
+  padding: 4px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.chat-work-list .chat-tool,
+.chat-work-list .chat-thinking {
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+}
+
+.chat-work-list .chat-tool[open],
+.chat-work-list .chat-tool:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.chat-work-list .chat-tool.is-failed .chat-tool-name,
+.chat-work-list .chat-tool.is-failed .chat-tool-icon {
+  color: var(--danger);
+}
+
+/* A finished turn's work: a quiet line over the answer, with a rule under it like a turn's end. */
+.chat-fold-head {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.chat-fold-title {
+  flex: none;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.chat-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+}
