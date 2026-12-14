@@ -144,7 +144,7 @@ export function ChatPanel({
   };
 
   return (
-    <aside className="chat" aria-label="Agent chat">
+    <aside className={session ? "chat" : "chat is-list"} aria-label="Agent chat">
       <header className="chat-header">
         {session ? (
           <>
