@@ -1139,13 +1139,12 @@ body.is-moving-pane .desk-split-pane {
   min-width: 0;
 }
 
-/* The repository's name, beside the open/merged switch: centred on the header like the switch is. */
+/* The repository's name, at the start of the header: centred on it like the open/merged switch is. */
 .gh-repo-link {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  margin-left: 6px;
   line-height: 16px;
   text-decoration: none;
 }

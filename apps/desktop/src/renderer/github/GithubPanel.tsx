@@ -67,6 +67,20 @@ export function GithubPanel({
   return (
     <aside className="gh-pane" aria-label="Pull requests">
       <header className="chat-header gh-header">
+        {result?.ok && result.repoUrl ? (
+          <a className="terminal-cwd gh-repo-link" href={pullsPageUrl(result.repoUrl)} target="_blank" rel="noreferrer" title="Open pull requests on GitHub">
+            {repoName}
+            <ExternalLink size={12} />
+          </a>
+        ) : (
+          <span className="terminal-cwd gh-repo-link" title={project.repoPath}>
+            {repoName}
+          </span>
+        )}
+        <span className="chat-header-fill" />
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load(true)} disabled={loading} title="Ask GitHub again">
+          <RefreshCw size={14} className={loading ? "gh-spin" : undefined} />
+        </button>
         <div className="gh-segmented" role="radiogroup" aria-label="Which pull requests">
           {TABS.map((t) => (
             <button
@@ -82,20 +96,6 @@ export function GithubPanel({
             </button>
           ))}
         </div>
-        {result?.ok && result.repoUrl ? (
-          <a className="terminal-cwd gh-repo-link" href={pullsPageUrl(result.repoUrl)} target="_blank" rel="noreferrer" title="Open pull requests on GitHub">
-            {repoName}
-            <ExternalLink size={12} />
-          </a>
-        ) : (
-          <span className="terminal-cwd gh-repo-link" title={project.repoPath}>
-            {repoName}
-          </span>
-        )}
-        <span className="chat-header-fill" />
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load(true)} disabled={loading} title="Ask GitHub again">
-          <RefreshCw size={14} className={loading ? "gh-spin" : undefined} />
-        </button>
       </header>
       <div className="gh-body">
         {!result ? (
