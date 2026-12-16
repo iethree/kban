@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AgentStatus, DesktopProject } from "../src/ipc/contract";
+import { agentStatus } from "../src/ipc/status";
+import type { SessionRecord } from "../src/main/agents/store";
 import {
   filterProjects,
   lastActivity,
@@ -82,22 +84,106 @@ test("work that finished after the user last opened the project gets a dot, unti
   expect(projectActivity(sessions, { p1: 100 }, 0, "p1").has("p1")).toBe(false);
 });
 
-test("a running worker outranks finished work, and chats and supervisors don't count as workers", () => {
+test("a running worker outranks finished work", () => {
   const dots = projectActivity(
     [
       session({ id: "a", projectId: "p1", state: "idle", updatedAt: 200 }),
       session({ id: "b", projectId: "p1", state: "running" }),
       session({ id: "c", projectId: "p1", state: "idle", updatedAt: 300 }),
-      session({ id: "d", projectId: "p2", role: "chat", state: "running" }),
-      session({ id: "e", projectId: "p3", role: "supervisor", state: "idle", updatedAt: 500 }),
     ],
     {},
     0,
     null,
   );
   expect(dots.get("p1")).toBe("running");
-  expect(dots.has("p2")).toBe(false);
-  expect(dots.has("p3")).toBe(false);
+});
+
+test("any agent working lights its project, whatever its role", () => {
+  for (const role of ["worker", "supervisor", "director", "chat"] as const) {
+    const dots = projectActivity([session({ projectId: "p1", role, state: "running" })], {}, 0, null);
+    expect([role, dots.get("p1")]).toEqual([role, "running"]);
+  }
+});
+
+test("only a supervisor working still lights its project, even beside finished work", () => {
+  const dots = projectActivity(
+    [
+      session({ id: "w", projectId: "p1", state: "idle", updatedAt: 200, unseen: false }),
+      session({ id: "s", projectId: "p1", role: "supervisor", state: "running", unseen: false }),
+    ],
+    {},
+    0,
+    null,
+  );
+  expect(dots.get("p1")).toBe("running");
+});
+
+test("the open project shows its agents working", () => {
+  const dots = projectActivity([session({ projectId: "p1", role: "supervisor", state: "running" })], { p1: 1_000 }, 0, "p1");
+  expect(dots.get("p1")).toBe("running");
+});
+
+test("a working agent outranks unseen work, and needing the user or a failure outranks working", () => {
+  const dots = projectActivity(
+    [
+      session({ id: "a", projectId: "p1", state: "idle", updatedAt: 200 }),
+      session({ id: "b", projectId: "p1", role: "chat", state: "running" }),
+      session({ id: "c", projectId: "p2", role: "supervisor", state: "running" }),
+      session({ id: "d", projectId: "p2", state: "failed", updatedAt: 200 }),
+      session({ id: "e", projectId: "p3", role: "supervisor", state: "running" }),
+      session({ id: "f", projectId: "p3", role: "chat", state: "needs-you" }),
+    ],
+    {},
+    0,
+    null,
+  );
+  expect(Object.fromEntries(dots)).toEqual({ p1: "running", p2: "failed", p3: "needs-you" });
+});
+
+test("a session the store says is running but whose process is gone doesn't light its project", () => {
+  // agentStatus reports it as idle (see ipc/status.ts); the dot follows the status, not the record.
+  const dots = projectActivity([session({ projectId: "p1", role: "supervisor", state: "idle", live: false, unseen: false })], {}, 0, null);
+  expect(dots.has("p1")).toBe(false);
+});
+
+test("a live supervisor's status, from the one status model, lights its project while its turn runs", () => {
+  const record = (state: SessionRecord["state"]): SessionRecord => ({
+    id: "sup",
+    projectId: "p1",
+    cardId: null,
+    role: "supervisor",
+    cwd: "/repos/p1",
+    title: "Supervisor",
+    state,
+    costUsd: 0,
+    error: null,
+    forkedFrom: null,
+    model: null,
+    effort: null,
+    createdAt: 0,
+    updatedAt: 100,
+  });
+  const dot = (state: SessionRecord["state"], live: boolean) =>
+    projectActivity([agentStatus({ record: record(state), live, approvals: [], question: null, seenAt: null })], {}, 0, null).get("p1") ?? null;
+  expect(dot("running", true)).toBe("running");
+  expect(dot("needs-you", true)).toBe("needs-you");
+  // Its turn over, or its process gone: dark, since the supervisor's turns are never unseen news.
+  expect(dot("idle", true)).toBeNull();
+  expect(dot("running", false)).toBeNull();
+});
+
+test("only workers' finished or failed work counts as news: chats and supervisors stay dark", () => {
+  const dots = projectActivity(
+    [
+      session({ id: "a", projectId: "p1", role: "chat", state: "idle", updatedAt: 200 }),
+      session({ id: "b", projectId: "p2", role: "chat", state: "failed", updatedAt: 200 }),
+      session({ id: "c", projectId: "p3", role: "supervisor", state: "idle", updatedAt: 500 }),
+    ],
+    {},
+    0,
+    null,
+  );
+  expect(dots.size).toBe(0);
 });
 
 test("a project never seen counts as seen at `since`, so old work stays dark", () => {

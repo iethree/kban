@@ -17,7 +17,7 @@ export const SORTS: readonly { id: ProjectSort; label: string }[] = [
 
 /**
  * What the dot beside a project shows, most urgent first: an agent waiting for the user, a worker
- * that failed, workers running, or workers' finished work not seen yet. Each has its --state-* colour.
+ * that failed, any agent working, or workers' finished work not seen yet. Each has its --state-* colour.
  */
 export type ProjectActivity = "needs-you" | "failed" | "running" | "unseen" | null;
 
@@ -64,10 +64,14 @@ const RANK: Record<Exclude<ProjectActivity, null>, number> = { unseen: 1, runnin
 
 /**
  * Each project's dot, from its sessions' statuses. Any session waiting for the user shows "needs-you",
- * even in the open project. Otherwise only workers count (chats are the user's own): running while one
- * works; "failed" or "unseen" when one failed or finished, unseen, after the user last looked at the
- * project. The open project never shows those two. A project with no `seen` time counts as seen at
- * `since` (e.g. the first launch with this feature), so old work doesn't light up every project.
+ * and any session working shows "running", whatever its role (worker, supervisor, director or chat),
+ * even in the open project. A turn under way covers everything an agent does in it: tool calls,
+ * subagents (Claude Code holds the turn's result back until background ones finish) and a worker's
+ * landing, which runs inside its card_done call. Only workers' finished work counts as news (chats
+ * are the user's own, the supervisor's turns the app's bookkeeping): "failed" or "unseen" when one
+ * failed or finished, unseen, after the user last looked at the project. The open project never
+ * shows those two. A project with no `seen` time counts as seen at `since` (e.g. the first launch
+ * with this feature), so old work doesn't light up every project.
  */
 export function projectActivity(
   statuses: Iterable<AgentStatus>,
@@ -82,9 +86,8 @@ export function projectActivity(
   };
   for (const s of statuses) {
     if (s.state === "needs-you") raise(s.projectId, "needs-you");
-    if (s.role !== "worker") continue;
-    if (s.state === "running") raise(s.projectId, "running");
-    else if (s.unseen && s.projectId !== openProjectId && s.changedAt > (seen[s.projectId] ?? since)) {
+    else if (s.state === "running") raise(s.projectId, "running");
+    else if (s.role === "worker" && s.unseen && s.projectId !== openProjectId && s.changedAt > (seen[s.projectId] ?? since)) {
       if (s.state === "failed") raise(s.projectId, "failed");
       else if (s.state === "idle") raise(s.projectId, "unseen");
     }
