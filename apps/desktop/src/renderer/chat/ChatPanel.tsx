@@ -229,7 +229,8 @@ function SessionList({
               </span>
               <span className="chat-session-meta">
                 <StatusBadge session={s} status={status} />
-                {s.costUsd > 0 && <span>${s.costUsd.toFixed(2)}</span>}
+                {/* The supervisor's cost is only in its context ring's card. */}
+                {s.role !== "supervisor" && s.costUsd > 0 && <span>${s.costUsd.toFixed(2)}</span>}
                 <span>{timeAgo(s.updatedAt)}</span>
               </span>
             </button>
@@ -381,8 +382,15 @@ function SessionChat({
           onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
         />
         <span className="chat-header-fill" />
-        <ContextMeter context={context} />
-        {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
+        {current.role === "supervisor" ? (
+          // The supervisor's cost is only in its context ring's card.
+          <ContextMeter context={context} costUsd={current.costUsd} />
+        ) : (
+          <>
+            <ContextMeter context={context} />
+            {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
+          </>
+        )}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void open(".")} title="Open the repository">
           <ExternalLink size={13} />
         </button>

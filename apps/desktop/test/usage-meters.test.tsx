@@ -59,3 +59,13 @@ test("the session panel shows only the session's context", async () => {
   expect(host.querySelector(".usage-pct")?.textContent).toBe("25%");
   expect(host.querySelectorAll(".usage-rings")[0]?.querySelectorAll("circle")).toHaveLength(2);
 });
+
+test("the context ring's card shows a session's cost when given one, and nothing otherwise", async () => {
+  const withCost = await render(<ContextMeter context={{ used: 50_000, max: 200_000, model: "m" }} costUsd={1.234} />);
+  expect(withCost.querySelector(".usage-note")?.textContent).toBe("$1.23 spent");
+  document.body.innerHTML = "";
+  const without = await render(<ContextMeter context={{ used: 50_000, max: 200_000, model: "m" }} />);
+  expect(without.querySelector(".usage-note")).toBeNull();
+  const nothingYet = await render(<ContextMeter context={null} costUsd={0} />);
+  expect(nothingYet.querySelector(".usage-note")).toBeNull();
+});
