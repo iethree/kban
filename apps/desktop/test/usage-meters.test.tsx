@@ -57,8 +57,8 @@ test("the title bar shows the plan's two limits and the higher percentage, not t
   expect(host.querySelector(".usage-headline")?.textContent).toBe("72%");
   expect(host.querySelector(".usage-meter.is-below")).not.toBeNull();
   expect(grids(host)).toEqual([
-    { cells: 40, filled: 8, warning: 0, critical: 0 },
-    { cells: 40, filled: 29, warning: 0, critical: 0 },
+    { cells: 16, filled: 3, warning: 0, critical: 0 },
+    { cells: 16, filled: 11, warning: 0, critical: 0 },
   ]);
   expect(host.querySelector(".usage-meter")?.getAttribute("aria-label")).toBe("5-hour limit 20%, Weekly limit 72%");
 });
@@ -67,8 +67,8 @@ test("a limit's squares turn amber near full and red at the limit", async () => 
   plan = { available: true, fiveHour: { percent: 85, resetsAt: null }, weekly: { percent: 97, resetsAt: null }, updatedAt: Date.now() };
   const host = await render(<PlanUsageMeter />);
   expect(grids(host)).toEqual([
-    { cells: 40, filled: 34, warning: 34, critical: 0 },
-    { cells: 40, filled: 39, warning: 0, critical: 39 },
+    { cells: 16, filled: 14, warning: 14, critical: 0 },
+    { cells: 16, filled: 15, warning: 0, critical: 15 },
   ]);
 });
 
@@ -82,14 +82,14 @@ test("the session panel shows only the session's context", async () => {
   const host = await render(<ContextMeter context={{ used: 50_000, max: 200_000, model: "m" }} />);
   expect(labels(host)).toEqual(["Context"]);
   expect(host.querySelector(".usage-pct")?.textContent).toBe("25%");
-  expect(grids(host)).toEqual([{ cells: 40, filled: 10, warning: 0, critical: 0 }]);
+  expect(grids(host)).toEqual([{ cells: 16, filled: 4, warning: 0, critical: 0 }]);
   expect(host.querySelector(".usage-meter")?.getAttribute("aria-label")).toBe("Context 25%");
   expect(host.querySelector(".usage-label small")?.textContent).toBe("50k of 200k tokens");
 });
 
 test("an empty or unknown context leaves every square gray", async () => {
   const host = await render(<ContextMeter context={null} />);
-  expect(grids(host)).toEqual([{ cells: 40, filled: 0, warning: 0, critical: 0 }]);
+  expect(grids(host)).toEqual([{ cells: 16, filled: 0, warning: 0, critical: 0 }]);
   expect(host.querySelector(".usage-meter")?.getAttribute("aria-label")).toBe("Context unknown");
 });
 
@@ -97,10 +97,10 @@ test("squares fill in proportion, show any use, and are all filled only when ful
   expect(filledCells(null)).toBe(0);
   expect(filledCells(0)).toBe(0);
   expect(filledCells(0.1)).toBe(1);
-  expect(filledCells(50)).toBe(20);
-  expect(filledCells(99.9)).toBe(39);
-  expect(filledCells(100)).toBe(40);
-  expect(filledCells(130)).toBe(40);
+  expect(filledCells(50)).toBe(8);
+  expect(filledCells(99.9)).toBe(15);
+  expect(filledCells(100)).toBe(16);
+  expect(filledCells(130)).toBe(16);
 });
 
 test("the context meter's card shows a session's cost when given one, and nothing otherwise", async () => {

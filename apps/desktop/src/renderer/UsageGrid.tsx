@@ -1,15 +1,13 @@
 import type { ReactNode } from "react";
 import { usageLevel } from "../ipc/usage";
 
-/** Each grid is COLUMNS × ROWS squares, so one square is 2.5% of the limit. */
-export const GRID_COLUMNS = 10;
-export const GRID_ROWS = 4;
-const CELLS = GRID_COLUMNS * GRID_ROWS;
-/** Square size and gap, in px. */
+/** Each grid is a SIDE × SIDE square of squares, so one square is 6.25% of the limit. */
+export const GRID_SIDE = 4;
+const CELLS = GRID_SIDE * GRID_SIDE;
+/** Square size and gap, in whole px so every square and gap renders the same size. */
 const CELL = 3;
 const GAP = 1;
-const WIDTH = GRID_COLUMNS * (CELL + GAP) - GAP;
-const HEIGHT = GRID_ROWS * (CELL + GAP) - GAP;
+const SIZE = GRID_SIDE * (CELL + GAP) - GAP;
 
 export interface UsageRow {
   label: string;
@@ -28,8 +26,8 @@ export function filledCells(percent: number | null, cells = CELLS): number {
 }
 
 /**
- * Usage as dot-matrix grids of small squares, one grid per row, side by side. Squares fill column by
- * column, left to right, and turn amber then red as the limit gets close. Hover or focus it for a
+ * Usage as dot-matrix grids of small squares, one grid per row, side by side. Squares fill row by
+ * row, from the bottom up, and turn amber then red as the limit gets close. Hover or focus it for a
  * card with each row's numbers. `below` opens the card downward (for the title bar).
  */
 export function UsageGrids({
@@ -82,15 +80,15 @@ export function UsageGrids({
   );
 }
 
-/** One limit's grid. Each column fills bottom to top before the next one starts. */
+/** One limit's grid. Each row fills left to right, bottom row first. */
 function UsageGrid({ percent }: { percent: number | null }) {
   const filled = filledCells(percent);
   const level = usageLevel(percent);
   return (
-    <svg className="usage-grid" viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width={WIDTH} height={HEIGHT} aria-hidden>
+    <svg className="usage-grid" viewBox={`0 0 ${SIZE} ${SIZE}`} width={SIZE} height={SIZE} aria-hidden>
       {Array.from({ length: CELLS }, (_, i) => {
-        const col = Math.floor(i / GRID_ROWS);
-        const row = GRID_ROWS - 1 - (i % GRID_ROWS);
+        const col = i % GRID_SIDE;
+        const row = GRID_SIDE - 1 - Math.floor(i / GRID_SIDE);
         return (
           <rect
             key={i}

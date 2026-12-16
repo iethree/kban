@@ -2453,7 +2453,7 @@ button.gh-card:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* Context, 5-hour and weekly usage as dot grids that fill up; the numbers pop up on hover or focus. */
+/* Context, 5-hour and weekly usage as 4×4 dot grids that fill up; the numbers pop up on hover or focus. */
 .usage-meter {
   position: relative;
   display: inline-flex;
@@ -2472,10 +2472,11 @@ button.gh-card:hover {
   gap: 4px;
 }
 
+/* No crispEdges: it snaps each square on its own, so at a fractional offset some squares and gaps
+   come out a pixel wider than others. */
 .usage-grid {
   display: block;
   flex: none;
-  shape-rendering: crispEdges;
 }
 
 .usage-cell {
