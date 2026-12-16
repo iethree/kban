@@ -229,7 +229,7 @@ function SessionList({
               </span>
               <span className="chat-session-meta">
                 <StatusBadge session={s} status={status} />
-                {/* The supervisor's cost is only in its context ring's card. */}
+                {/* The supervisor's cost is only in its context meter's card. */}
                 {s.role !== "supervisor" && s.costUsd > 0 && <span>${s.costUsd.toFixed(2)}</span>}
                 <span>{timeAgo(s.updatedAt)}</span>
               </span>
@@ -383,7 +383,7 @@ function SessionChat({
         />
         <span className="chat-header-fill" />
         {current.role === "supervisor" ? (
-          // The supervisor's cost is only in its context ring's card.
+          // The supervisor's cost is only in its context meter's card.
           <ContextMeter context={context} costUsd={current.costUsd} />
         ) : (
           <>
