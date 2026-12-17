@@ -338,6 +338,11 @@ folder, and `bun test` at the root runs them all.
   earlier, when the app next reaches it), with public access set to read-only. The key is kept in
   the Keychain and the repository's `.kban` file. The supervisor won't start a worker on a board the
   app has no key for, and workers run without secret-looking environment variables.
+  Agents run the Claude Code CLI (through the Agent SDK) or the Codex CLI (through `codex app-server`,
+  `src/main/agents/codex.ts`), each with its own sign-in; either can be turned off in Settings → Agents.
+  The model pickers list both CLIs' models (Codex's as `codex:<id>`, read from Codex itself), and a
+  session keeps the CLI it started on. Codex agents get the board's tools as dynamic tools and work in
+  Codex's sandbox; Codex doesn't report costs, so spending limits don't count them.
 - **`apps/cli`**: the `kban` CLI. `scripts/build-client.ts` bundles it into a single CommonJS file,
   `dist/cli/kban-<version>.js`, and signs it into `kban-<version>.js.sig` beside it when
   `KBAN_CLI_SIGNING_KEY` is set. Installed CLIs update from those two files, served as they are; the

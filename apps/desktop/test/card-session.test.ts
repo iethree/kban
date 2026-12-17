@@ -29,6 +29,8 @@ const session = (id: string): SessionRecord => ({
   forkedFrom: null,
   model: null,
   effort: null,
+  provider: "claude",
+  externalId: null,
   createdAt: 0,
   updatedAt: 0,
 });

@@ -135,3 +135,12 @@ test("the comment name is one trimmed line, kept app-wide, and clears when empti
   expect(settings.userName()).toBe("");
   expect(normalizeUserName("   ")).toBe("");
 });
+
+test("both agent CLIs start on; each can be turned off and on", () => {
+  const { settings } = store();
+  expect(settings.providers()).toEqual({ claude: true, codex: true });
+  expect(settings.setProviders({ codex: false })).toEqual({ claude: true, codex: false });
+  expect(settings.providers()).toEqual({ claude: true, codex: false });
+  // Junk keeps what was there.
+  expect(settings.setProviders({ claude: "no" } as never)).toEqual({ claude: true, codex: false });
+});

@@ -5,7 +5,7 @@ import type { Approval, RuntimeEvent } from "../main/agents/runtime";
 import type { SessionRecord } from "../main/agents/store";
 import type { SupervisorState } from "../main/agents/supervisor";
 import type { OverviewColumn, ProjectOverview } from "../main/overview";
-import type { EffortLevel, ModelChoice } from "./models";
+import type { EffortLevel, ModelChoice, ModelOption, Providers } from "./models";
 import type { PlanUsage } from "./usage";
 import type { Subagent } from "./subagents";
 import type { AgentState, AgentStatus, NeedsYou, StatusNotice } from "./status";
@@ -54,8 +54,10 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   /** `director`: the Director's settings, set with "settings:setProject" under DIRECTOR_PROJECT_ID. */
   "settings:get": () => { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[]; director: ProjectSettings };
   "settings:setProject": (projectId: string, patch: Partial<ProjectSettings>) => ProjectSettings;
-  /** Looks for the Claude Code CLI again, e.g. after the user installs it. */
+  /** Looks for the Claude Code and Codex CLIs again, e.g. after the user installs one, and reads Codex's models again. */
   "settings:checkClaude": () => AppSettingsView;
+  /** Turns agent CLIs on or off. */
+  "settings:setProviders": (patch: Partial<Providers>) => Providers;
   /** The model and effort agents use unless their project or session picks one. */
   "settings:setDefaults": (patch: Partial<ModelChoice>) => ModelChoice;
   /** Colours the dock icon (#rrggbb), or puts back the app's ink with null. Returns what's stored. */
@@ -218,6 +220,12 @@ export interface Workspace {
 export interface AppSettingsView {
   /** The Claude Code CLI agents run, and so sign in with; null when it isn't installed. */
   claude: { path: string; version: string } | null;
+  /** The Codex CLI, for agents on Codex models; null when it isn't installed. */
+  codex: { path: string; version: string } | null;
+  /** Which agent CLIs are turned on. Models of a CLI that's off (or not installed) aren't offered. */
+  providers: Providers;
+  /** The models the Codex CLI offers (ids "codex:<model>"); empty until read, or when it isn't installed. */
+  codexModels: ModelOption[];
   /** The model and effort agents use unless their project or session picks one; null leaves it to Claude Code. */
   defaults: ModelChoice;
   /** The dock icon's colour as #rrggbb; null for the app's own ink. */
@@ -333,6 +341,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:get",
   "settings:setProject",
   "settings:checkClaude",
+  "settings:setProviders",
   "settings:setDefaults",
   "settings:setIconColor",
   "settings:setUserName",

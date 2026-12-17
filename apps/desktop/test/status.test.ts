@@ -151,6 +151,8 @@ const record = (r: Partial<SessionRecord> = {}): SessionRecord => ({
   forkedFrom: null,
   model: null,
   effort: null,
+  provider: "claude",
+  externalId: null,
   createdAt: 0,
   updatedAt: 100,
   ...r,

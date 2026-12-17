@@ -379,6 +379,7 @@ function SessionChat({
         <ModelPicker
           value={{ model: current.model, effort: current.effort }}
           inherited={defaults}
+          provider={current.provider}
           onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
         />
         <span className="chat-header-fill" />

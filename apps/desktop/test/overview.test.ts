@@ -30,6 +30,8 @@ const session = (s: Partial<SessionRecord>): SessionRecord => ({
   forkedFrom: null,
   model: null,
   effort: null,
+  provider: "claude",
+  externalId: null,
   createdAt: DAY,
   updatedAt: DAY,
   ...s,

@@ -1,7 +1,7 @@
 import { isColor } from "@kban/shared/colors";
 import { LIMITS } from "@kban/shared/types";
 import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings, type Workspace, type WorkspacePanes } from "../ipc/contract";
-import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
+import { DEFAULT_PROVIDERS, NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, normalizeProviders, type ModelChoice, type Providers } from "../ipc/models";
 import type { SqlDatabase } from "./db";
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ["auto", "ask", "acceptEdits", "fullAuto"];
@@ -119,6 +119,23 @@ export class SettingsStore {
   setDefaults(patch: Partial<ModelChoice>): ModelChoice {
     const next = normalizeChoice(patch, this.defaults());
     this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('agent_defaults', ?)").run(JSON.stringify(next));
+    return next;
+  }
+
+  /** Which agent CLIs (Claude Code, Codex) agents may run. */
+  providers(): Providers {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'providers'").get() as { value: string } | undefined;
+    try {
+      return normalizeProviders(JSON.parse(row?.value ?? "{}"));
+    } catch {
+      return DEFAULT_PROVIDERS;
+    }
+  }
+
+  /** Turns agent CLIs on or off; returns the result. */
+  setProviders(patch: Partial<Providers>): Providers {
+    const next = normalizeProviders(patch, this.providers());
+    this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('providers', ?)").run(JSON.stringify(next));
     return next;
   }
 

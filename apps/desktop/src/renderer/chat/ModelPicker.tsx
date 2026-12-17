@@ -1,26 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
 import { Brain, Sparkles } from "lucide-react";
 import {
+  availableModels,
+  DEFAULT_PROVIDERS,
   EFFORT_LEVELS,
   effortLabel,
-  MODELS,
   modelLabel,
   NO_CHOICE,
   normalizeEffort,
+  pickerModels,
+  PROVIDERS,
+  providerOf,
   resolveChoice,
   type ModelChoice,
+  type ModelOption,
+  type Provider,
 } from "../../ipc/models";
 import { kban } from "../bridge";
 
 /**
  * A model and a reasoning effort, each either picked here or left to the level above (`inherited`,
- * what the agent gets without a pick here). Under the chat and in Settings.
+ * what the agent gets without a pick here). Under the chat and in Settings. Models come from the
+ * agent CLIs that are on, grouped by CLI; a session's picker (`provider`) lists only its CLI's.
  */
 export function ModelPicker({
   value,
   inherited,
   inheritName = "Default",
   onChange,
+  provider,
   className = "",
 }: {
   value: ModelChoice;
@@ -28,20 +36,33 @@ export function ModelPicker({
   /** What the level above is called, e.g. "Project default". */
   inheritName?: string;
   onChange: (patch: Partial<ModelChoice>) => void;
+  /** Only this CLI's models, e.g. for a session, which keeps the CLI it started on. */
+  provider?: Provider;
   className?: string;
 }) {
-  const models = value.model && !MODELS.some((m) => m.id === value.model) ? [...MODELS, { id: value.model, label: value.model }] : MODELS;
+  const offered = useModelOptions();
+  const models = pickerModels(offered, value.model, provider);
+  // What's inherited from above only applies if it's this CLI's model.
+  const inheritedModel = inherited.model && (!provider || providerOf(inherited.model) === provider) ? inherited.model : null;
+  const groups = PROVIDERS.map((p) => ({ ...p, models: models.filter((m) => m.provider === p.id) })).filter((g) => g.models.length);
+  const option = (m: ModelOption) => (
+    <option key={m.id} value={m.id}>
+      {m.label}
+    </option>
+  );
   return (
     <span className={`model-picker ${className}`}>
       <label className="model-picker-field" title="Model">
         <Sparkles size={12} aria-hidden />
         <select value={value.model ?? ""} aria-label="Model" onChange={(e) => onChange({ model: e.target.value || null })}>
-          <option value="">{inheritName}{inherited.model ? ` · ${modelLabel(inherited.model)}` : ""}</option>
-          {models.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
+          <option value="">{inheritName}{inheritedModel ? ` · ${modelLabel(inheritedModel, offered)}` : ""}</option>
+          {groups.length > 1
+            ? groups.map((g) => (
+                <optgroup key={g.id} label={g.label}>
+                  {g.models.map(option)}
+                </optgroup>
+              ))
+            : models.map(option)}
         </select>
       </label>
       <label className="model-picker-field" title="Reasoning effort">
@@ -57,6 +78,25 @@ export function ModelPicker({
       </label>
     </span>
   );
+}
+
+/** The models the agent CLIs that are on offer, kept up to date with Settings. */
+export function useModelOptions(): ModelOption[] {
+  const [options, setOptions] = useState<ModelOption[]>(() => availableModels(DEFAULT_PROVIDERS, []));
+  useEffect(() => {
+    let current = true;
+    const load = async () => {
+      const { app } = await kban.invoke("settings:get");
+      if (current) setOptions(availableModels(app.providers ?? DEFAULT_PROVIDERS, app.codexModels ?? []));
+    };
+    void load();
+    const off = kban.on("settings:changed", () => void load());
+    return () => {
+      current = false;
+      off();
+    };
+  }, []);
+  return options;
 }
 
 /** What a session in the project runs with when it picks nothing: the project's choice, else the app's. */

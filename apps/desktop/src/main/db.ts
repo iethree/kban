@@ -124,6 +124,10 @@ const MIGRATIONS = [
      created_at INTEGER NOT NULL,
      PRIMARY KEY (project_id, card_id)
    )`,
+  // The agent CLI each session runs (Claude Code or Codex), and Codex's own id for its thread: a
+  // Codex session keeps the app's id, and its thread is resumed by this one.
+  `ALTER TABLE sessions ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';
+   ALTER TABLE sessions ADD COLUMN external_id TEXT`,
 ];
 
 /** Upgrades the schema to the latest version, or to `to` (for tests of an upgrade). */

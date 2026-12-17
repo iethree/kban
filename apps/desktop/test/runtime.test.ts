@@ -6,7 +6,8 @@ import { AgentRuntime, RuntimeError, sdkPermissionMode, sessionPermissions, summ
 import { SessionStore } from "../src/main/agents/store";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
 import { preToolUse } from "./auto-approve";
-import { NO_CHOICE, type ModelChoice } from "../src/ipc/models";
+import { NO_CHOICE, type ModelChoice, type Providers } from "../src/ipc/models";
+import type { CodexQueryParams } from "../src/main/agents/codex";
 
 /**
  * Plays Claude Code: for each user message it optionally asks to use a tool (through canUseTool),
@@ -443,4 +444,93 @@ test("a worker runs without the app's secrets; other sessions keep its environme
       else process.env[name] = value;
     }
   }
+});
+
+/** A runtime with Codex too: Codex sessions go to a second fake, which records what it was given. */
+function setupCodex(providers: Providers = { claude: true, codex: true }, defaults: ModelChoice = NO_CHOICE, codexPath: string | null = "/opt/homebrew/bin/codex") {
+  const db = new Database(":memory:");
+  migrate(db);
+  const store = new SessionStore(db);
+  const claude = fakeQuery();
+  const codex = fakeQuery();
+  const codexCalls: CodexQueryParams[] = [];
+  let n = 0;
+  const runtime = new AgentRuntime({
+    query: claude.query,
+    store,
+    claudeExecutable: () => "/usr/local/bin/claude",
+    codex: {
+      executable: () => codexPath,
+      query: (params) => (codexCalls.push(params), codex.query({ prompt: params.prompt, options: params.options })),
+    },
+    providers: () => providers,
+    clientApp: "kban-desktop/test",
+    defaults: () => defaults,
+    newId: () => `00000000-0000-4000-8000-00000000000${++n}`,
+  });
+  return { runtime, store, claude: claude.calls, codex: codex.calls, codexCalls };
+}
+
+test("a session on a Codex model runs on Codex, and keeps Codex's thread id", async () => {
+  const { runtime, store, claude, codex, codexCalls } = setupCodex();
+  const s = runtime.start({ projectId: "p1", cwd: "/repo", prompt: "Hi", settings, model: "codex:gpt-6" });
+  await settle();
+  expect(claude).toHaveLength(0);
+  expect(codex[0]!.prompts).toEqual(["Hi"]);
+  expect(codexCalls[0]).toMatchObject({ sessionId: s.id, executable: "/opt/homebrew/bin/codex", thread: { resume: null, fork: false } });
+  expect(codexCalls[0]!.options.model).toBe("codex:gpt-6");
+  expect(store.get(s.id)).toMatchObject({ provider: "codex", externalId: null });
+  codexCalls[0]!.thread.onThread("th-1");
+  expect(store.get(s.id)!.externalId).toBe("th-1");
+
+  // Resuming continues Codex's thread; a fork copies it through the turn of the message picked.
+  runtime.stop(s.id);
+  runtime.start({ projectId: "p1", cwd: "/repo", settings, resume: s.id });
+  expect(codexCalls[1]!.thread).toMatchObject({ resume: "th-1", fork: false });
+  const f = runtime.start({ projectId: "p1", cwd: "/repo", settings, resume: s.id, fork: true, resumeAt: "turn-2/item-9" });
+  expect(codexCalls[2]!.thread).toMatchObject({ resume: "th-1", fork: true, forkAtTurn: "turn-2" });
+  expect(store.get(f.id)!.provider).toBe("codex");
+});
+
+test("a new session's CLI follows the project's or app's model, else Claude Code", () => {
+  const project = { ...settings, model: "codex:gpt-6" };
+  expect(setupCodex().runtime.start({ projectId: "p1", cwd: "/r", settings: project }).provider).toBe("codex");
+  expect(setupCodex(undefined, { model: "codex:gpt-6", effort: null }).runtime.start({ projectId: "p1", cwd: "/r", settings }).provider).toBe("codex");
+  expect(setupCodex().runtime.start({ projectId: "p1", cwd: "/r", settings }).provider).toBe("claude");
+  // The session's own pick wins.
+  expect(setupCodex().runtime.start({ projectId: "p1", cwd: "/r", settings: project, model: "claude-opus-5-5" }).provider).toBe("claude");
+  // With Codex off, a project on a Codex model gets Claude Code; with only Codex on, everything runs there.
+  expect(setupCodex({ claude: true, codex: false }).runtime.start({ projectId: "p1", cwd: "/r", settings: project }).provider).toBe("claude");
+  expect(setupCodex({ claude: false, codex: true }).runtime.start({ projectId: "p1", cwd: "/r", settings }).provider).toBe("codex");
+});
+
+test("a CLI that's off or missing refuses its sessions", () => {
+  expect(() => setupCodex({ claude: true, codex: false }).runtime.start({ projectId: "p1", cwd: "/r", settings, model: "codex:gpt-6" })).toThrow("Codex is turned off");
+  expect(() => setupCodex({ claude: false, codex: true }).runtime.start({ projectId: "p1", cwd: "/r", settings, model: "claude-opus-5-5" })).toThrow("Claude Code is turned off");
+  expect(() => setupCodex(undefined, NO_CHOICE, null).runtime.start({ projectId: "p1", cwd: "/r", settings, model: "codex:gpt-6" })).toThrow("Codex isn't installed");
+
+  // A session keeps its CLI: resuming it needs that CLI on, and a fork can't switch.
+  const providers = { claude: true, codex: true };
+  const { runtime } = setupCodex(providers);
+  const s = runtime.start({ projectId: "p1", cwd: "/r", settings, model: "codex:gpt-6" });
+  runtime.stop(s.id);
+  expect(() => runtime.start({ projectId: "p1", cwd: "/r", settings, resume: s.id, fork: true, model: "claude-opus-5-5" })).toThrow("can only use Codex's models");
+  providers.codex = false;
+  expect(() => runtime.start({ projectId: "p1", cwd: "/r", settings, resume: s.id })).toThrow("Codex is turned off");
+});
+
+test("a Codex session only takes Codex models, from its own pick or the levels above", async () => {
+  const { runtime, store, codex } = setupCodex(undefined, { model: "claude-opus-5-5", effort: "high" });
+  const s = runtime.start({ projectId: "p1", cwd: "/r", settings: { ...settings, model: "codex:gpt-6" } });
+  // The project's Codex model; the app's effort.
+  expect(codex[0]!.options).toMatchObject({ model: "codex:gpt-6", effort: "high" });
+  // A Claude model above a Codex session is skipped: Codex picks its own.
+  const t = runtime.start({ projectId: "p1", cwd: "/r", settings, model: null });
+  expect(store.get(t.id)!.provider).toBe("claude");
+
+  await runtime.setModel(s.id, { model: "claude-sonnet-5-5", effort: "low" });
+  expect(store.get(s.id)).toMatchObject({ model: null, effort: "low" });
+  await runtime.setModel(s.id, { model: "codex:gpt-6-mini" });
+  expect(store.get(s.id)!.model).toBe("codex:gpt-6-mini");
+  expect(codex[0]!.switches).toContainEqual({ model: "codex:gpt-6-mini" });
 });
