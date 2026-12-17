@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bot, CodeXml, ExternalLink, GitPullRequest, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
@@ -11,7 +11,7 @@ import { PaneLayout, type LayoutPane } from "./PaneLayout";
 import { PlanUsageMeter } from "./PlanUsageMeter";
 import { SupervisorControls } from "./SupervisorControls";
 import { OpenInVSCode } from "./OpenInVSCode";
-import { LIMITS } from "@kban/shared/types";
+import { LIMITS, type Doc } from "@kban/shared/types";
 import { projectPath, type ProjectRoute } from "@kban/shared/urls";
 import { ActivityView } from "@kban/board-ui/ActivityView";
 import { BoardSkeleton, BoardView } from "@kban/board-ui/BoardView";
@@ -23,11 +23,12 @@ import { ListView } from "@kban/board-ui/ListView";
 import { StatsView } from "@kban/board-ui/StatsView";
 import { SyncStatus } from "@kban/board-ui/SyncStatus";
 import { ReadOnlyContext } from "@kban/board-ui/lib/readonly";
-import { EditableText } from "@kban/board-ui/ui";
+import { CardRunContext, EditableText } from "@kban/board-ui/ui";
 import type { DesktopProject, MenuCommand } from "../ipc/contract";
 import { kban } from "./bridge";
 import { boardContextMenu } from "./board-menu";
-import { attachedSession } from "./card-session";
+import { attachedSession, localCardRuns } from "./card-session";
+import { useAgentStatuses } from "./statuses";
 import { useBoard } from "./useBoard";
 
 export type ProjectViewKind = ProjectRoute["view"];
@@ -61,6 +62,12 @@ const LAYOUT_KEY = "kban.paneLayout";
 
 /** Runs `fn` once React has drawn what the current changes show. */
 const afterRender = (fn: () => void) => requestAnimationFrame(() => requestAnimationFrame(fn));
+
+function CardRuns({ projectId, cards, children }: { projectId: string; cards: Doc["cards"]; children: ReactNode }) {
+  const statuses = useAgentStatuses();
+  const runs = useMemo(() => localCardRuns(projectId, cards, statuses.values()), [projectId, cards, statuses]);
+  return <CardRunContext.Provider value={runs}>{children}</CardRunContext.Provider>;
+}
 
 /** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal, code and pull request panes. */
 export function ProjectView({
@@ -362,10 +369,14 @@ export function ProjectView({
             </div>
 
             <div className="desk-view">
-            {view.kind === "board" ? (
-              <BoardView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
-            ) : view.kind === "list" ? (
-              <ListView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
+            {view.kind === "board" || view.kind === "list" ? (
+              <CardRuns projectId={project.id} cards={doc.cards}>
+                {view.kind === "board" ? (
+                  <BoardView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
+                ) : (
+                  <ListView projectId={project.id} doc={doc} dispatch={dispatch} onOpenCard={openCard} />
+                )}
+              </CardRuns>
             ) : view.kind === "activity" ? (
               <ActivityView projectId={project.id} doc={doc} basePath={base} subscribeActivity={subscribeActivity} onOpenCard={openCard} />
             ) : view.kind === "stats" ? (

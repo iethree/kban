@@ -12,7 +12,7 @@ import { CommentCount } from "./Card";
 import { CardLabels } from "./Labels";
 import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
 import { Composer } from "./Column";
-import { PRIORITY_LABEL, PriorityIcon, RunBadge, StatusIcon, timeAgo } from "./ui";
+import { CardRunBadge, PRIORITY_LABEL, PriorityIcon, StatusIcon, timeAgo } from "./ui";
 
 /** Every card as a row, grouped into collapsible sections by status (column). */
 export function ListView({
@@ -197,7 +197,7 @@ function ListRowContent({ card, labelColors, ...props }: RowProps) {
         <span className={`list-title-text${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</span>
         {card.description && <AlignLeft size={13} className="list-has-desc" aria-label="Has description" />}
         <CommentCount card={card} />
-        {card.run && <RunBadge run={card.run} />}
+        <CardRunBadge card={card} />
         <CardLabels labels={card.labels} colors={labelColors} className="list-labels" />
       </span>
       <span className="list-assignee">

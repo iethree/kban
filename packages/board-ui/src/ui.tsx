@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import type { ColumnIcon } from "@kban/shared/column-icons";
-import { isRunStale, type CardRun, type Priority } from "@kban/shared/types";
+import { isRunStale, type Card, type CardRun, type Priority } from "@kban/shared/types";
 import { useReadOnly } from "./lib/readonly";
 import { useTheme, type ThemePref } from "./lib/theme";
 
@@ -468,6 +468,15 @@ export function RunVisualizer() {
       <i />
     </span>
   );
+}
+
+/** A host that can see local sessions can supply their current badges by card id. */
+export const CardRunContext = createContext<ReadonlyMap<string, { run: CardRun; live: boolean }>>(new Map());
+
+export function CardRunBadge({ card }: { card: Card }) {
+  const local = useContext(CardRunContext).get(card.id);
+  const run = local?.run ?? card.run;
+  return run ? <RunBadge run={run} live={local?.live} /> : null;
 }
 
 /**

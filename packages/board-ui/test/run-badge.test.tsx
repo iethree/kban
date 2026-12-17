@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { emptyDoc } from "@kban/shared/reducer";
 import type { Card, CardRun } from "@kban/shared/types";
+import { BoardView } from "../src/BoardView";
 import { CardBody } from "../src/Card";
-import { RunBadge } from "../src/ui";
+import { ListView } from "../src/ListView";
+import { CardRunContext, RunBadge } from "../src/ui";
 
 const run = (over: Partial<CardRun>): CardRun => ({
   state: "running",
@@ -40,22 +43,42 @@ test("a running agent whose process the app sees live is never stale, however lo
   expect(html).not.toContain("run-stale");
 });
 
+const card: Card = {
+  id: "c1",
+  number: 7,
+  title: "Ship it",
+  description: "",
+  priority: "none",
+  size: "none",
+  assignee: "",
+  run: run({}),
+  createdAt: 0,
+  updatedAt: 0,
+};
+
 test("on a board card the run badge sits beside the title, not in the meta row", () => {
-  const card: Card = {
-    id: "c1",
-    number: 7,
-    title: "Ship it",
-    description: "",
-    priority: "none",
-    size: "none",
-    assignee: "",
-    run: run({}),
-    createdAt: 0,
-    updatedAt: 0,
-  };
   const html = renderToStaticMarkup(<CardBody card={card} labelColors={undefined} />);
   const head = html.slice(html.indexOf("card-head"), html.indexOf("card-meta"));
   expect(head).toContain("card-title");
   expect(head).toContain("run-eq");
   expect(html.slice(html.indexOf("card-meta"))).not.toContain("run-badge");
+});
+
+test("board and list show one equalizer for local work even with a missing or stale report", () => {
+  const old = run({ updatedAt: 0 });
+  const runs = new Map([[card.id, { run: old, live: true }]]);
+  for (const View of [BoardView, ListView]) {
+    for (const report of [undefined, old]) {
+      const doc = emptyDoc();
+      doc.columns = [{ id: "doing", name: "Doing", cardIds: [card.id] }];
+      doc.cards[card.id] = { ...card, run: report };
+      const view = <View projectId="p1" doc={doc} dispatch={() => {}} onOpenCard={() => {}} />;
+      const html = renderToStaticMarkup(<CardRunContext.Provider value={runs}>{view}</CardRunContext.Provider>);
+      expect(html.match(/run-eq/g)).toHaveLength(1);
+      expect(html).not.toContain("run-stale");
+      const remote = renderToStaticMarkup(view);
+      expect(remote).not.toContain("run-eq");
+      expect(remote.includes("run-stale")).toBe(!!report);
+    }
+  }
 });
