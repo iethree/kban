@@ -32,6 +32,7 @@ export function filledCells(percent: number | null, cells = CELLS): number {
  */
 export function UsageGrids({
   rows,
+  name,
   note,
   below = false,
   className,
@@ -39,6 +40,8 @@ export function UsageGrids({
   onOpen,
 }: {
   rows: UsageRow[];
+  /** Whose usage this is (such as "Codex"), shown before the grids and read first. */
+  name?: string;
   /** A line under the rows, such as when the numbers were read. */
   note?: ReactNode;
   below?: boolean;
@@ -48,7 +51,8 @@ export function UsageGrids({
   /** Called when the card opens, to refresh what it shows. */
   onOpen?: () => void;
 }) {
-  const summary = rows.map((r) => `${r.label} ${r.percent === null ? "unknown" : `${Math.round(r.percent)}%`}`).join(", ");
+  const limits = rows.map((r) => `${r.label} ${r.percent === null ? "unknown" : `${Math.round(r.percent)}%`}`).join(", ");
+  const summary = name ? `${name}: ${limits}` : limits;
   return (
     <span
       className={`usage-meter${below ? " is-below" : ""}${className ? ` ${className}` : ""}`}
@@ -57,6 +61,7 @@ export function UsageGrids({
       onMouseEnter={onOpen}
       onFocus={onOpen}
     >
+      {name && <span className="usage-name">{name}</span>}
       <span className="usage-grids">
         {rows.map((row) => (
           <UsageGrid key={row.label} percent={row.percent} />

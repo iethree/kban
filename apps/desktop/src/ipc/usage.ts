@@ -156,3 +156,69 @@ export function planHeadline(plan: PlanUsage | null): number | null {
   const percents = [plan?.fiveHour?.percent, plan?.weekly?.percent].filter((p): p is number => typeof p === "number");
   return percents.length ? Math.max(...percents) : null;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Codex's plan limits
+
+/** Windows this long or shorter are Codex's 5-hour limit; longer ones its weekly limit. */
+const SHORT_WINDOW_MINS = 24 * 60;
+
+/** One of Codex's `RateLimitWindow`s: `usedPercent` is 0-100, `resetsAt` in seconds since the epoch. */
+function windowFromCodex(raw: unknown): LimitWindow | null {
+  if (!isObject(raw)) return null;
+  const percent = num(raw.usedPercent);
+  if (percent === null) return null;
+  const resetsAt = num(raw.resetsAt);
+  return { percent: clampPercent(percent), resetsAt: resetsAt === null ? null : resetsAt * 1000 };
+}
+
+/**
+ * A Codex `RateLimitSnapshot`'s windows as the 5-hour and weekly limits. Codex doesn't keep them in
+ * fixed slots (a plan with only a weekly limit reports it as `primary`), so each goes by its length,
+ * and by its slot only when Codex doesn't say how long it is. Windows it leaves out stay undefined.
+ */
+function codexWindows(snapshot: Raw): { fiveHour?: LimitWindow; weekly?: LimitWindow } {
+  const found: { fiveHour?: LimitWindow; weekly?: LimitWindow } = {};
+  for (const [slot, fallback] of [["primary", "fiveHour"], ["secondary", "weekly"]] as const) {
+    const raw = snapshot[slot];
+    const window = windowFromCodex(raw);
+    if (!window) continue;
+    const mins = num((raw as Raw).windowDurationMins);
+    const key = mins === null ? fallback : mins <= SHORT_WINDOW_MINS ? "fiveHour" : "weekly";
+    found[key] ??= window;
+  }
+  return found;
+}
+
+/** The snapshot of Codex's own limit (`codex`) in an `account/rateLimits/read` answer. */
+function codexSnapshot(raw: Raw): Raw | null {
+  const byId = isObject(raw.rateLimitsByLimitId) ? raw.rateLimitsByLimitId : null;
+  if (byId && isObject(byId.codex)) return byId.codex;
+  return isObject(raw.rateLimits) ? raw.rateLimits : null;
+}
+
+/**
+ * Codex's plan limits from the app server's `account/rateLimits/read` answer, or null if it isn't
+ * that shape. Unavailable when Codex reports neither window (an API key, or a plan without limits).
+ */
+export function codexPlanFromRateLimits(raw: unknown, now: number): PlanUsage | null {
+  if (!isObject(raw)) return null;
+  const snapshot = codexSnapshot(raw);
+  if (!snapshot) return null;
+  const { fiveHour = null, weekly = null } = codexWindows(snapshot);
+  return { available: !!(fiveHour || weekly), fiveHour, weekly, updatedAt: now };
+}
+
+/**
+ * An `account/rateLimits/updated` notification over what was known. These are sparse: windows it
+ * reports replace the known ones, and the rest are kept. Another limit's update (a model's own
+ * bucket) is ignored.
+ */
+export function applyCodexRateLimits(plan: PlanUsage | null, update: unknown, now: number): PlanUsage | null {
+  if (!isObject(update) || !isObject(update.rateLimits)) return plan;
+  const snapshot = update.rateLimits;
+  if (snapshot.limitId != null && snapshot.limitId !== "codex") return plan;
+  const found = codexWindows(snapshot);
+  if (!found.fiveHour && !found.weekly) return plan;
+  return { fiveHour: null, weekly: null, ...plan, ...found, available: true, updatedAt: now };
+}

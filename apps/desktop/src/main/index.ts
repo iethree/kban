@@ -15,7 +15,7 @@ import { shouldReveal } from "./open-path";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { SettingsStore } from "./settings";
 import { locateClaude, locateCodex, loginShellPath, type ClaudeCli } from "./claude-cli";
-import { codexHistory, codexQuery, listCodexModels } from "./agents/codex";
+import { codexHistory, codexQuery, listCodexModels, readCodexRateLimits } from "./agents/codex";
 import type { ModelOption } from "../ipc/models";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
@@ -385,7 +385,7 @@ app.whenReady().then(async () => {
     query: (params) => sdk.query(params),
     store: sessions,
     claudeExecutable: () => claude?.path ?? null,
-    codex: { executable: () => codex?.path ?? null, query: codexQuery },
+    codex: { executable: () => codex?.path ?? null, query: codexQuery, rateLimits: (path) => readCodexRateLimits(path, process.env, clientApp) },
     providers: () => settings.providers(),
     clientApp,
     defaults: () => settings.defaults(),
@@ -611,6 +611,7 @@ app.whenReady().then(async () => {
   });
   handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
   handle("agents:planUsage", () => runtime.planUsage());
+  handle("agents:codexPlanUsage", () => runtime.codexPlanUsage());
   /**
    * Where files may be opened from, or shown in the chat: the project's repository (its worktrees
    * live in its .git folder), worktrees the app made elsewhere, and the OS's temporary folders,

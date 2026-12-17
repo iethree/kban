@@ -11,7 +11,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings } from "../../ipc/contract";
 import { homedir } from "node:os";
-import { applyRateLimitInfo, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
+import { applyCodexRateLimits, applyRateLimitInfo, codexPlanFromRateLimits, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
 import {
   DEFAULT_PROVIDERS,
   NO_CHOICE,
@@ -83,6 +83,8 @@ export type RuntimeEvent =
   | { type: "approval-done"; approvalId: string; sessionId: string }
   /** The claude.ai plan's 5-hour and weekly limits changed. */
   | { type: "plan"; plan: PlanUsage }
+  /** The Codex plan's 5-hour and weekly limits changed; null when Codex is turned off or not installed. */
+  | { type: "codexPlan"; plan: PlanUsage | null }
   /**
    * A spending limit stopped the project's work: its daily limit, or its supervisor's own session
    * limit. Running turns are interrupted and wait for the user; the supervisor pauses.
@@ -250,6 +252,10 @@ export class AgentRuntime {
   private plan: PlanUsage | null = null;
   private planRead: Promise<void> | null = null;
   private planReadAt = 0;
+  /** The same for Codex's plan, read on their own so one CLI's limits show without the other. */
+  private codexPlan: PlanUsage | null = null;
+  private codexPlanRead: Promise<void> | null = null;
+  private codexPlanReadAt = 0;
 
   constructor(
     private readonly deps: {
@@ -261,7 +267,12 @@ export class AgentRuntime {
        */
       claudeExecutable: () => string | null;
       /** The Codex CLI and a way to run a session on it, for sessions on Codex models. Without it, only Claude Code runs. */
-      codex?: { executable: () => string | null; query: CodexQueryFn };
+      codex?: {
+        executable: () => string | null;
+        query: CodexQueryFn;
+        /** Reads Codex's `account/rateLimits/read` answer without a session (null: not signed in with a plan). */
+        rateLimits?: (executable: string) => Promise<unknown>;
+      };
       /** Which agent CLIs are turned on in Settings; all of them without this. */
       providers?: () => Providers;
       clientApp: string;
@@ -463,6 +474,7 @@ export class AgentRuntime {
               forkAtTurn: options.fork ? turnOfMessage(options.resumeAt) : null,
               onThread: (threadId) => store.setExternalId(id, threadId),
             },
+            onRateLimits: (update) => this.setCodexPlan(applyCodexRateLimits(this.codexPlan, update, now())),
           })
         : this.deps.query({ prompt: inbox, options: sdkOptions });
     const live: Live = { record, query, inbox, total: 0, cap, stopped: null, polledAt: now(), polling: false, approvals, settings: options.settings };
@@ -677,6 +689,55 @@ export class AgentRuntime {
     if (!plan || plan === this.plan) return;
     this.plan = plan;
     this.emit({ type: "plan", plan });
+  }
+
+  /**
+   * The Codex plan's 5-hour and weekly limits, as last read; null until they have been, and while
+   * Codex is turned off or not installed. Read again like Claude's (`planUsage`), on their own.
+   */
+  codexPlanUsage(): PlanUsage | null {
+    if (!this.codexReady()) {
+      this.setCodexPlan(null);
+      return null;
+    }
+    const now = (this.deps.now ?? Date.now)();
+    if (!this.codexPlan || now - this.codexPlan.updatedAt > PLAN_STALE_MS) void this.refreshCodexPlan();
+    return this.codexPlan;
+  }
+
+  /** Asks a short-lived Codex app server for the plan's limits, at most once per PLAN_REFRESH_MS. */
+  refreshCodexPlan(): Promise<void> {
+    const now = this.deps.now ?? Date.now;
+    const read = this.deps.codex?.rateLimits;
+    const executable = this.codexReady() ? this.deps.codex!.executable() : null;
+    if (!read || !executable) return Promise.resolve();
+    if (this.codexPlanRead) return this.codexPlanRead;
+    if (now() - this.codexPlanReadAt < PLAN_REFRESH_MS) return Promise.resolve();
+    this.codexPlanReadAt = now();
+    this.codexPlanRead = (async () => {
+      try {
+        const raw = await read(executable);
+        // Not signed in with a plan: nothing to show.
+        const plan = raw === null ? { available: false, fiveHour: null, weekly: null, updatedAt: now() } : codexPlanFromRateLimits(raw, now());
+        if (plan) this.setCodexPlan(plan);
+      } catch (err) {
+        // An older Codex, or it couldn't reach ChatGPT: keep what was known.
+        console.warn("Couldn't read Codex's usage limits", err);
+      } finally {
+        this.codexPlanRead = null;
+      }
+    })();
+    return this.codexPlanRead;
+  }
+
+  private codexReady() {
+    return !!(this.deps.providers?.() ?? DEFAULT_PROVIDERS).codex && !!this.deps.codex?.executable();
+  }
+
+  private setCodexPlan(plan: PlanUsage | null) {
+    if (plan === this.codexPlan) return;
+    this.codexPlan = plan;
+    this.emit({ type: "codexPlan", plan });
   }
 
   /** Ends the session's process. It can be resumed later from its transcript. */

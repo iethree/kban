@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  applyCodexRateLimits,
   applyContext,
   applyRateLimitInfo,
+  codexPlanFromRateLimits,
   contextPercent,
   formatReset,
   formatTokens,
@@ -116,4 +118,58 @@ test("the title bar's headline is the more used of the plan's limits", () => {
   expect(planHeadline({ available: true, fiveHour: null, weekly: null, updatedAt: 0 })).toBeNull();
   expect(planHeadline({ available: true, fiveHour: { percent: 12, resetsAt: null }, weekly: null, updatedAt: 0 })).toBe(12);
   expect(planHeadline({ available: true, fiveHour: { percent: 12, resetsAt: null }, weekly: { percent: 64, resetsAt: null }, updatedAt: 0 })).toBe(64);
+});
+
+const codexWindow = (usedPercent: number, windowDurationMins: number | null, resetsAt: number | null = null) => ({ usedPercent, windowDurationMins, resetsAt });
+
+test("Codex's plan limits from its account/rateLimits/read answer go by each window's length", () => {
+  const now = 1_000;
+  // Both limits, in the usual slots; reset times are in seconds.
+  expect(codexPlanFromRateLimits({ rateLimits: { limitId: "codex", primary: codexWindow(12.5, 300, 1_800_000_000), secondary: codexWindow(40, 10_080) } }, now)).toEqual({
+    available: true,
+    fiveHour: { percent: 12.5, resetsAt: 1_800_000_000_000 },
+    weekly: { percent: 40, resetsAt: null },
+    updatedAt: now,
+  });
+  // A plan with only a weekly limit reports it as primary.
+  expect(codexPlanFromRateLimits({ rateLimits: { primary: codexWindow(3, 10_080, 1_798_128_003), secondary: null } }, now)).toEqual({
+    available: true,
+    fiveHour: null,
+    weekly: { percent: 3, resetsAt: 1_798_128_003_000 },
+    updatedAt: now,
+  });
+  // Without a length, the slot decides; percentages are kept within 0-100.
+  expect(codexPlanFromRateLimits({ rateLimits: { primary: codexWindow(130, null), secondary: codexWindow(-5, null) } }, now)).toMatchObject({
+    fiveHour: { percent: 100 },
+    weekly: { percent: 0 },
+  });
+  // Codex's own bucket wins over the backward-compatible view.
+  expect(
+    codexPlanFromRateLimits({ rateLimits: { primary: codexWindow(1, 300) }, rateLimitsByLimitId: { codex: { primary: codexWindow(77, 300) }, other: { primary: codexWindow(5, 300) } } }, now),
+  ).toMatchObject({ fiveHour: { percent: 77 } });
+});
+
+test("Codex's plan reads as unavailable when it reports no limits, and as nothing when it isn't that shape", () => {
+  expect(codexPlanFromRateLimits({ rateLimits: { primary: null, secondary: null } }, 5)).toEqual({ available: false, fiveHour: null, weekly: null, updatedAt: 5 });
+  expect(codexPlanFromRateLimits({ rateLimits: { primary: { usedPercent: "12" } } }, 5)).toMatchObject({ available: false });
+  expect(codexPlanFromRateLimits(null, 5)).toBeNull();
+  expect(codexPlanFromRateLimits({ error: "nope" }, 5)).toBeNull();
+});
+
+test("Codex's rate limit updates are sparse: they replace the windows they report and keep the rest", () => {
+  const known = codexPlanFromRateLimits({ rateLimits: { primary: codexWindow(10, 300, 100), secondary: codexWindow(20, 10_080, 200) } }, 1)!;
+  expect(applyCodexRateLimits(known, { rateLimits: { limitId: "codex", primary: codexWindow(15, 300, 150), secondary: null } }, 2)).toEqual({
+    available: true,
+    fiveHour: { percent: 15, resetsAt: 150_000 },
+    weekly: { percent: 20, resetsAt: 200_000 },
+    updatedAt: 2,
+  });
+  // Another bucket's update, or one with no windows, changes nothing.
+  expect(applyCodexRateLimits(known, { rateLimits: { limitId: "gpt-mini", primary: codexWindow(90, 300) } }, 2)).toBe(known);
+  expect(applyCodexRateLimits(known, { rateLimits: { primary: null, secondary: null } }, 2)).toBe(known);
+  expect(applyCodexRateLimits(known, null, 2)).toBe(known);
+  // An update before any read, or after a read that found none, starts what's known.
+  const unavailable = codexPlanFromRateLimits({ rateLimits: {} }, 1);
+  expect(applyCodexRateLimits(unavailable, { rateLimits: { primary: codexWindow(50, 10_080) } }, 3)).toEqual({ available: true, fiveHour: null, weekly: { percent: 50, resetsAt: null }, updatedAt: 3 });
+  expect(applyCodexRateLimits(null, { rateLimits: { primary: codexWindow(50, 300) } }, 3)).toMatchObject({ available: true, fiveHour: { percent: 50 }, weekly: null });
 });

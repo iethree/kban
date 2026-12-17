@@ -447,7 +447,12 @@ test("a worker runs without the app's secrets; other sessions keep its environme
 });
 
 /** A runtime with Codex too: Codex sessions go to a second fake, which records what it was given. */
-function setupCodex(providers: Providers = { claude: true, codex: true }, defaults: ModelChoice = NO_CHOICE, codexPath: string | null = "/opt/homebrew/bin/codex") {
+function setupCodex(
+  providers: Providers = { claude: true, codex: true },
+  defaults: ModelChoice = NO_CHOICE,
+  codexPath: string | null = "/opt/homebrew/bin/codex",
+  extra: { rateLimits?: (executable: string) => Promise<unknown>; now?: () => number } = {},
+) {
   const db = new Database(":memory:");
   migrate(db);
   const store = new SessionStore(db);
@@ -462,13 +467,17 @@ function setupCodex(providers: Providers = { claude: true, codex: true }, defaul
     codex: {
       executable: () => codexPath,
       query: (params) => (codexCalls.push(params), codex.query({ prompt: params.prompt, options: params.options })),
+      ...(extra.rateLimits ? { rateLimits: extra.rateLimits } : {}),
     },
     providers: () => providers,
     clientApp: "kban-desktop/test",
     defaults: () => defaults,
     newId: () => `00000000-0000-4000-8000-00000000000${++n}`,
+    ...(extra.now ? { now: extra.now } : {}),
   });
-  return { runtime, store, claude: claude.calls, codex: codex.calls, codexCalls };
+  const events: RuntimeEvent[] = [];
+  runtime.on((e) => events.push(e));
+  return { runtime, store, claude: claude.calls, codex: codex.calls, codexCalls, events };
 }
 
 test("a session on a Codex model runs on Codex, and keeps Codex's thread id", async () => {
@@ -533,4 +542,82 @@ test("a Codex session only takes Codex models, from its own pick or the levels a
   await runtime.setModel(s.id, { model: "codex:gpt-6-mini" });
   expect(store.get(s.id)!.model).toBe("codex:gpt-6-mini");
   expect(codex[0]!.switches).toContainEqual({ model: "codex:gpt-6-mini" });
+});
+
+const codexLimits = { rateLimits: { limitId: "codex", primary: { usedPercent: 30, windowDurationMins: 300, resetsAt: 1_800_000_000 }, secondary: { usedPercent: 8, windowDurationMins: 10_080, resetsAt: null } } };
+
+test("Codex's plan limits are read on their own, through a short-lived Codex, and not more than once a minute", async () => {
+  let clock = 1_000_000;
+  const reads: string[] = [];
+  const { runtime, claude, events } = setupCodex(undefined, undefined, undefined, {
+    rateLimits: async (path) => (reads.push(path), codexLimits),
+    now: () => clock,
+  });
+  expect(runtime.codexPlanUsage()).toBeNull();
+  await settle();
+  expect(reads).toEqual(["/opt/homebrew/bin/codex"]);
+  const plan = { available: true, fiveHour: { percent: 30, resetsAt: 1_800_000_000_000 }, weekly: { percent: 8, resetsAt: null }, updatedAt: clock };
+  expect(runtime.codexPlanUsage()).toEqual(plan);
+  expect(events.filter((e) => e.type === "codexPlan")).toEqual([{ type: "codexPlan", plan }]);
+  // Claude's plan is a separate read, through Claude Code.
+  expect(events.some((e) => e.type === "plan")).toBe(false);
+  expect(claude).toHaveLength(0);
+  await settle();
+  expect(reads).toHaveLength(1);
+  clock += 6 * 60_000;
+  runtime.codexPlanUsage();
+  await settle();
+  expect(reads).toHaveLength(2);
+});
+
+test("Codex's plan reads as unavailable when it isn't signed in with a plan; a failed read keeps what was known", async () => {
+  let answer: () => Promise<unknown> = async () => null;
+  let clock = 1_000_000;
+  const { runtime } = setupCodex(undefined, undefined, undefined, { rateLimits: () => answer(), now: () => clock });
+  runtime.codexPlanUsage();
+  await settle();
+  expect(runtime.codexPlanUsage()).toMatchObject({ available: false, fiveHour: null, weekly: null });
+
+  answer = async () => codexLimits;
+  clock += 6 * 60_000;
+  runtime.codexPlanUsage();
+  await settle();
+  expect(runtime.codexPlanUsage()).toMatchObject({ available: true, fiveHour: { percent: 30 } });
+
+  answer = async () => {
+    throw new Error("offline");
+  };
+  clock += 6 * 60_000;
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    runtime.codexPlanUsage();
+    await settle();
+  } finally {
+    console.warn = warn;
+  }
+  expect(runtime.codexPlanUsage()).toMatchObject({ available: true, fiveHour: { percent: 30 } });
+});
+
+test("with Codex turned off or not installed there's no Codex plan, and none is read", async () => {
+  for (const [providers, path] of [
+    [{ claude: true, codex: false }, "/opt/homebrew/bin/codex"],
+    [{ claude: true, codex: true }, null],
+  ] as const) {
+    const reads: string[] = [];
+    const { runtime } = setupCodex(providers, undefined, path, { rateLimits: async (p) => (reads.push(p), codexLimits) });
+    expect(runtime.codexPlanUsage()).toBeNull();
+    await settle();
+    expect(reads).toEqual([]);
+  }
+});
+
+test("a Codex session's rate limit updates change Codex's plan, not Claude's", async () => {
+  const { runtime, codexCalls, events } = setupCodex();
+  runtime.start({ projectId: "p1", cwd: "/repo", prompt: "Hi", settings, model: "codex:gpt-6" });
+  await settle();
+  codexCalls[0]!.onRateLimits!({ rateLimits: { limitId: "codex", primary: { usedPercent: 64, windowDurationMins: 10_080, resetsAt: null } } });
+  expect(runtime.codexPlanUsage()).toMatchObject({ available: true, fiveHour: null, weekly: { percent: 64 } });
+  expect(events.filter((e) => e.type === "codexPlan")).toHaveLength(1);
+  expect(events.some((e) => e.type === "plan")).toBe(false);
 });

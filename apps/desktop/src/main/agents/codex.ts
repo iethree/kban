@@ -185,6 +185,23 @@ export async function listCodexModels(path: string, env: Record<string, string |
   }
 }
 
+/**
+ * The plan's 5-hour and weekly limits as Codex's app server reports them (its `account/rateLimits/read`
+ * answer), through a short-lived app server that starts no thread. Null when Codex isn't signed in
+ * with ChatGPT (signed out, an API key, a cloud provider): plan limits don't apply then.
+ */
+export async function readCodexRateLimits(path: string, env: Record<string, string | undefined>, clientApp: string, spawnFn: SpawnCodex = spawnCodex): Promise<unknown> {
+  const rpc = new CodexRpc(spawnFn(path, { cwd: homedir(), env }));
+  try {
+    await initializeCodex(rpc, clientApp);
+    const { account } = await rpc.request<Json>("account/read", { refreshToken: false }, 30_000);
+    if (account?.type !== "chatgpt") return null;
+    return await rpc.request("account/rateLimits/read", { excludeResetCreditDetails: true }, 30_000);
+  } finally {
+    rpc.close();
+  }
+}
+
 /** A saved Codex thread as SDK-shaped messages, for the chat to show. `toolServer` names the server each app tool belongs to. */
 export async function codexHistory(
   path: string,
@@ -548,6 +565,8 @@ export interface CodexQueryParams {
   spawn?: SpawnCodex;
   /** Folders the sandbox lets the agent write besides its own; by default the repository's .git. */
   writableRoots?: string[];
+  /** Gets Codex's `account/rateLimits/updated` notifications: the plan's limits as the session uses them. */
+  onRateLimits?: (update: unknown) => void;
 }
 
 export type CodexQueryFn = (params: CodexQueryParams) => Query;
@@ -707,6 +726,7 @@ class CodexSession {
   }
 
   private notification(method: string, p: Json) {
+    if (method === "account/rateLimits/updated") return this.params.onRateLimits?.(p);
     if (p.threadId && this.threadId && p.threadId !== this.threadId) return;
     if (method === "turn/started") this.turnId = p.turn?.id ?? this.turnId;
     if (method === "item/started" && p.item?.type === "fileChange") this.fileChanges.set(p.item.id, p.item.changes ?? []);

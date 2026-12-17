@@ -93,6 +93,11 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   "overview:get": () => ProjectOverview[];
   /** The claude.ai plan's 5-hour and weekly limits, as last read (null: not yet). Fresh ones follow as a "plan" agent event. */
   "agents:planUsage": () => PlanUsage | null;
+  /**
+   * The Codex plan's 5-hour and weekly limits, as last read (null: not yet, or Codex is off or not
+   * installed). Fresh ones follow as a "codexPlan" agent event.
+   */
+  "agents:codexPlanUsage": () => PlanUsage | null;
   /** What the project's agents spent today, and the daily limit, for the title bar. */
   "agents:spend": (projectId: string) => { today: number; dailyBudget: number | null; label: string };
   /** The project's supervisor: stopped, running or paused. Changes follow as `supervisor:state`. */
@@ -362,6 +367,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "overview:get",
   "agents:spend",
   "agents:planUsage",
+  "agents:codexPlanUsage",
   "supervisor:state",
   "supervisor:play",
   "supervisor:pause",

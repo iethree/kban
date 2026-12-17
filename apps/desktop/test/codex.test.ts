@@ -7,6 +7,7 @@ import {
   CodexTranslator,
   diffSides,
   listCodexModels,
+  readCodexRateLimits,
   turnOfMessage,
   unwrapShell,
   type CodexProcess,
@@ -399,4 +400,43 @@ test("Codex's models are listed with their ids marked as Codex's", async () => {
     { id: "codex:gpt-b", label: "GPT B", provider: "codex" },
   ]);
   expect(server.killed()).toBe(true);
+});
+
+test("the plan's limits are read from a short-lived app server, only when signed in with ChatGPT", async () => {
+  const limits = { rateLimits: { limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1_800_000_000 }, secondary: null } };
+  const signedIn = fakeServer((method) => (method === "account/read" ? { account: { type: "chatgpt", planType: "plus" } } : method === "account/rateLimits/read" ? limits : {}));
+  expect(await readCodexRateLimits("/bin/codex", {}, "kban/1", signedIn.spawn)).toEqual(limits);
+  expect(signedIn.requests("account/rateLimits/read")).toEqual([{ excludeResetCreditDetails: true }]);
+  expect(signedIn.killed()).toBe(true);
+
+  for (const account of [null, { type: "apiKey" }]) {
+    const other = fakeServer((method) => (method === "account/read" ? { account } : limits));
+    expect(await readCodexRateLimits("/bin/codex", {}, "kban/1", other.spawn)).toBeNull();
+    expect(other.requests("account/rateLimits/read")).toEqual([]);
+    expect(other.killed()).toBe(true);
+  }
+});
+
+test("a session passes on Codex's rate limit updates and shows nothing for them", async () => {
+  const server = fakeServer(threadAnswer);
+  const updates: unknown[] = [];
+  const query = codexQuery({
+    prompt: inbox().iterable,
+    options: { cwd: "/repo", permissionMode: "auto" } as Options,
+    sessionId: "s1",
+    executable: "/bin/codex",
+    clientApp: "kban/1",
+    thread: { onThread: () => {} },
+    spawn: server.spawn,
+    writableRoots: [],
+    onRateLimits: (update) => updates.push(update),
+  });
+  const out = drain(query);
+  await settle();
+  const update = { rateLimits: { limitId: "codex", primary: { usedPercent: 30, windowDurationMins: 300, resetsAt: null } } };
+  server.notify("account/rateLimits/updated", update);
+  await settle();
+  expect(updates).toEqual([update]);
+  expect(out.messages).toEqual([]);
+  query.close();
 });

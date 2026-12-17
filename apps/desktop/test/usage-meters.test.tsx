@@ -9,13 +9,14 @@ let PlanUsageMeter: typeof import("../src/renderer/PlanUsageMeter").PlanUsageMet
 let ContextMeter: typeof import("../src/renderer/chat/UsageMeter").ContextMeter;
 let filledCells: typeof import("../src/renderer/UsageGrid").filledCells;
 let plan: PlanUsage | null = null;
+let codexPlan: PlanUsage | null = null;
 
 beforeAll(async () => {
   GlobalRegistrator.register();
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   // The renderer's bridge to the main process: only what the meters ask for.
   (window as unknown as { kban: unknown }).kban = {
-    invoke: async (channel: string) => (channel === "agents:planUsage" ? plan : null),
+    invoke: async (channel: string) => (channel === "agents:planUsage" ? plan : channel === "agents:codexPlanUsage" ? codexPlan : null),
     on: () => () => {},
   };
   React = await import("react");
@@ -29,6 +30,7 @@ afterAll(() => GlobalRegistrator.unregister());
 afterEach(() => {
   document.body.innerHTML = "";
   plan = null;
+  codexPlan = null;
 });
 
 async function render(node: React.ReactNode) {
@@ -111,4 +113,43 @@ test("the context meter's card shows a session's cost when given one, and nothin
   expect(without.querySelector(".usage-note")).toBeNull();
   const nothingYet = await render(<ContextMeter context={null} costUsd={0} />);
   expect(nothingYet.querySelector(".usage-note")).toBeNull();
+});
+
+const meters = (host: HTMLElement) =>
+  [...host.querySelectorAll(".usage-plan")].map((m) => ({
+    name: m.querySelector(".usage-name")?.textContent ?? null,
+    label: m.getAttribute("aria-label"),
+    headline: m.querySelector(".usage-headline")?.textContent ?? null,
+  }));
+
+test("Codex's plan shows beside Claude's, each labelled, with only the limits Codex reports", async () => {
+  plan = { available: true, fiveHour: { percent: 20, resetsAt: null }, weekly: { percent: 50, resetsAt: null }, updatedAt: Date.now() };
+  codexPlan = { available: true, fiveHour: null, weekly: { percent: 64, resetsAt: Date.now() + 2 * 60 * 60_000 }, updatedAt: Date.now() };
+  const host = await render(<PlanUsageMeter />);
+  expect(meters(host)).toEqual([
+    { name: "Claude", label: "Claude: 5-hour limit 20%, Weekly limit 50%", headline: "50%" },
+    { name: "Codex", label: "Codex: Weekly limit 64%", headline: "64%" },
+  ]);
+  const codex = host.querySelector(".usage-codex")!;
+  expect(codex.getAttribute("tabindex")).toBe("0");
+  expect([...codex.querySelectorAll(".usage-label")].map((l) => l.firstChild?.textContent)).toEqual(["Weekly limit"]);
+  expect(codex.querySelector(".usage-label small")?.textContent).toBe("Resets in 2h");
+  expect(codex.querySelector(".usage-note")?.textContent).toStartWith("Codex plan usage");
+});
+
+test("without Codex's plan (off, signed out, or nothing reported) Claude's meter shows alone and unlabelled", async () => {
+  plan = { available: true, fiveHour: { percent: 20, resetsAt: null }, weekly: { percent: 50, resetsAt: null }, updatedAt: Date.now() };
+  for (const codex of [null, { available: false, fiveHour: null, weekly: null, updatedAt: Date.now() }]) {
+    codexPlan = codex;
+    const host = await render(<PlanUsageMeter />);
+    expect(meters(host)).toEqual([{ name: null, label: "5-hour limit 20%, Weekly limit 50%", headline: "50%" }]);
+    document.body.innerHTML = "";
+  }
+});
+
+test("Codex's plan shows even when Claude's doesn't apply", async () => {
+  plan = { available: false, fiveHour: null, weekly: null, updatedAt: Date.now() };
+  codexPlan = { available: true, fiveHour: { percent: 30, resetsAt: null }, weekly: { percent: 8, resetsAt: null }, updatedAt: Date.now() };
+  const host = await render(<PlanUsageMeter />);
+  expect(meters(host)).toEqual([{ name: "Codex", label: "Codex: 5-hour limit 30%, Weekly limit 8%", headline: "30%" }]);
 });
