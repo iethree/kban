@@ -2453,12 +2453,13 @@ button.gh-card:hover {
   font-variant-numeric: tabular-nums;
 }
 
-/* Context, 5-hour and weekly usage as rings, outside in; the numbers pop up on hover or focus. */
+/* Context, 5-hour and weekly usage as 4×4 dot grids that fill up; the numbers pop up on hover or focus. */
 .usage-meter {
   position: relative;
   display: inline-flex;
-  padding: 2px;
-  border-radius: 50%;
+  align-items: center;
+  padding: 3px;
+  border-radius: 4px;
   outline: none;
 }
 
@@ -2466,41 +2467,41 @@ button.gh-card:hover {
   box-shadow: 0 0 0 2px var(--ring);
 }
 
-.usage-rings {
+.usage-grids {
+  display: inline-flex;
+  gap: 4px;
+}
+
+/* No crispEdges: it snaps each square on its own, so at a fractional offset some squares and gaps
+   come out a pixel wider than others. */
+.usage-grid {
   display: block;
   flex: none;
 }
 
-.usage-track,
-.usage-arc {
-  fill: none;
-  stroke-width: 2;
+.usage-cell {
+  fill: var(--border);
+  transition: fill 0.3s ease;
 }
 
-.usage-track {
-  stroke: var(--border);
+.usage-cell.is-filled {
+  fill: var(--text-2);
 }
 
-.usage-track.is-faint {
-  opacity: 0.5;
+.usage-cell.is-warning {
+  fill: var(--amber);
 }
 
-.usage-arc {
-  stroke: var(--text-2);
-  stroke-linecap: round;
-  transition: stroke-dasharray 0.4s ease;
+.usage-cell.is-critical {
+  fill: var(--danger);
 }
 
-.usage-arc.is-warning,
 .usage-pct.is-warning {
   color: var(--amber);
-  stroke: var(--amber);
 }
 
-.usage-arc.is-critical,
 .usage-pct.is-critical {
   color: var(--danger);
-  stroke: var(--danger);
 }
 
 .usage-pop {
@@ -2556,11 +2557,10 @@ button.gh-card:hover {
   font-size: 11px;
 }
 
-/* The plan's limits in the title bar: rings and the higher percentage; the card drops down. */
+/* The plan's limits in the title bar: grids and the higher percentage; the card drops down. */
 .usage-plan {
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px 2px 2px;
+  gap: 6px;
+  padding: 3px 8px 3px 6px;
   border-radius: 999px;
   -webkit-app-region: no-drag;
 }
@@ -2597,7 +2597,7 @@ button.gh-card:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .usage-arc {
+  .usage-cell {
     transition: none;
   }
 }
