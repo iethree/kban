@@ -5,7 +5,7 @@ import { AlignLeft, MessageSquare } from "lucide-react";
 import { unreadComments } from "@kban/shared/reducer";
 import type { Card } from "@kban/shared/types";
 import { CardLabels } from "./Labels";
-import { PRIORITY_LABEL, PriorityIcon, RunBadge } from "./ui";
+import { CardRunBadge, PRIORITY_LABEL, PriorityIcon } from "./ui";
 
 type LabelColors = Record<string, string> | undefined;
 
@@ -14,7 +14,7 @@ export const CardBody = memo(function CardBody({ card, labelColors }: { card: Ca
     <>
       <div className="card-head">
         <div className={`card-title${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</div>
-        {card.run && <RunBadge run={card.run} />}
+        <CardRunBadge card={card} />
       </div>
       <CardLabels labels={card.labels} colors={labelColors} />
       <div className="card-meta">

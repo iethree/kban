@@ -14,7 +14,9 @@ import { contextMenuTemplate, textMenuTemplate } from "./context-menu";
 import { shouldReveal } from "./open-path";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { SettingsStore } from "./settings";
-import { locateClaude, loginShellPath, type ClaudeCli } from "./claude-cli";
+import { locateClaude, locateCodex, loginShellPath, type ClaudeCli } from "./claude-cli";
+import { codexHistory, codexQuery, listCodexModels, readCodexRateLimits } from "./agents/codex";
+import type { ModelOption } from "../ipc/models";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
 import { AgentStatuses } from "./agents/status";
@@ -303,14 +305,46 @@ app.whenReady().then(async () => {
   const shellPath = await loginShellPath();
   if (shellPath) process.env.PATH = [...new Set([...shellPath.split(":"), ...(process.env.PATH ?? "").split(":")])].filter(Boolean).join(":");
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
-  const appView = () => ({ claude, defaults: settings.defaults(), iconColor: settings.iconColor(), userName: settings.userName() });
+  let codex: ClaudeCli | null = await locateCodex(process.env.PATH ?? "", homedir());
+  const clientApp = `kban-desktop/${app.getVersion()}`;
+  /** Codex's models, read from the Codex CLI in the background; the pickers update when they arrive. */
+  let codexModels: ModelOption[] = [];
+  const readCodexModels = async () => {
+    const path = codex?.path;
+    if (!path || !settings.providers().codex) return;
+    try {
+      codexModels = await listCodexModels(path, process.env, clientApp);
+    } catch (err) {
+      console.warn("Couldn't read Codex's models", err);
+      codexModels = [];
+    }
+    broadcast("settings:changed", null);
+  };
+  void readCodexModels();
+  const appView = () => ({
+    claude,
+    codex,
+    providers: settings.providers(),
+    codexModels: codex ? codexModels : [],
+    defaults: settings.defaults(),
+    iconColor: settings.iconColor(),
+    userName: settings.userName(),
+  });
   handle("app:workspace", () => settings.workspace());
   handle("app:setWorkspace", (patch) => settings.setWorkspace(patch));
   handle("settings:open", () => openSettings());
   handle("settings:checkClaude", async () => {
     claude = await locateClaude(process.env.PATH ?? "", homedir());
+    codex = await locateCodex(process.env.PATH ?? "", homedir());
+    await readCodexModels();
     broadcast("settings:changed", null);
     return appView();
+  });
+  handle("settings:setProviders", (patch) => {
+    const next = settings.setProviders(patch);
+    if (next.codex && !codexModels.length) void readCodexModels();
+    broadcast("settings:changed", null);
+    return next;
   });
   handle("settings:get", () => ({
     app: appView(),
@@ -351,7 +385,9 @@ app.whenReady().then(async () => {
     query: (params) => sdk.query(params),
     store: sessions,
     claudeExecutable: () => claude?.path ?? null,
-    clientApp: `kban-desktop/${app.getVersion()}`,
+    codex: { executable: () => codex?.path ?? null, query: codexQuery, rateLimits: (path) => readCodexRateLimits(path, process.env, clientApp) },
+    providers: () => settings.providers(),
+    clientApp,
     defaults: () => settings.defaults(),
     // Limits raised or lowered in Settings apply to running sessions from their next turn.
     settings: (projectId) => (registry.get(projectId) || projectId === DIRECTOR_PROJECT_ID ? settings.project(projectId) : null),
@@ -519,6 +555,13 @@ app.whenReady().then(async () => {
     mcpServer: (handlers) => directorMcpServer(sdk, handlers),
   });
   handle("supervisor:state", (projectId) => supervisor.state(projectId));
+  handle("supervisor:command", (projectId, prompt) => {
+    try {
+      return { ok: true, state: supervisor.command(projectId, prompt) };
+    } catch (err) {
+      return failure(err);
+    }
+  });
   handle("supervisor:play", (projectId) => {
     try {
       return { ok: true, state: supervisor.play(projectId) };
@@ -538,6 +581,15 @@ app.whenReady().then(async () => {
   handle("agents:history", async (id) => {
     const session = sessions.get(id);
     if (!session) return [];
+    if (session.provider === "codex") {
+      if (!session.externalId || !codex) return [];
+      // The app's own tools show under their server's name, as Claude Code names them.
+      const server = session.role === "supervisor" ? "kban_supervisor" : session.role === "director" ? "kban_director" : "kban";
+      return codexHistory(codex.path, session.externalId, { cwd: session.cwd, env: process.env, clientApp, sessionId: id, toolServer: () => server }).catch((err) => {
+        console.warn("Couldn't read a Codex session's history", err);
+        return [];
+      });
+    }
     const dir = session.cwd;
     const messages: unknown[] = await sdk.getSessionMessages(id, { dir });
     // Each subagent's transcript is saved apart from the session's; its messages carry the id of the
@@ -551,7 +603,7 @@ app.whenReady().then(async () => {
     await Promise.all(
       ids.map(async (id) => {
         const session = sessions.get(id);
-        if (!session) return;
+        if (!session || session.provider !== "claude") return;
         try {
           // Only a session that saved subagent transcripts has its own transcript read.
           if (!(await sdk.listSubagents(id, { dir: session.cwd })).length) return;
@@ -566,6 +618,7 @@ app.whenReady().then(async () => {
   });
   handle("agents:setModel", (id, patch) => runtime.setModel(id, patch));
   handle("agents:planUsage", () => runtime.planUsage());
+  handle("agents:codexPlanUsage", () => runtime.codexPlanUsage());
   /**
    * Where files may be opened from, or shown in the chat: the project's repository (its worktrees
    * live in its .git folder), worktrees the app made elsewhere, and the OS's temporary folders,

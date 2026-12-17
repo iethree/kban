@@ -52,7 +52,7 @@ import {
   type ChatState,
   type InlineImage,
 } from "./model";
-import { ModelPicker, useModelDefaults } from "./ModelPicker";
+import { ModelPicker, ProjectModelPicker, useModelDefaults } from "./ModelPicker";
 import { ContextMeter } from "./UsageMeter";
 import { useSession } from "./useSession";
 import { WaitingForYou } from "./WaitingForYou";
@@ -157,9 +157,13 @@ export function ChatPanel({
             </strong>
           </>
         ) : (
-          <strong>{title}</strong>
+          <>
+            <strong>{title}</strong>
+            <span className="chat-header-fill" />
+            <ProjectModelPicker projectId={project.id} />
+          </>
         )}
-        <span className="chat-header-fill" />
+        {session && <span className="chat-header-fill" />}
         {session && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(null)} title="New chat">
             <Plus size={14} />
@@ -379,6 +383,7 @@ function SessionChat({
         <ModelPicker
           value={{ model: current.model, effort: current.effort }}
           inherited={defaults}
+          provider={current.provider}
           onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
         />
         <span className="chat-header-fill" />

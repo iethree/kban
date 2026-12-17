@@ -160,6 +160,8 @@ test("a live supervisor's status, from the one status model, lights its project 
     forkedFrom: null,
     model: null,
     effort: null,
+    provider: "claude",
+    externalId: null,
     createdAt: 0,
     updatedAt: 100,
   });

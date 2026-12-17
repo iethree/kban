@@ -1,0 +1,102 @@
+.cmd-pane {
+  overflow: auto;
+  padding: 8px;
+  font-size: 13px;
+}
+
+.cmd-actions,
+.cmd-row,
+.cmd-folder {
+  display: flex;
+  align-items: center;
+}
+
+.cmd-actions {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cmd-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px;
+}
+
+.cmd-form select {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  padding: 7px;
+}
+
+.cmd-form .cmd-actions {
+  justify-content: flex-end;
+}
+
+.cmd-note {
+  margin: 8px 6px;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.cmd-pane .btn-ghost {
+  padding: 0 6px;
+}
+
+.cmd-pane .cmd-star[aria-pressed="true"] {
+  color: var(--amber);
+}
+
+.cmd-row {
+  border-radius: var(--radius);
+}
+
+.cmd-row:hover,
+.cmd-row:focus-within {
+  background: var(--hover);
+}
+
+.cmd-run,
+.cmd-folder {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 7px 6px;
+  border-radius: var(--radius);
+}
+
+.cmd-run:disabled {
+  opacity: 0.6;
+}
+
+.cmd-row strong,
+.cmd-run span {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.cmd-row strong {
+  font-weight: 550;
+}
+
+.cmd-run span {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.cmd-folder {
+  gap: 4px;
+  color: var(--text-2);
+}
+
+.cmd-children {
+  margin-left: 12px;
+  border-left: 1px solid var(--border);
+  padding-left: 5px;
+}

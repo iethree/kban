@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { contextPercent, formatTokens, type ContextUsage } from "../../ipc/usage";
-import { UsageGrids, type UsageRow } from "../UsageGrid";
+import { UsageMeter, type UsageRow } from "../UsageGrid";
 
 /**
  * A dot grid in the chat header for how full the session's context is. Hover or focus it for the tokens.
@@ -8,8 +8,8 @@ import { UsageGrids, type UsageRow } from "../UsageGrid";
  * `costUsd` adds what the session has spent under the tokens, for sessions that show it nowhere else.
  */
 export function ContextMeter({ context, costUsd }: { context: ContextUsage | null; costUsd?: number }) {
-  const ctx = useKnownWindow(context);
-  return <UsageGrids rows={[contextRow(ctx)]} note={costUsd ? `$${costUsd.toFixed(2)} spent` : undefined} />;
+  const row = contextRow(useKnownWindow(context));
+  return <UsageMeter percent={row.percent} groups={[{ rows: [row] }]} note={costUsd ? `$${costUsd.toFixed(2)} spent` : undefined} />;
 }
 
 function contextRow(ctx: ContextUsage | null): UsageRow {

@@ -1,4 +1,4 @@
-import type { EffortLevel, ModelChoice } from "../../ipc/models";
+import type { EffortLevel, ModelChoice, Provider } from "../../ipc/models";
 import type { SqlDatabase } from "../db";
 import type { LandingJournal, LandingRecord } from "./worktrees";
 
@@ -23,6 +23,10 @@ export interface SessionRecord {
   /** The session's own model and effort; null for its project's default. */
   model: string | null;
   effort: EffortLevel | null;
+  /** The agent CLI the session runs. It's fixed when the session starts: models are offered from that CLI only. */
+  provider: Provider;
+  /** Codex's id for the session's thread, once it has one; null for Claude Code sessions, which use the app's id. */
+  externalId: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -40,6 +44,8 @@ interface Row {
   forked_from: string | null;
   model: string | null;
   effort: EffortLevel | null;
+  provider: string | null;
+  external_id: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -57,6 +63,8 @@ const toRecord = (r: Row): SessionRecord => ({
   forkedFrom: r.forked_from,
   model: r.model,
   effort: r.effort,
+  provider: r.provider === "codex" ? "codex" : "claude",
+  externalId: r.external_id ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -80,15 +88,16 @@ export class SessionStore implements LandingJournal {
   ) {}
 
   create(
-    s: Omit<SessionRecord, "createdAt" | "updatedAt" | "costUsd" | "error" | "model" | "effort"> & Partial<ModelChoice> & { costUsd?: number },
+    s: Omit<SessionRecord, "createdAt" | "updatedAt" | "costUsd" | "error" | "model" | "effort" | "provider" | "externalId"> &
+      Partial<ModelChoice> & { costUsd?: number; provider?: Provider },
   ): SessionRecord {
     const at = this.now();
     this.db
       .prepare(
-        `INSERT INTO sessions (id, project_id, card_id, role, cwd, title, state, cost_usd, forked_from, model, effort, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, project_id, card_id, role, cwd, title, state, cost_usd, forked_from, model, effort, provider, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(s.id, s.projectId, s.cardId, s.role, s.cwd, s.title, s.state, s.costUsd ?? 0, s.forkedFrom, s.model ?? null, s.effort ?? null, at, at);
+      .run(s.id, s.projectId, s.cardId, s.role, s.cwd, s.title, s.state, s.costUsd ?? 0, s.forkedFrom, s.model ?? null, s.effort ?? null, s.provider ?? "claude", at, at);
     return this.get(s.id)!;
   }
 
@@ -143,6 +152,11 @@ export class SessionStore implements LandingJournal {
   /** The session's own model and effort; null goes back to the project's default. */
   setChoice(id: string, choice: ModelChoice) {
     this.db.prepare("UPDATE sessions SET model = ?, effort = ? WHERE id = ?").run(choice.model, choice.effort, id);
+  }
+
+  /** Codex's id for the session's thread, once Codex has started it. */
+  setExternalId(id: string, externalId: string) {
+    this.db.prepare("UPDATE sessions SET external_id = ? WHERE id = ?").run(externalId, id);
   }
 
   setTitle(id: string, title: string) {

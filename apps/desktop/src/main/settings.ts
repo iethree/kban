@@ -1,7 +1,7 @@
 import { isColor } from "@kban/shared/colors";
 import { LIMITS } from "@kban/shared/types";
 import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings, type Workspace, type WorkspacePanes } from "../ipc/contract";
-import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, type ModelChoice } from "../ipc/models";
+import { DEFAULT_PROVIDERS, NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, normalizeProviders, type ModelChoice, type Providers } from "../ipc/models";
 import type { SqlDatabase } from "./db";
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ["auto", "ask", "acceptEdits", "fullAuto"];
@@ -62,9 +62,9 @@ export const EMPTY_WORKSPACE: Workspace = { projectId: null, overview: false, pa
 function normalizePanes(raw: unknown): WorkspacePanes | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
-  const panes = { board: r.board === true, chat: r.chat === true, terminal: r.terminal === true, code: r.code === true, github: r.github === true };
+  const panes = { board: r.board === true, chat: r.chat === true, terminal: r.terminal === true, code: r.code === true, github: r.github === true, commands: r.commands === true };
   // A project is never blank: with nothing else shown, show the board.
-  return panes.board || panes.chat || panes.terminal || panes.code || panes.github ? panes : { ...panes, board: true };
+  return Object.values(panes).some(Boolean) ? panes : { ...panes, board: true };
 }
 
 /** A workspace from storage or the window, with anything missing or malformed taken from `base`. */
@@ -119,6 +119,23 @@ export class SettingsStore {
   setDefaults(patch: Partial<ModelChoice>): ModelChoice {
     const next = normalizeChoice(patch, this.defaults());
     this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('agent_defaults', ?)").run(JSON.stringify(next));
+    return next;
+  }
+
+  /** Which agent CLIs (Claude Code, Codex) agents may run. */
+  providers(): Providers {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'providers'").get() as { value: string } | undefined;
+    try {
+      return normalizeProviders(JSON.parse(row?.value ?? "{}"));
+    } catch {
+      return DEFAULT_PROVIDERS;
+    }
+  }
+
+  /** Turns agent CLIs on or off; returns the result. */
+  setProviders(patch: Partial<Providers>): Providers {
+    const next = normalizeProviders(patch, this.providers());
+    this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('providers', ?)").run(JSON.stringify(next));
     return next;
   }
 

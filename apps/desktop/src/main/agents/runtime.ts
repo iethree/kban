@@ -11,8 +11,23 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings } from "../../ipc/contract";
 import { homedir } from "node:os";
-import { applyRateLimitInfo, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
-import { NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, resolveChoice, type EffortLevel, type ModelChoice } from "../../ipc/models";
+import { applyCodexRateLimits, applyRateLimitInfo, codexPlanFromRateLimits, planFromUsageResponse, type PlanUsage } from "../../ipc/usage";
+import {
+  DEFAULT_PROVIDERS,
+  NO_CHOICE,
+  normalizeChoice,
+  normalizeEffort,
+  normalizeModel,
+  providerLabel,
+  providerOf,
+  resolveChoice,
+  resolveChoiceFor,
+  type EffortLevel,
+  type ModelChoice,
+  type Provider,
+  type Providers,
+} from "../../ipc/models";
+import { turnOfMessage, type CodexQueryFn } from "./codex";
 import { blockPushEnv, checkToolUse, gitProbe, type GitGuard } from "./git-guard";
 import { workerEnv } from "./worker-env";
 import { startOfDay, type SessionRecord, type SessionRole, type SessionState, type SessionStore } from "./store";
@@ -68,6 +83,8 @@ export type RuntimeEvent =
   | { type: "approval-done"; approvalId: string; sessionId: string }
   /** The claude.ai plan's 5-hour and weekly limits changed. */
   | { type: "plan"; plan: PlanUsage }
+  /** The Codex plan's 5-hour and weekly limits changed; null when Codex is turned off or not installed. */
+  | { type: "codexPlan"; plan: PlanUsage | null }
   /**
    * A spending limit stopped the project's work: its daily limit, or its supervisor's own session
    * limit. Running turns are interrupted and wait for the user; the supervisor pauses.
@@ -218,6 +235,9 @@ interface Live {
  */
 export const CLAUDE_MISSING =
   "Claude Code isn't installed on this Mac. Install it from claude.com/claude-code, run claude in a terminal to sign in, and try again.";
+export const CODEX_MISSING =
+  "Codex isn't installed on this Mac. Install it (npm install -g @openai/codex, or brew install codex), run codex in a terminal to sign in, and try again.";
+const turnedOff = (provider: Provider) => `${providerLabel(provider)} is turned off. Turn it on in Settings, or pick another model.`;
 
 export class AgentRuntime {
   private live = new Map<string, Live>();
@@ -232,6 +252,10 @@ export class AgentRuntime {
   private plan: PlanUsage | null = null;
   private planRead: Promise<void> | null = null;
   private planReadAt = 0;
+  /** The same for Codex's plan, read on their own so one CLI's limits show without the other. */
+  private codexPlan: PlanUsage | null = null;
+  private codexPlanRead: Promise<void> | null = null;
+  private codexPlanReadAt = 0;
 
   constructor(
     private readonly deps: {
@@ -242,6 +266,15 @@ export class AgentRuntime {
        * whatever it's signed in with; the app holds no Anthropic credentials of its own.
        */
       claudeExecutable: () => string | null;
+      /** The Codex CLI and a way to run a session on it, for sessions on Codex models. Without it, only Claude Code runs. */
+      codex?: {
+        executable: () => string | null;
+        query: CodexQueryFn;
+        /** Reads Codex's `account/rateLimits/read` answer without a session (null: not signed in with a plan). */
+        rateLimits?: (executable: string) => Promise<unknown>;
+      };
+      /** Which agent CLIs are turned on in Settings; all of them without this. */
+      providers?: () => Providers;
       clientApp: string;
       /** The app's default model and effort, for sessions and projects that don't pick one. */
       defaults?: () => ModelChoice;
@@ -279,15 +312,22 @@ export class AgentRuntime {
   start(options: StartOptions): SessionRecord {
     const { store } = this.deps;
     const now = this.deps.now ?? Date.now;
-    const claude = this.deps.claudeExecutable();
-    if (!claude) throw new RuntimeError(CLAUDE_MISSING);
-
-    const daily = this.dailyLimitReached(options.projectId, options.settings);
-    if (daily) throw new BudgetError(daily);
 
     const resuming = options.resume ? store.get(options.resume) : null;
     if (options.resume && !resuming) throw new RuntimeError("That session isn't on this Mac.");
     if (options.resume && !options.fork && this.live.has(options.resume)) throw new RuntimeError("That session is already running.");
+
+    // The CLI the session runs: a resumed or forked session keeps its own; a new one its model's.
+    const provider = resuming ? resuming.provider : this.providerForNew(options);
+    if (!(this.deps.providers?.() ?? DEFAULT_PROVIDERS)[provider]) throw new RuntimeError(turnedOff(provider));
+    if (resuming && options.model && providerOf(options.model) !== provider) {
+      throw new RuntimeError(`This session runs on ${providerLabel(provider)}, so it can only use ${providerLabel(provider)}'s models.`);
+    }
+    const executable = provider === "codex" ? (this.deps.codex?.executable() ?? null) : this.deps.claudeExecutable();
+    if (!executable) throw new RuntimeError(provider === "codex" ? CODEX_MISSING : CLAUDE_MISSING);
+
+    const daily = this.dailyLimitReached(options.projectId, options.settings);
+    if (daily) throw new BudgetError(daily);
 
     // A new or forked session gets its id from us, so it can be stored before the SDK starts.
     const id = options.resume && !options.fork ? options.resume : (this.deps.newId ?? (() => crypto.randomUUID()))();
@@ -305,6 +345,7 @@ export class AgentRuntime {
             forkedFrom: options.fork ? (options.resume ?? null) : null,
             model: options.model !== undefined ? normalizeModel(options.model) : (resuming?.model ?? null),
             effort: options.effort !== undefined ? normalizeEffort(options.effort) : (resuming?.effort ?? null),
+            provider,
           });
     if (options.resume && !options.fork && (options.model !== undefined || options.effort !== undefined)) {
       store.setChoice(id, normalizeChoice({ ...(options.model !== undefined && { model: options.model }), ...(options.effort !== undefined && { effort: options.effort }) }, record));
@@ -412,13 +453,30 @@ export class AgentRuntime {
       ...(cap ? { maxBudgetUsd: cap.usd } : {}),
       ...(choice.model ? { model: choice.model } : {}),
       ...(choice.effort ? { effort: choice.effort } : {}),
-      pathToClaudeCodeExecutable: claude,
+      pathToClaudeCodeExecutable: executable,
       ...(options.resume ? { resume: options.resume } : {}),
       ...(options.resume && options.resumeAt ? { resumeSessionAt: options.resumeAt } : {}),
       ...(options.fork ? { forkSession: true, sessionId: id } : options.resume ? {} : { sessionId: id }),
     };
 
-    const query = this.deps.query({ prompt: inbox, options: sdkOptions });
+    const query =
+      provider === "codex"
+        ? this.deps.codex!.query({
+            prompt: inbox,
+            options: sdkOptions,
+            sessionId: id,
+            executable,
+            clientApp: this.deps.clientApp,
+            thread: {
+              // A session that failed before Codex started its thread starts a new one.
+              resume: resuming?.externalId ?? null,
+              fork: !!options.fork,
+              forkAtTurn: options.fork ? turnOfMessage(options.resumeAt) : null,
+              onThread: (threadId) => store.setExternalId(id, threadId),
+            },
+            onRateLimits: (update) => this.setCodexPlan(applyCodexRateLimits(this.codexPlan, update, now())),
+          })
+        : this.deps.query({ prompt: inbox, options: sdkOptions });
     const live: Live = { record, query, inbox, total: 0, cap, stopped: null, polledAt: now(), polling: false, approvals, settings: options.settings };
     this.live.set(id, live);
     if (options.resume) {
@@ -515,9 +573,25 @@ export class AgentRuntime {
     return this.questions.get(sessionId)?.at ?? null;
   }
 
-  /** What the session runs with: its own choice, else its project's, else the app's. */
+  /**
+   * What the session runs with: its own choice, else its project's, else the app's. Only models of
+   * the session's CLI count: a Codex session ignores a Claude model picked for its project.
+   */
   choiceFor(session: SessionRecord, settings: ProjectSettings): ModelChoice {
-    return resolveChoice(session, settings, this.deps.defaults?.() ?? NO_CHOICE);
+    return resolveChoiceFor(session.provider, session, settings, this.deps.defaults?.() ?? NO_CHOICE);
+  }
+
+  /**
+   * The CLI a new session runs: the one its own model needs, else its project's or the app's
+   * default model's if that CLI is on, else whichever is on (Claude Code first).
+   */
+  private providerForNew(options: StartOptions): Provider {
+    const enabled = this.deps.providers?.() ?? DEFAULT_PROVIDERS;
+    const own = options.model ? providerOf(normalizeModel(options.model)) : null;
+    if (own) return own;
+    const inherited = providerOf(resolveChoice(options.settings, this.deps.defaults?.() ?? NO_CHOICE).model);
+    if (inherited && enabled[inherited]) return inherited;
+    return enabled.claude || !enabled.codex ? "claude" : "codex";
   }
 
   /**
@@ -528,6 +602,11 @@ export class AgentRuntime {
     const { store } = this.deps;
     const before = store.get(sessionId);
     if (!before) return null;
+    // A session keeps its CLI: another CLI's model is ignored.
+    if (patch.model && providerOf(patch.model) !== before.provider) {
+      const { model: _, ...rest } = patch;
+      patch = rest;
+    }
     store.setChoice(sessionId, normalizeChoice(patch, before));
     this.emitState(sessionId);
     const live = this.live.get(sessionId);
@@ -564,7 +643,7 @@ export class AgentRuntime {
     if (this.planRead) return this.planRead;
     if (now() - this.planReadAt < PLAN_REFRESH_MS) return Promise.resolve();
     this.planReadAt = now();
-    const query = through ?? [...this.live.values()][0]?.query;
+    const query = through ?? [...this.live.values()].find((l) => l.record.provider === "claude")?.query;
     this.planRead = (async () => {
       try {
         const raw = query ? await readPlan(query) : await this.readPlanAside();
@@ -610,6 +689,55 @@ export class AgentRuntime {
     if (!plan || plan === this.plan) return;
     this.plan = plan;
     this.emit({ type: "plan", plan });
+  }
+
+  /**
+   * The Codex plan's 5-hour and weekly limits, as last read; null until they have been, and while
+   * Codex is turned off or not installed. Read again like Claude's (`planUsage`), on their own.
+   */
+  codexPlanUsage(): PlanUsage | null {
+    if (!this.codexReady()) {
+      this.setCodexPlan(null);
+      return null;
+    }
+    const now = (this.deps.now ?? Date.now)();
+    if (!this.codexPlan || now - this.codexPlan.updatedAt > PLAN_STALE_MS) void this.refreshCodexPlan();
+    return this.codexPlan;
+  }
+
+  /** Asks a short-lived Codex app server for the plan's limits, at most once per PLAN_REFRESH_MS. */
+  refreshCodexPlan(): Promise<void> {
+    const now = this.deps.now ?? Date.now;
+    const read = this.deps.codex?.rateLimits;
+    const executable = this.codexReady() ? this.deps.codex!.executable() : null;
+    if (!read || !executable) return Promise.resolve();
+    if (this.codexPlanRead) return this.codexPlanRead;
+    if (now() - this.codexPlanReadAt < PLAN_REFRESH_MS) return Promise.resolve();
+    this.codexPlanReadAt = now();
+    this.codexPlanRead = (async () => {
+      try {
+        const raw = await read(executable);
+        // Not signed in with a plan: nothing to show.
+        const plan = raw === null ? { available: false, fiveHour: null, weekly: null, updatedAt: now() } : codexPlanFromRateLimits(raw, now());
+        if (plan) this.setCodexPlan(plan);
+      } catch (err) {
+        // An older Codex, or it couldn't reach ChatGPT: keep what was known.
+        console.warn("Couldn't read Codex's usage limits", err);
+      } finally {
+        this.codexPlanRead = null;
+      }
+    })();
+    return this.codexPlanRead;
+  }
+
+  private codexReady() {
+    return !!(this.deps.providers?.() ?? DEFAULT_PROVIDERS).codex && !!this.deps.codex?.executable();
+  }
+
+  private setCodexPlan(plan: PlanUsage | null) {
+    if (plan === this.codexPlan) return;
+    this.codexPlan = plan;
+    this.emit({ type: "codexPlan", plan });
   }
 
   /** Ends the session's process. It can be resumed later from its transcript. */
@@ -803,7 +931,7 @@ export class AgentRuntime {
         if (message.type === "rate_limit_event") {
           this.setPlan(applyRateLimitInfo(this.plan, message.rate_limit_info, (this.deps.now ?? Date.now)()));
         } else if (message.type === "result") {
-          void this.refreshPlan(live.query);
+          if (live.record.provider === "claude") void this.refreshPlan(live.query);
           this.countSpend(live, message.total_cost_usd, true);
           // Checked before the next turn starts, so a limit reached in this one stops the session here.
           const already = live.stopped;

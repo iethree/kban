@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Compass, FolderGit2, GitBranch, Palette, SquareTerminal, TriangleAlert, UserRound } from "lucide-react";
 import { PROJECT_COLORS, faviconUrl } from "@kban/shared/colors";
 import { DIRECTOR_PROJECT_ID, type AppSettingsView, type DesktopProject, type PermissionMode, type ProjectSettings } from "../ipc/contract";
-import { NO_CHOICE, type ModelChoice } from "../ipc/models";
+import { NO_CHOICE, type ModelChoice, type Provider } from "../ipc/models";
 import { kban } from "./bridge";
 import { ModelPicker } from "./chat/ModelPicker";
 import { WorktreesList } from "./WorktreesPane";
@@ -10,13 +10,13 @@ import { WorktreesList } from "./WorktreesPane";
 type Loaded = { app: AppSettingsView; projects: { project: DesktopProject; settings: ProjectSettings }[]; director: ProjectSettings };
 
 const MODES: { mode: PermissionMode; label: string; detail: string }[] = [
-  { mode: "auto", label: "Auto", detail: "Claude Code's auto mode: agents work without asking, and risky actions are checked first." },
+  { mode: "auto", label: "Auto", detail: "Claude Code's auto mode: agents work without asking, and risky actions are checked first. Codex agents work in their sandbox and ask before leaving it." },
   { mode: "ask", label: "Ask every time", detail: "Agents ask you before every tool call." },
   { mode: "acceptEdits", label: "Accept edits", detail: "Agents edit files freely but ask before running commands." },
   { mode: "fullAuto", label: "Full auto", detail: "Agents never ask. They can run any command on this Mac." },
 ];
 
-/** The settings window: the Claude Code CLI agents run, and each project's limits and permissions. */
+/** The settings window: the agent CLIs (Claude Code, Codex) agents run, and each project's limits and permissions. */
 export function SettingsApp() {
   const [data, setData] = useState<Loaded | null>(null);
   const [section, setSection] = useState<string>("general");
@@ -45,7 +45,7 @@ export function SettingsApp() {
             onClick={() => setSection("general")}
           >
             <SquareTerminal size={15} strokeWidth={1.75} />
-            <span>Claude Code</span>
+            <span>Agents</span>
           </button>
           <button
             type="button"
@@ -131,53 +131,115 @@ function SignIn({ app }: { app: AppSettingsView }) {
       setBusy(false);
     }
   };
+  const setOn = (provider: Provider, on: boolean) => void kban.invoke("settings:setProviders", { [provider]: on });
+  const checkAgain = (
+    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void recheck()}>
+      {busy ? "Checking…" : "Check Again"}
+    </button>
+  );
 
   return (
     <section className="settings-pane">
-      <h1>Claude Code</h1>
+      <h1>Agents</h1>
       <p className="settings-intro">
-        Agents run the Claude Code CLI installed on this Mac, so they use the account it's signed in with. The app keeps
-        no Anthropic credentials of its own.
+        Agents run the Claude Code and Codex CLIs installed on this Mac, so they use the accounts those are signed in
+        with. The app keeps no credentials of its own. Turn either off to hide its models and stop new agents using it.
       </p>
-      {app.claude ? (
-        <div className="settings-row">
-          <div>
-            <strong>Claude Code {app.claude.version}</strong>
-            <p className="settings-detail">
-              <code>{app.claude.path}</code>
-            </p>
-          </div>
-          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void recheck()}>
-            {busy ? "Checking…" : "Check Again"}
-          </button>
-        </div>
-      ) : (
-        <>
-          <p className="settings-warning">
-            <TriangleAlert size={14} /> Claude Code isn't installed. Agents can't start until it is.
-          </p>
-          <p className="settings-detail">
-            Install it from <a href="https://claude.com/claude-code">claude.com/claude-code</a>, then run{" "}
-            <code>claude</code> in a terminal to sign in.
-          </p>
-          <button type="button" className="btn btn-primary settings-recheck" disabled={busy} onClick={() => void recheck()}>
-            {busy ? "Checking…" : "Check Again"}
-          </button>
-        </>
-      )}
+
+      <h2>Claude Code</h2>
+      <CliRow
+        name="Claude Code"
+        cli={app.claude}
+        on={app.providers.claude}
+        onToggle={(on) => setOn("claude", on)}
+        action={checkAgain}
+        missing={
+          <>
+            Install it from <a href="https://claude.com/claude-code">claude.com/claude-code</a>, then run <code>claude</code> in a terminal to sign
+            in.
+          </>
+        }
+      />
       <p className="settings-detail">
         To change the account, run <code>claude</code> in a terminal and use <code>/login</code>.
       </p>
 
+      <h2>Codex</h2>
+      <CliRow
+        name="Codex"
+        cli={app.codex}
+        on={app.providers.codex}
+        onToggle={(on) => setOn("codex", on)}
+        action={checkAgain}
+        missing={
+          <>
+            Install it with <code>npm install -g @openai/codex</code> (or <code>brew install codex</code>), then run <code>codex</code> in a
+            terminal to sign in.
+          </>
+        }
+      />
+      {app.codex && app.providers.codex && (
+        <p className="settings-detail">
+          {app.codexModels.length ? `${app.codexModels.length} models: ${app.codexModels.map((m) => m.label).join(", ")}.` : "Reading Codex's models…"} Codex
+          agents work in Codex's sandbox: they may write in their folder and use the network, and ask before anything else. Codex doesn't report
+          what a turn costs, so spending limits don't count Codex agents.
+        </p>
+      )}
+
       <h2>Model</h2>
       <ModelRow
-        detail="What agents use unless their project or chat picks something else. Default leaves it to Claude Code's own settings."
+        detail="What agents use unless their project or chat picks something else. Default leaves it to Claude Code's own settings (or Codex's, with only Codex on)."
         value={app.defaults}
         inherited={NO_CHOICE}
-        inheritName="Claude Code default"
+        inheritName="CLI default"
         onChange={(patch) => void kban.invoke("settings:setDefaults", patch)}
       />
     </section>
+  );
+}
+
+/** One agent CLI: whether it's installed, where, and a switch to turn it on or off. */
+function CliRow({
+  name,
+  cli,
+  on,
+  onToggle,
+  action,
+  missing,
+}: {
+  name: string;
+  cli: { path: string; version: string } | null;
+  on: boolean;
+  onToggle: (on: boolean) => void;
+  action: ReactNode;
+  missing: ReactNode;
+}) {
+  return (
+    <>
+      <label className="settings-row settings-check">
+        <span>
+          <strong>{cli ? `${name} ${cli.version}` : name}</strong>
+          <span className="settings-detail">{cli ? <code>{cli.path}</code> : `${name} isn't installed.`}</span>
+        </span>
+        <input type="checkbox" aria-label={`Use ${name}`} checked={on} onChange={(e) => onToggle(e.target.checked)} />
+      </label>
+      {cli ? (
+        <div className="settings-row">
+          <span className="settings-detail">{on ? `Agents can use ${name}'s models.` : `${name} is off: its models aren't offered.`}</span>
+          {action}
+        </div>
+      ) : (
+        <>
+          {on && (
+            <p className="settings-warning">
+              <TriangleAlert size={14} /> Agents can't use {name} until it's installed.
+            </p>
+          )}
+          <p className="settings-detail">{missing}</p>
+          {action}
+        </>
+      )}
+    </>
   );
 }
 

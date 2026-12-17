@@ -7,7 +7,7 @@ const PROJECT: MenuState = {
   project: true,
   projects: 3,
   section: "list",
-  panes: { board: true, chat: true, terminal: false, code: false, github: false },
+  panes: { board: true, chat: true, terminal: false, code: false, github: false, commands: false },
   sidebarCollapsed: false,
   canReopenPane: true,
 };
@@ -85,7 +85,7 @@ describe("the menu bar", () => {
     expect(find(build({ ...PROJECT, sidebarCollapsed: true }).template, "Show Sidebar")).toBeDefined();
   });
 
-  test("⌘1–5 pick a section, with the one on screen checked; ⌃⌘1–5 show and hide panes", () => {
+  test("⌘1–5 pick a section, with the one on screen checked; ⌃⌘1–6 show and hide panes", () => {
     const { template, sent } = build(PROJECT);
     const list = find(template, "List")!;
     expect(list.accelerator).toBe("CmdOrCtrl+2");
@@ -96,8 +96,10 @@ describe("the menu bar", () => {
     expect(find(template, "Terminal Pane")?.checked).toBe(false);
     (find(template, "Documents")!.click as () => void)();
     (find(template, "Terminal Pane")!.click as () => void)();
+    expect(find(template, "Commands Pane")).toMatchObject({ checked: false, accelerator: "Ctrl+Cmd+6" });
+    (find(template, "Commands Pane")!.click as () => void)();
     (find(template, "New Card")!.click as () => void)();
-    expect(sent).toEqual(["section:docs", "pane:terminal", "new-card"]);
+    expect(sent).toEqual(["section:docs", "pane:terminal", "pane:commands", "new-card"]);
   });
 
   test("project items are disabled with no project on screen", () => {
