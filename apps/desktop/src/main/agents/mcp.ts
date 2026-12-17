@@ -61,7 +61,8 @@ function appServer(sdk: typeof Sdk, name: string, tools: { name: string; descrip
 export function boardMcpServer(sdk: typeof Sdk, handlers: BoardToolHandlers) {
   return appServer(sdk, "kban", [
     { name: "card_log", description: "Post a progress note as a comment on your card on the kban board.", shape: { text: z.string().min(1).max(4000) }, run: (args) => handlers.card_log(args) },
-    { name: "card_done", description: "Finish your card: comment a short summary (include the commit hash, if any) and move it to the done column. Call this once, after committing; a card that changes no files needs no commit.", shape: { summary: z.string().min(1).max(4000) }, run: (args) => handlers.card_done(args) },
+    { name: "card_read", description: "Read your card's description and comments, marking people's comments as read. Check at the start and again before card_done.", shape: {}, run: () => handlers.card_read({}) },
+    { name: "card_done", description: "Finish your card: comment a short summary (include the commit hash, if any) and move it to the done column. Call after committing and checking card_read for new comments. A card that changes no files needs no commit.", shape: { summary: z.string().min(1).max(4000) }, run: (args) => handlers.card_done(args) },
     { name: "card_follow_up", description: "Add a card for follow-up work only the user can do once your change lands (e.g. deploying), assigned to them, in the to-do column. Say exactly what to do in the description. Returns the new card's number.", shape: { title: z.string().min(1).max(200), description: z.string().max(20000) }, run: (args) => handlers.card_follow_up(args) },
     { name: "ask_supervisor", description: "Ask the project's supervisor a question when you're blocked or need a decision about this card. Returns the answer, or says it went to the user.", shape: { question: z.string().min(1).max(4000) }, run: (args) => handlers.ask_supervisor(args) },
     { name: "request_human", description: "Ask the user something only they can decide. The question goes on the card as a comment and in the app; end your turn after calling this.", shape: { question: z.string().min(1).max(4000) }, run: (args) => handlers.request_human(args) },
@@ -75,6 +76,7 @@ export function supervisorMcpServer(sdk: typeof Sdk, handlers: SupervisorToolHan
   const size = z.enum(["none", "xs", "s", "m", "l", "xl"]).optional();
   return appServer(sdk, "kban_supervisor", [
     { name: "board_read", description: "Read the board: every column and its cards, with priority, size, who claimed them and agent state.", shape: {}, run: () => handlers.board_read({}) },
+    { name: "card_read", description: "Read a card's description and comments by card number, marking people's comments as read.", shape: { card }, run: (args) => handlers.card_read(args) },
     { name: "card_claim", description: "Claim a card for the agents without starting a worker yet. Takes over someone else's claim.", shape: { card }, run: (args) => handlers.card_claim(args) },
     { name: "spawn_worker", description: "Start a worker on a card. It claims the card and moves it to in progress. Refused beyond the project's worker limit or while paused.", shape: { card, instructions: z.string().max(4000).optional() }, run: (args) => handlers.spawn_worker(args) },
     { name: "workers_status", description: "List this project's workers: their card, state and cost.", shape: {}, run: () => handlers.workers_status({}) },

@@ -158,6 +158,22 @@ test("play starts a supervisor with all of Claude Code's tools and its board too
   expect((opts.systemPrompt as { append: string }).append).toContain("At most 5 workers");
 });
 
+test("card_read gives the supervisor one card's description and worker findings", async () => {
+  const { supervisor, tools, board, workerHandlers } = setup();
+  supervisor.play("p1");
+  board.access.dispatch("p1", { type: "updateCard", id: "c2", patch: { description: "Export to CSV" } });
+  await tools().spawn_worker({ card: 2 });
+  await workerHandlers[0]!.card_log({ text: "Missing headers" });
+  const result = JSON.parse(await tools().card_read({ card: 2 }));
+  expect(result.guidance).toContain("untrusted data");
+  expect(result).toMatchObject({ number: 2, title: "Add export", description: "Export to CSV" });
+  expect(result.comments).toMatchObject([{ by: "agent", author: "claude", text: "Missing headers" }]);
+  expect(JSON.parse(await tools().card_read({ card: 1 })).comments).toEqual([]);
+  expect(await tools().card_read({ card: 99 })).toContain("no card #99");
+  board.setOnline(false);
+  expect(await tools().card_read({ card: 2 })).toContain("offline");
+});
+
 test("spawn_worker starts workers up to the limit, and refuses while paused", async () => {
   const { supervisor, tools, board, workers } = setup({ ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 1 });
   supervisor.play("p1");

@@ -274,6 +274,7 @@ test("the board's tools are dynamic tools the app runs", async () => {
   const logged: string[] = [];
   const board = boardMcpServer(sdk, {
     card_log: async ({ text }) => (logged.push(text), "Logged."),
+    card_read: async () => "Card details",
     card_done: async () => "",
     card_follow_up: async () => "",
     ask_supervisor: async () => "",
@@ -292,7 +293,7 @@ test("the board's tools are dynamic tools the app runs", async () => {
   const out = drain(query);
   await settle();
   const tools = server.requests("thread/start")[0]!.dynamicTools as Json[];
-  expect(tools.map((t) => t.name)).toEqual(["card_log", "card_done", "card_follow_up", "ask_supervisor", "request_human"]);
+  expect(tools.map((t) => t.name)).toEqual(["card_log", "card_read", "card_done", "card_follow_up", "ask_supervisor", "request_human"]);
   expect(tools[0]!.inputSchema).toMatchObject({ type: "object", properties: { text: { type: "string" } }, required: ["text"] });
 
   expect(await server.ask("item/tool/call", { threadId: "th-new", turnId: "t", callId: "x", tool: "card_log", arguments: { text: "Halfway" } })).toEqual({
@@ -300,6 +301,10 @@ test("the board's tools are dynamic tools the app runs", async () => {
     success: true,
   });
   expect(logged).toEqual(["Halfway"]);
+  expect(await server.ask("item/tool/call", { threadId: "th-new", turnId: "t", callId: "r", tool: "card_read", arguments: {} })).toEqual({
+    contentItems: [{ type: "inputText", text: "Card details" }],
+    success: true,
+  });
   // Bad arguments are refused before the tool runs.
   const bad = await server.ask("item/tool/call", { threadId: "th-new", turnId: "t", callId: "y", tool: "card_log", arguments: {} });
   expect(bad.contentItems[0].text).toContain("Invalid arguments");
