@@ -1789,6 +1789,21 @@ button.gh-card:hover {
   flex: 1;
 }
 
+/* The agents list's header: the project's default model, beside its title. */
+.project-model {
+  display: inline-flex;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
+.project-model .model-picker {
+  flex-wrap: nowrap;
+}
+
+.project-model .model-picker-field select {
+  max-width: 140px;
+}
+
 /* The open session's name: takes the room it needs and truncates past it. */
 .chat-header-title {
   display: inline-flex;
