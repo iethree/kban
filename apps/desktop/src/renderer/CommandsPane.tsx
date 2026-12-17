@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, Ellipsis, FolderPlus, Plus, Star } from "lucide-react";
-import { kban } from "./bridge";
+import { useRunCommand } from "./useRunCommand";
 import { loadCommands, removeFolder, saveCommands, swap, type Command, type Folder, type Library } from "./commands";
 import { confirmAction, popupMenu } from "./menus";
 import "./commands.css";
@@ -23,40 +23,16 @@ export function CommandsPane({ projectId, disabled, onFocus }: {
   const [draft, setDraft] = useState<Command | Folder | null>(null);
   const [starred, setStarred] = useState(false);
   const [closed, setClosed] = useState<string[]>([]);
-  const [error, setError] = useState("");
-  const [sending, setSending] = useState(false);
   const [sent, setSent] = useState("");
+  const { run, sending, error, setError } = useRunCommand((id, name) => {
+    setSent(`Sent “${name}” to the supervisor.`);
+    onFocus(id);
+  });
   useEffect(() => {
     if (!sent) return;
     const timer = setTimeout(() => setSent(""), 3000);
     return () => clearTimeout(timer);
   }, [sent]);
-  // The project may have changed before the supervisor replied.
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-
-  const run = async ({ name, prompt }: Command) => {
-    setSent("");
-    setSending(true);
-    setError("");
-    try {
-      const result = await kban.invoke("supervisor:command", projectId, prompt);
-      if (!mounted.current) return;
-      if (!result.ok) setError(result.error);
-      else if (result.state.sessionId) {
-        setSent(`Sent “${name}” to the supervisor.`);
-        onFocus(result.state.sessionId);
-      }
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setSending(false);
-    }
-  };
-
   const save = (next: Library) => {
     try {
       saveCommands(localStorage, next);
@@ -111,7 +87,7 @@ export function CommandsPane({ projectId, disabled, onFocus }: {
     }
     return items.map((c) => (
       <div className="cmd-row" key={c.id} onContextMenu={(event) => menu(event, c, items)}>
-        <button className="cmd-run" disabled={disabled || sending} title={c.prompt} onClick={() => void run(c)}>
+        <button className="cmd-run" disabled={disabled || sending} title={c.prompt} onClick={() => { setSent(""); void run(projectId, c); }}>
           <strong>{c.name}</strong>
           <span>{c.prompt}</span>
         </button>

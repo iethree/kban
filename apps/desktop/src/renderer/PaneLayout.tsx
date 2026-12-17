@@ -311,6 +311,7 @@ export function PaneLayout({
             key={pane.id}
             className={`desk-layout-pane${moving === pane.id ? " is-moving" : ""}`}
             data-pane={pane.id}
+            tabIndex={-1}
             aria-label={pane.label}
             style={{ ...area(at.column), top: at.top, height: at.height }}
           >

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bot, CodeXml, Command, ExternalLink, GitPullRequest, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CommandsPane } from "./CommandsPane";
+import { CommandPalette, type PaletteProps } from "./CommandPalette";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
@@ -69,11 +70,13 @@ export function ProjectView({
   project,
   view,
   onView,
+  palette,
   focusSession: focusFromApp = null,
 }: {
   project: DesktopProject;
   view: ProjectViewKind;
   onView: (view: ProjectViewKind) => void;
+  palette: PaletteProps | null;
   /** A session to show in the chat panel, e.g. one the all-projects board opened. */
   focusSession?: { id: string } | null;
 }) {
@@ -92,6 +95,14 @@ export function ProjectView({
     });
     setClosedPanes((list) => [...list.filter((p) => p !== pane), ...(open ? [] : [pane])]);
   }, []);
+  const focusPane = (pane: Pane) => {
+    showPane(pane, true);
+    afterRender(() => {
+      const el = document.querySelector<HTMLElement>(`.desk-layout-pane[data-pane="${pane}"]`);
+      const input = el?.querySelector<HTMLTextAreaElement>(".terminal-tab-panel.is-active textarea, .chat-composer textarea");
+      (input ?? el)?.focus();
+    });
+  };
   // Where the panes sit, shown or not: columns, and panes stacked in them.
   const [layout, setLayout] = useState<Layout>(() => loadLayout(localStorage, LAYOUT_KEY));
   const [layoutReset, setLayoutReset] = useState<object | null>(null);
@@ -407,6 +418,25 @@ export function ProjectView({
           ] as (LayoutPane | false)[]).filter((pane): pane is LayoutPane => !!pane)}
         />
 
+        {palette && (
+          <CommandPalette
+            key={project.id}
+            {...palette}
+            project={{
+              id: project.id,
+              doc,
+              panes: PANE_SIZES,
+              canSend: status === "open" && !readOnly,
+              onSession: showSession,
+              onCard: (id) => {
+                showPane("board", true);
+                if (view.kind === "docs") onView({ kind: "board" });
+                openCard(id);
+              },
+              onPane: focusPane,
+            }}
+          />
+        )}
         {enterKeyOpen && (
           <EnterKeyDialog problem={keyProblem} onKey={setKey} onClose={() => setEnterKeyOpen(false)} />
         )}

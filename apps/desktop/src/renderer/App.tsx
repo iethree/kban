@@ -8,6 +8,7 @@ import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo, type MenuCommand } from "../ipc/contract";
 import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
+import { CommandPalette, type PaletteProps } from "./CommandPalette";
 import { useDesktopCommentName } from "./comment-name";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
@@ -27,6 +28,7 @@ export function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [view, setView] = useState<ProjectViewKind>({ kind: "board" });
   const [overview, setOverview] = useState(() => location.pathname === "/all");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   useRestoreWorkspace(projects, selected, overview, setOverview);
   // Set when the all-projects board opens a project on a session that needs the user.
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
@@ -135,7 +137,8 @@ export function App() {
   // The menu bar's commands for the app; ProjectView handles those for the project on screen.
   const onCommand = useRef<(command: MenuCommand) => void>(() => {});
   onCommand.current = (command) => {
-    if (command === "toggle-sidebar") toggleSidebar();
+    if (command === "command-palette") setPaletteOpen(true);
+    else if (command === "toggle-sidebar") toggleSidebar();
     else if (command === "add-project") void chooseFolder();
     else if (command === "all-projects") setOverview(true);
     else if (command === "close-pane" && !showingProject) void kban.invoke("app:closeWindow");
@@ -171,6 +174,12 @@ export function App() {
     [selected],
   );
 
+  const palette: PaletteProps | null = paletteOpen ? {
+    projects: projects ?? [],
+    onProject: (id) => id === null ? setOverview(true) : select(id),
+    onClose: () => setPaletteOpen(false),
+  } : null;
+
   return (
     <div className={`desk${collapsed ? " is-sidebar-collapsed" : ""}`}>
       <ProjectSidebar
@@ -205,7 +214,7 @@ export function App() {
           <PlatformProvider value={platform}>
             <MediaUploadContext.Provider value={upload}>
               <CommentNameContext.Provider value={commentName}>
-                <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} />
+                <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} palette={palette} />
               </CommentNameContext.Provider>
             </MediaUploadContext.Provider>
           </PlatformProvider>
@@ -222,6 +231,7 @@ export function App() {
           )
         )}
       </main>
+      {palette && !showingProject && <CommandPalette {...palette} />}
       <Toasts onOpen={showSession} />
       {folders.length === 1 && (
         <AddProjectDialog

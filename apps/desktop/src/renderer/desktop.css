@@ -3753,3 +3753,16 @@ p.chat-empty {
   padding-left: 10px;
   border-left: 2px solid var(--border);
 }
+
+.desk-palette-help {
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: pre;
+}
+
+.search-result[aria-disabled="true"] {
+  color: var(--text-3);
+  cursor: default;
+}
