@@ -1056,6 +1056,12 @@ body.is-moving-pane .desk-split-pane {
   gap: 2px;
 }
 
+.desk-pane-toggles [data-tooltip]::after {
+  top: calc(100% + 6px);
+  bottom: auto;
+  z-index: 100;
+}
+
 .terminal-pane {
   display: flex;
   flex-direction: column;
