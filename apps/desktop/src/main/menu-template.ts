@@ -31,12 +31,13 @@ const PANES: { pane: keyof WorkspacePanes; label: string }[] = [
   { pane: "terminal", label: "Terminal Pane" },
   { pane: "code", label: "Code Pane" },
   { pane: "github", label: "Pull Requests Pane" },
+  { pane: "commands", label: "Commands Pane" },
 ];
 
 /**
  * The macOS menu bar for what the window shows. Shortcuts follow the Mac's conventions and stay off
  * plain Control keys, which belong to the terminal, and off ⌥⌘1–6, which set headings in the editor:
- * ⌘1–5 pick a section, ⌃⌘1–5 show or hide a pane, ⌃⌘S the sidebar (as in the Finder).
+ * ⌘1–5 pick a section, ⌃⌘1–6 show or hide a pane, ⌃⌘S the sidebar (as in the Finder).
  */
 export function menuTemplate(state: MenuState, actions: MenuActions, options: { appName: string; dev: boolean }): MenuItemConstructorOptions[] {
   const { send } = actions;

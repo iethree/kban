@@ -555,6 +555,13 @@ app.whenReady().then(async () => {
     mcpServer: (handlers) => directorMcpServer(sdk, handlers),
   });
   handle("supervisor:state", (projectId) => supervisor.state(projectId));
+  handle("supervisor:command", (projectId, prompt) => {
+    try {
+      return { ok: true, state: supervisor.command(projectId, prompt) };
+    } catch (err) {
+      return failure(err);
+    }
+  });
   handle("supervisor:play", (projectId) => {
     try {
       return { ok: true, state: supervisor.play(projectId) };

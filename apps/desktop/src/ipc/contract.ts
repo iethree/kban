@@ -102,6 +102,8 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   "agents:spend": (projectId: string) => { today: number; dailyBudget: number | null; label: string };
   /** The project's supervisor: stopped, running or paused. Changes follow as `supervisor:state`. */
   "supervisor:state": (projectId: string) => SupervisorState;
+  /** Send a saved user prompt to this project’s supervisor, starting it if needed. */
+  "supervisor:command": (projectId: string, prompt: string) => { ok: true; state: SupervisorState } | { ok: false; error: string };
   /** Starts the supervisor, or lets a paused one carry on. */
   "supervisor:play": (projectId: string) => { ok: true; state: SupervisorState } | { ok: false; error: string };
   /** Stops new work starting; running workers carry on. */
@@ -210,6 +212,7 @@ export interface WorkspacePanes {
   code: boolean;
   /** The open pull requests for the repository's branches. */
   github: boolean;
+  commands: boolean;
 }
 
 /** What the main window has open, kept in the main process so the next launch opens it again. */
@@ -369,6 +372,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:planUsage",
   "agents:codexPlanUsage",
   "supervisor:state",
+  "supervisor:command",
   "supervisor:play",
   "supervisor:pause",
   "supervisor:stop",

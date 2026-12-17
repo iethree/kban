@@ -136,8 +136,18 @@ export class Supervisor {
     return { projectId, status: p?.status ?? "stopped", sessionId: p?.sessionId ?? null, reason: p?.reason ?? null };
   }
 
+  /** Send a saved prompt just like a user message, without playing through the board first. */
+  command(projectId: string, prompt: string): SupervisorState {
+    if (!prompt.trim()) throw new RuntimeError("The command needs a prompt.");
+    return this.start(projectId, prompt);
+  }
+
   /** Starts the supervisor, or lets a paused one carry on. */
   play(projectId: string): SupervisorState {
+    return this.start(projectId);
+  }
+
+  private start(projectId: string, command?: string): SupervisorState {
     const { deps } = this;
     const project = deps.project(projectId);
     if (!project) throw new RuntimeError("That project isn't in the app.");
@@ -145,7 +155,9 @@ export class Supervisor {
     const p = this.entry(projectId);
 
     if (p.sessionId && deps.runtime.isLive(p.sessionId)) {
-      if (p.status !== "running") {
+      if (command) {
+        this.fromUser(p.sessionId, command);
+      } else if (p.status !== "running") {
         // Sent first: at a spending limit it's refused, and the supervisor stays paused.
         this.send(
           projectId,
@@ -170,9 +182,9 @@ export class Supervisor {
       title: "Supervisor",
       settings,
       ...(previous ? { resume: previous.id } : {}),
-      prompt: previous
+      prompt: command ?? (previous
         ? "You've been started again. Check board_read and workers_status, then carry on."
-        : "Work through the board. Start with board_read and workers_status.",
+        : "Work through the board. Start with board_read and workers_status."),
       appendSystemPrompt: supervisorRules(settings),
       autoApprove: [...SUPERVISOR_BUILTIN_TOOLS, ...SUPERVISOR_TOOL_NAMES],
       extra: {
@@ -185,8 +197,8 @@ export class Supervisor {
     p.feed = [];
     p.context = null;
     p.compactAskedAt = null;
-    p.turns = ["app"];
-    // It reads the board as it starts, so only cards added from now on are news.
+    p.turns = [command ? "user" : "app"];
+    // Only cards added after startup are news.
     const doc = deps.board.doc(projectId);
     if (doc?.initialized) this.todo.set(projectId, todoCardIds(doc));
     this.set(projectId, { status: "running", sessionId: session.id, reason: null, autoPaused: false });

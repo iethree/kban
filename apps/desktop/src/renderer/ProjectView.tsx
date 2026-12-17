@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Bot, CodeXml, ExternalLink, GitPullRequest, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
+import { Bot, CodeXml, Command, ExternalLink, GitPullRequest, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
+import { CommandsPane } from "./CommandsPane";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
@@ -47,6 +48,7 @@ const PANE_BUTTONS = [
   { pane: "terminal", label: "the terminal", icon: SquareTerminal },
   { pane: "code", label: "the code", icon: CodeXml },
   { pane: "github", label: "pull requests", icon: GitPullRequest },
+  { pane: "commands", label: "commands", icon: Command },
 ] as const;
 
 /** Each pane's title, icon, and narrowest and default widths. The board's column takes the rest of the window when it's shown. */
@@ -55,6 +57,7 @@ const PANE_SIZES: Record<Pane, Omit<LayoutPane, "node">> = {
   chat: { id: "chat", label: "Agents", icon: Bot, min: 280, width: 380 },
   terminal: { id: "terminal", label: "Terminal", icon: SquareTerminal, min: 260, width: 540 },
   code: { id: "code", label: "Code", icon: CodeXml, min: 360, width: 640 },
+  commands: { id: "commands", label: "Commands", icon: Command, min: 230, width: 300 },
   github: { id: "github", label: "Pull requests", icon: GitPullRequest, min: 280, width: 400 },
 };
 
@@ -69,7 +72,7 @@ function CardRuns({ projectId, cards, children }: { projectId: string; cards: Do
   return <CardRunContext.Provider value={runs}>{children}</CardRunContext.Provider>;
 }
 
-/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal, code and pull request panes. */
+/** One project: its board, list, documents, activity and stats, synced through the main process, beside its agent chat, terminal, code, pull requests and commands. */
 export function ProjectView({
   project,
   view,
@@ -107,8 +110,11 @@ export function ProjectView({
   const reopenable = [...closedPanes].reverse().find((p) => !panes[p]) ?? null;
   // A new object opens the card search (Edit > Find Cards…).
   const [searchRequest, setSearchRequest] = useState<object | null>(null);
-  const toggleChat = (open: boolean) => showPane("chat", open);
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
+  const showSession = (id: string) => {
+    showPane("chat", true);
+    setFocusSession({ id });
+  };
   useEffect(() => {
     if (!focusFromApp) return;
     showPane("chat", true);
@@ -219,8 +225,7 @@ export function ProjectView({
             card={openCardEntry.card}
             onOpenSession={(id) => {
               setOpenCardId(null);
-              toggleChat(true);
-              setFocusSession({ id });
+              showSession(id);
             }}
           />
         )
@@ -268,10 +273,7 @@ export function ProjectView({
             <SupervisorControls
               projectId={project.id}
               disabled={status !== "open" || readOnly}
-              onFocus={(id) => {
-                toggleChat(true);
-                setFocusSession({ id });
-              }}
+              onFocus={showSession}
             />
             {readOnly && (
               <button type="button" className="btn btn-sm" onClick={() => setEnterKeyOpen(true)}>
@@ -332,10 +334,7 @@ export function ProjectView({
               readOnly,
               dispatch,
               openCard,
-              showSession: (id) => {
-                toggleChat(true);
-                setFocusSession({ id });
-              },
+              showSession,
             })
           }
         >
@@ -412,6 +411,17 @@ export function ProjectView({
                 showPane("board", true);
                 openCard(id);
               }}
+            />
+          ),
+        },
+        panes.commands && {
+          ...PANE_SIZES.commands,
+          node: (
+            <CommandsPane
+              key={project.id}
+              projectId={project.id}
+              disabled={status !== "open" || readOnly}
+              onFocus={showSession}
             />
           ),
         },

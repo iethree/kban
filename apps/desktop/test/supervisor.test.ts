@@ -174,6 +174,35 @@ test("card_read gives the supervisor one card's description and worker findings"
   expect(await tools().card_read({ card: 2 })).toContain("offline");
 });
 
+test("a command starts a stopped supervisor with just the user's prompt and reuses it while running or paused", async () => {
+  const { supervisor, hooks, tools, board, calls } = setup();
+  const created = inTurn(hooks, () => tools().card_create({ title: "Review the branch" }));
+  const state = supervisor.command("p1", "Review the branch");
+  await created;
+  await settle();
+  const card = Object.values(board.doc.cards).find((c) => c.title === "Review the branch")!;
+  expect(card.comments![0]!.text).toContain("work the user asked for");
+  expect(supervisor.command("p1", "Check the tests")).toEqual(state);
+  await settle();
+  await supervisor.pause("p1");
+  expect(supervisor.command("p1", "Summarize")).toMatchObject({ status: "paused", sessionId: state.sessionId });
+  await settle();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.messages).toEqual(["Review the branch", "Check the tests", "Summarize"]);
+  await supervisor.stop("p1");
+  supervisor.command("p1", "Check again");
+  await settle();
+  expect(calls[1]!.messages).toEqual(["Check again"]);
+});
+
+test("commands reject empty prompts and offline boards without starting the supervisor", () => {
+  const { supervisor, board, calls } = setup();
+  expect(() => supervisor.command("p1", "  ")).toThrow("prompt");
+  board.setOnline(false);
+  expect(() => supervisor.command("p1", "Review")).toThrow("offline");
+  expect(calls).toHaveLength(0);
+});
+
 test("spawn_worker starts workers up to the limit, and refuses while paused", async () => {
   const { supervisor, tools, board, workers } = setup({ ...DEFAULT_PROJECT_SETTINGS, maxWorkers: 1 });
   supervisor.play("p1");

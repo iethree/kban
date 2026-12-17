@@ -16,7 +16,7 @@ import {
   type Panes,
 } from "../src/renderer/panes";
 
-const ALL: Panes = { board: true, chat: true, terminal: true, code: true, github: true };
+const ALL: Panes = { board: true, chat: true, terminal: true, code: true, github: true, commands: true };
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = { ...initial };
@@ -25,7 +25,7 @@ function memoryStorage(initial: Record<string, string> = {}) {
 
 describe("normalizeLayout", () => {
   test("keeps a good layout as it is", () => {
-    const layout: PaneLayout = [["chat", "terminal"], ["board"], ["code", "github"]];
+    const layout: PaneLayout = [["chat", "terminal"], ["board"], ["code", "github"], ["commands"]];
     expect(normalizeLayout(layout)).toEqual(layout);
   });
 
@@ -39,11 +39,11 @@ describe("normalizeLayout", () => {
   });
 
   test("drops empty columns and gives panes it leaves out a column at the right", () => {
-    expect(normalizeLayout([[], ["chat", "board"], []])).toEqual([["chat", "board"], ["terminal"], ["code"], ["github"]]);
+    expect(normalizeLayout([[], ["chat", "board"], []])).toEqual([["chat", "board"], ["terminal"], ["code"], ["github"], ["commands"]]);
   });
 
   test("the default is the old row order, one pane per column", () => {
-    expect(DEFAULT_LAYOUT).toEqual([["board"], ["chat"], ["terminal"], ["code"], ["github"]]);
+    expect(DEFAULT_LAYOUT).toEqual([["board"], ["chat"], ["terminal"], ["code"], ["github"], ["commands"]]);
   });
 });
 
@@ -61,7 +61,7 @@ describe("visibleColumns", () => {
 });
 
 describe("movePane", () => {
-  const start = DEFAULT_LAYOUT;
+  const start: PaneLayout = [["board"], ["chat"], ["terminal"], ["code"], ["github"]];
 
   test("left and right put the pane in a new column beside the target's", () => {
     expect(movePane(start, "github", "board", "left")).toEqual([["github"], ["board"], ["chat"], ["terminal"], ["code"]]);
@@ -118,7 +118,7 @@ describe("dropEdge", () => {
 describe("saved layouts", () => {
   test("round-trip through storage", () => {
     const storage = memoryStorage();
-    const layout: PaneLayout = [["chat", "board"], ["terminal"], ["code"], ["github"]];
+    const layout: PaneLayout = [["chat", "board"], ["terminal"], ["code"], ["github", "commands"]];
     saveLayout(storage, "k", layout);
     expect(loadLayout(storage, "k")).toEqual(layout);
   });
