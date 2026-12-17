@@ -9,7 +9,6 @@ import { DEFAULT_LAYOUT, loadLayout, loadPanes, movePane, PANES, saveLayout, set
 import { savedWorkspace, saveWorkspace } from "./workspace";
 import { PaneLayout, type LayoutPane } from "./PaneLayout";
 import { PlanUsageMeter } from "./PlanUsageMeter";
-import { SpendLabel } from "./SpendLabel";
 import { SupervisorControls } from "./SupervisorControls";
 import { OpenInVSCode } from "./OpenInVSCode";
 import { LIMITS } from "@kban/shared/types";
@@ -258,8 +257,7 @@ export function ProjectView({
           )}
           <div className="desk-project-actions">
             <SyncStatus status={status} peers={peers} pending={pendingCount} readOnly={readOnly} rejected={rejected} />
-            <SpendLabel projectId={project.id} />
-            <PlanUsageMeter />
+            <PlanUsageMeter projectId={project.id} />
             <SupervisorControls
               projectId={project.id}
               disabled={status !== "open" || readOnly}

@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { usageLevel } from "../ipc/usage";
 
 /** Each grid is a SIDE × SIDE square of squares, so one square is 6.25% of the limit. */
@@ -25,58 +24,61 @@ export function filledCells(percent: number | null, cells = CELLS): number {
   return Math.min(cells - 1, Math.max(1, Math.round((percent / 100) * cells)));
 }
 
-/**
- * Usage as dot-matrix grids of small squares, one grid per row, side by side. Squares fill row by
- * row, from the bottom up, and turn amber then red as the limit gets close. Hover or focus it for a
- * card with each row's numbers. `below` opens the card downward (for the title bar).
- */
-export function UsageGrids({
-  rows,
-  name,
+export interface UsageGroup {
+  name?: string;
+  detail?: string;
+  rows: UsageRow[];
+}
+
+/** One grid with a breakdown on hover or focus. Title-bar meters open downward. */
+export function UsageMeter({
+  percent,
+  groups,
   note,
   below = false,
   className,
-  children,
   onOpen,
 }: {
-  rows: UsageRow[];
-  /** Whose usage this is (such as "Codex"), shown before the grids and read first. */
-  name?: string;
-  /** A line under the rows, such as when the numbers were read. */
-  note?: ReactNode;
+  percent: number | null;
+  groups: UsageGroup[];
+  note?: string | null;
   below?: boolean;
   className?: string;
-  /** Shown beside the grids, such as a percentage. */
-  children?: ReactNode;
-  /** Called when the card opens, to refresh what it shows. */
   onOpen?: () => void;
 }) {
-  const limits = rows.map((r) => `${r.label} ${r.percent === null ? "unknown" : `${Math.round(r.percent)}%`}`).join(", ");
-  const summary = name ? `${name}: ${limits}` : limits;
+  const summary = groups.map(({ name, rows }) => {
+    const limits = rows.map((r) => `${r.label} ${r.percent === null ? "unknown" : `${Math.round(r.percent)}%`}`).join(", ");
+    return name ? `${name}: ${limits}` : limits;
+  });
+  if (note) summary.push(note);
   return (
     <span
       className={`usage-meter${below ? " is-below" : ""}${className ? ` ${className}` : ""}`}
       tabIndex={0}
-      aria-label={summary}
+      aria-label={summary.join(", ")}
       onMouseEnter={onOpen}
       onFocus={onOpen}
     >
-      {name && <span className="usage-name">{name}</span>}
-      <span className="usage-grids">
-        {rows.map((row) => (
-          <UsageGrid key={row.label} percent={row.percent} />
-        ))}
-      </span>
-      {children}
+      <UsageGrid percent={percent} />
       <span className="usage-pop" role="tooltip">
-        {rows.map((row) => (
-          <span className="usage-row" key={row.label}>
-            <UsageGrid percent={row.percent} />
-            <span className="usage-label">
-              {row.label}
-              <small>{row.detail}</small>
-            </span>
-            <span className={`usage-pct is-${usageLevel(row.percent)}`}>{row.percent === null ? "—" : `${Math.round(row.percent)}%`}</span>
+        {groups.map(({ name, detail, rows }) => (
+          <span className="usage-group" key={name ?? "context"}>
+            {name && (
+              <span className="usage-heading">
+                {name}
+                <small>{detail}</small>
+              </span>
+            )}
+            {rows.map((row) => (
+              <span className="usage-row" key={row.label}>
+                <UsageGrid percent={row.percent} />
+                <span className="usage-label">
+                  {row.label}
+                  <small>{row.detail}</small>
+                </span>
+                <span className={`usage-pct is-${usageLevel(row.percent)}`}>{row.percent === null ? "—" : `${Math.round(row.percent)}%`}</span>
+              </span>
+            ))}
           </span>
         ))}
         {note && <span className="usage-note">{note}</span>}

@@ -151,9 +151,11 @@ export function usageLevel(percent: number | null): "normal" | "warning" | "crit
   return percent < 95 ? "warning" : "critical";
 }
 
-/** The title bar's one number: the more used of the plan's limits, or null when neither is known. */
-export function planHeadline(plan: PlanUsage | null): number | null {
-  const percents = [plan?.fiveHour?.percent, plan?.weekly?.percent].filter((p): p is number => typeof p === "number");
+/** The most used window across all available plans, or null when none is known. */
+export function planHeadline(...plans: (PlanUsage | null)[]): number | null {
+  const percents = plans
+    .flatMap((plan) => (plan?.available ? [plan.fiveHour?.percent, plan.weekly?.percent] : []))
+    .filter((p): p is number => typeof p === "number");
   return percents.length ? Math.max(...percents) : null;
 }
 

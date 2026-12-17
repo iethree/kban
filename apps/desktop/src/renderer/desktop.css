@@ -2482,11 +2482,6 @@ button.gh-card:hover {
   box-shadow: 0 0 0 2px var(--ring);
 }
 
-.usage-grids {
-  display: inline-flex;
-  gap: 4px;
-}
-
 /* No crispEdges: it snaps each square on its own, so at a fractional offset some squares and gaps
    come out a pixel wider than others. */
 .usage-grid {
@@ -2542,6 +2537,18 @@ button.gh-card:hover {
   display: flex;
 }
 
+.usage-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.usage-heading {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
 .usage-row {
   display: flex;
   align-items: center;
@@ -2555,7 +2562,9 @@ button.gh-card:hover {
   min-width: 0;
 }
 
+.usage-heading small,
 .usage-label small {
+  font-weight: 400;
   color: var(--text-3);
   font-size: 11px;
 }
@@ -2565,18 +2574,21 @@ button.gh-card:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.usage-note {
-  padding-top: 6px;
+.usage-group + .usage-group,
+.usage-group + .usage-note {
+  padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+.usage-note {
   color: var(--text-3);
   font-size: 11px;
 }
 
-/* The plan's limits in the title bar: grids and the higher percentage; the card drops down. */
+/* The fullest plan window in the title bar. */
 .usage-plan {
-  gap: 6px;
-  padding: 3px 8px 3px 6px;
-  border-radius: 999px;
+  padding: 6px;
+  border-radius: 6px;
   -webkit-app-region: no-drag;
 }
 
@@ -2590,26 +2602,14 @@ button.gh-card:hover {
   z-index: 100;
 }
 
-/* Whose plan a title bar meter is (Claude's or Codex's), when both are shown. */
-.usage-name {
-  color: var(--text-3);
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0.01em;
-}
-
-.usage-headline {
-  color: var(--text-3);
+.usage-plan .usage-note {
+  color: var(--text-2);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
-.usage-headline.is-warning {
+.usage-plan.is-near .usage-note {
   color: var(--amber);
-}
-
-.usage-headline.is-critical {
-  color: var(--danger);
 }
 
 .desk-titlebar-usage {
@@ -2888,18 +2888,6 @@ button.gh-card:hover {
 /* With no sessions, the note takes the space so the composer stays at the bottom. */
 p.chat-empty {
   flex: 1;
-}
-
-/* Today's spend in the project bar. */
-.desk-spend {
-  color: var(--text-3);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.desk-spend.is-near {
-  color: var(--amber);
 }
 
 /* A session that changed since the user last opened it. */

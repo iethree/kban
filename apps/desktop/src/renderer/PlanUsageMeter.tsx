@@ -1,84 +1,69 @@
 import { useCallback, useEffect, useState } from "react";
 import { timeAgo } from "@kban/board-ui/ui";
-import type { PlanUsage } from "../ipc/contract";
-import { formatReset, planHeadline, usageLevel, type LimitWindow } from "../ipc/usage";
+import type { MainApi, PlanUsage } from "../ipc/contract";
+import { formatReset, planHeadline, type LimitWindow } from "../ipc/usage";
 import { kban } from "./bridge";
-import { UsageGrids, type UsageRow } from "./UsageGrid";
+import { UsageMeter, type UsageGroup, type UsageRow } from "./UsageGrid";
 
-/**
- * The plans' usage in the title bar: Claude's, and Codex's beside it when Codex is turned on and
- * signed in with a plan. Each is read on its own, so one shows without the other. With both shown,
- * each is labelled with its CLI's name.
- */
-export function PlanUsageMeter() {
+/** One title-bar grid for the fullest plan window. Project spending belongs in its tooltip only. */
+export function PlanUsageMeter({ projectId }: { projectId?: string }) {
+  const claude = usePlanUsage();
   const codex = useCodexPlanUsage();
-  const showCodex = !!codex.plan?.available && !!(codex.plan.fiveHour || codex.plan.weekly);
-  return (
-    <>
-      <ClaudePlanMeter name={showCodex ? "Claude" : undefined} />
-      {showCodex && <CodexPlanMeter plan={codex.plan!} load={codex.load} />}
-    </>
-  );
-}
-
-/**
- * How much of the Claude plan's 5-hour and weekly limits are used: two dot grids, 5-hour then
- * weekly, and the higher of the two. Hover or focus it for each limit and when it resets.
- * Hidden when Claude Code isn't signed in with a plan, since the limits don't apply.
- */
-function ClaudePlanMeter({ name }: { name?: string }) {
-  const { plan, load } = usePlanUsage();
   const [now, setNow] = useState(() => Date.now());
-  if (plan && !plan.available) return null;
-  const rows = [limitRow("5-hour limit", plan, plan?.fiveHour, now), limitRow("Weekly limit", plan, plan?.weekly, now)];
+  const spend = useProjectSpend(projectId, now);
+  const percent = planHeadline(claude.plan, codex.plan);
+  if (percent === null && !spend) return null;
+
+  const groups: UsageGroup[] = [];
+  for (const [name, plan] of [["Claude", claude.plan], ["Codex", codex.plan]] as const) {
+    if (!plan?.available) continue;
+    const rows: UsageRow[] = [];
+    if (plan.fiveHour) rows.push(limitRow("5-hour limit", plan.fiveHour, now));
+    if (plan.weekly) rows.push(limitRow("Weekly limit", plan.weekly, now));
+    if (rows.length) groups.push({ name, detail: timeAgo(plan.updatedAt), rows });
+  }
+
+  const near = spend && spend.dailyBudget !== null && spend.today >= spend.dailyBudget * 0.8;
   return (
-    <PlanMeter
-      name={name}
-      rows={rows}
-      plan={plan}
-      note={plan ? `Claude plan usage from ${timeAgo(plan.updatedAt)}` : "Claude plan usage"}
+    <UsageMeter
+      percent={percent}
+      groups={groups}
+      below
+      className={near ? "usage-plan is-near" : "usage-plan"}
+      note={spend && `This project · ${spend.label}`}
       onOpen={() => {
         setNow(Date.now());
-        load();
+        claude.load();
+        codex.load();
       }}
     />
   );
 }
 
-/** Codex's plan limits, in the same grids: only the limits Codex reports (a plan may have just one). */
-function CodexPlanMeter({ plan, load }: { plan: PlanUsage; load: () => void }) {
-  const [now, setNow] = useState(() => Date.now());
-  const rows = [
-    ...(plan.fiveHour ? [limitRow("5-hour limit", plan, plan.fiveHour, now)] : []),
-    ...(plan.weekly ? [limitRow("Weekly limit", plan, plan.weekly, now)] : []),
-  ];
-  return (
-    <PlanMeter
-      name="Codex"
-      rows={rows}
-      plan={plan}
-      className="usage-codex"
-      note={`Codex plan usage from ${timeAgo(plan.updatedAt)}`}
-      onOpen={() => {
-        setNow(Date.now());
-        load();
-      }}
-    />
-  );
-}
-
-function PlanMeter({ name, rows, plan, note, className, onOpen }: { name?: string; rows: UsageRow[]; plan: PlanUsage | null; note: string; className?: string; onOpen: () => void }) {
-  const headline = planHeadline(plan);
-  return (
-    <UsageGrids rows={rows} name={name} below className={`usage-plan${className ? ` ${className}` : ""}`} note={note} onOpen={onOpen}>
-      {headline !== null && <span className={`usage-headline is-${usageLevel(headline)}`}>{Math.round(headline)}%</span>}
-    </UsageGrids>
-  );
-}
-
-function limitRow(label: string, plan: PlanUsage | null, window: LimitWindow | null | undefined, now: number): UsageRow {
-  if (!window) return { label, percent: null, detail: plan ? "Not reported" : "Not read yet" };
+function limitRow(label: string, window: LimitWindow, now: number): UsageRow {
   return { label, percent: window.percent, detail: formatReset(window.resetsAt, now) ?? "" };
+}
+
+/** Recheck on open as well as after turns and settings changes, in case the day rolled over. */
+function useProjectSpend(projectId: string | undefined, openedAt: number) {
+  const [spend, setSpend] = useState<(ReturnType<MainApi["agents:spend"]> & { projectId: string }) | null>(null);
+  useEffect(() => {
+    if (!projectId) return;
+    let live = true;
+    const load = () => void kban.invoke("agents:spend", projectId).then((s) => live && setSpend({ ...s, projectId }));
+    load();
+    const offAgents = kban.on("agent:event", (e) => {
+      if (e.type === "state" && e.session.projectId === projectId) load();
+    });
+    const offSettings = kban.on("settings:changed", load);
+    return () => {
+      live = false;
+      offAgents();
+      offSettings();
+    };
+  }, [projectId, openedAt]);
+  if (!spend || spend.projectId !== projectId || (spend.today < 0.01 && spend.dailyBudget === null)) return null;
+  return spend;
 }
 
 /** The plan's limits; `load` asks again (the main process decides whether they're stale). */
