@@ -307,6 +307,7 @@ export type AvailableUpdate = { version: string };
 
 /** What the menu bar asks the main window to do. */
 export type MenuCommand =
+  | "command-palette"
   | "add-project"
   | "toggle-sidebar"
   | "new-card"

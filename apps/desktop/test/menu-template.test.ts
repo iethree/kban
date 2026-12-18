@@ -78,6 +78,16 @@ describe("the menu bar", () => {
     }
   });
 
+  test("⌘P opens the command palette even outside a project", () => {
+    const { template, sent } = build(INITIAL_MENU_STATE);
+    const palette = find(template, "Command Palette…")!;
+    expect(palette.accelerator).toBe("CmdOrCtrl+P");
+    expect(palette.enabled).not.toBe(false);
+    (palette.click as () => void)();
+    expect(sent).toEqual(["command-palette"]);
+    expect(find(build(PROJECT).template, "Switch Project…")?.accelerator).toBeUndefined();
+  });
+
   test("the sidebar is ⌃⌘S, not ⇧⌘S (Save As)", () => {
     const { template } = build(PROJECT);
     expect(find(template, "Hide Sidebar")?.accelerator).toBe("Ctrl+Cmd+S");

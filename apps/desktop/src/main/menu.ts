@@ -14,6 +14,7 @@ export function buildMenu(getWindow: () => BrowserWindow | null, openSettings: (
     const focused = BrowserWindow.getFocusedWindow();
     // ⌘W in another window, e.g. Settings, closes that window.
     if (command === "close-pane" && focused && focused !== main) return focused.close();
+    if (command === "command-palette" && focused !== main) main?.focus();
     main?.webContents.send("menu:command", command);
   };
   const render = () =>

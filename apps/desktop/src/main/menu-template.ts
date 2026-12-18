@@ -95,6 +95,8 @@ export function menuTemplate(state: MenuState, actions: MenuActions, options: { 
     {
       label: "View",
       submenu: [
+        { label: "Command Palette…", accelerator: "CmdOrCtrl+P", click: command("command-palette") },
+        { type: "separator" },
         ...SECTIONS.map(
           ({ section, label }, i): MenuItemConstructorOptions => ({
             label,
@@ -131,7 +133,7 @@ export function menuTemplate(state: MenuState, actions: MenuActions, options: { 
     {
       label: "Project",
       submenu: [
-        { label: "Switch Project…", accelerator: "CmdOrCtrl+P", enabled: state.projects > 0, click: command("switch-project") },
+        { label: "Switch Project…", enabled: state.projects > 0, click: command("switch-project") },
         { label: "Previous Project", accelerator: "Alt+CmdOrCtrl+Up", enabled: state.projects > 1, click: command("previous-project") },
         { label: "Next Project", accelerator: "Alt+CmdOrCtrl+Down", enabled: state.projects > 1, click: command("next-project") },
         { label: "All Projects", accelerator: "CmdOrCtrl+Shift+A", enabled: state.projects > 0, click: command("all-projects") },

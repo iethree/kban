@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bot, CodeXml, Command, ExternalLink, GitPullRequest, KeyRound, SquareKanban, SquareTerminal, WifiOff } from "lucide-react";
 import { CommandsPane } from "./CommandsPane";
+import { CommandPalette, type PaletteProps } from "./CommandPalette";
 import { CardAgent } from "./chat/CardAgent";
 import { ChatPanel } from "./chat/ChatPanel";
 import { TerminalPanel } from "./terminal/TerminalPanel";
@@ -8,6 +9,7 @@ import { CodePanel } from "./code/CodePanel";
 import { GithubPanel } from "./github/GithubPanel";
 import { DEFAULT_LAYOUT, loadLayout, loadPanes, movePane, PANES, saveLayout, setPane, type Pane, type PaneLayout as Layout, type Panes } from "./panes";
 import { savedWorkspace, saveWorkspace } from "./workspace";
+import { PaneToggles } from "./PaneToggles";
 import { PaneLayout, type LayoutPane } from "./PaneLayout";
 import { PlanUsageMeter } from "./PlanUsageMeter";
 import { SupervisorControls } from "./SupervisorControls";
@@ -42,15 +44,6 @@ const TABS = [
   { kind: "stats", label: "Stats" },
 ] as const;
 
-const PANE_BUTTONS = [
-  { pane: "board", label: "the board", icon: SquareKanban },
-  { pane: "chat", label: "agents", icon: Bot },
-  { pane: "terminal", label: "the terminal", icon: SquareTerminal },
-  { pane: "code", label: "the code", icon: CodeXml },
-  { pane: "github", label: "pull requests", icon: GitPullRequest },
-  { pane: "commands", label: "commands", icon: Command },
-] as const;
-
 /** Each pane's title, icon, and narrowest and default widths. The board's column takes the rest of the window when it's shown. */
 const PANE_SIZES: Record<Pane, Omit<LayoutPane, "node">> = {
   board: { id: "board", label: "Board", icon: SquareKanban, min: 320, width: 640 },
@@ -77,11 +70,13 @@ export function ProjectView({
   project,
   view,
   onView,
+  palette,
   focusSession: focusFromApp = null,
 }: {
   project: DesktopProject;
   view: ProjectViewKind;
   onView: (view: ProjectViewKind) => void;
+  palette: PaletteProps | null;
   /** A session to show in the chat panel, e.g. one the all-projects board opened. */
   focusSession?: { id: string } | null;
 }) {
@@ -100,6 +95,14 @@ export function ProjectView({
     });
     setClosedPanes((list) => [...list.filter((p) => p !== pane), ...(open ? [] : [pane])]);
   }, []);
+  const focusPane = (pane: Pane) => {
+    showPane(pane, true);
+    afterRender(() => {
+      const el = document.querySelector<HTMLElement>(`.desk-layout-pane[data-pane="${pane}"]`);
+      const input = el?.querySelector<HTMLTextAreaElement>(".terminal-tab-panel.is-active textarea, .chat-composer textarea");
+      (input ?? el)?.focus();
+    });
+  };
   // Where the panes sit, shown or not: columns, and panes stacked in them.
   const [layout, setLayout] = useState<Layout>(() => loadLayout(localStorage, LAYOUT_KEY));
   const [layoutReset, setLayoutReset] = useState<object | null>(null);
@@ -281,20 +284,7 @@ export function ProjectView({
                 Enter key
               </button>
             )}
-            <div className="desk-pane-toggles" role="group" aria-label="Panes">
-              {PANE_BUTTONS.map(({ pane, label, icon: Icon }) => (
-                <button
-                  key={pane}
-                  type="button"
-                  className={`btn btn-sm btn-ghost${panes[pane] ? " is-active" : ""}`}
-                  onClick={() => showPane(pane, !panes[pane])}
-                  aria-pressed={panes[pane]}
-                  title={panes[pane] ? `Hide ${label}` : `Show ${label}`}
-                >
-                  <Icon size={14} />
-                </button>
-              ))}
-            </div>
+            <PaneToggles panes={panes} showPane={showPane} />
             <OpenInVSCode projectId={project.id} />
             <a className="btn btn-sm btn-ghost" href={`${project.origin}${base}`} target="_blank" rel="noreferrer" title="Open on the web">
               <ExternalLink size={14} />
@@ -428,6 +418,25 @@ export function ProjectView({
           ] as (LayoutPane | false)[]).filter((pane): pane is LayoutPane => !!pane)}
         />
 
+        {palette && (
+          <CommandPalette
+            key={project.id}
+            {...palette}
+            project={{
+              id: project.id,
+              doc,
+              panes: PANE_SIZES,
+              canSend: status === "open" && !readOnly,
+              onSession: showSession,
+              onCard: (id) => {
+                showPane("board", true);
+                if (view.kind === "docs") onView({ kind: "board" });
+                openCard(id);
+              },
+              onPane: focusPane,
+            }}
+          />
+        )}
         {enterKeyOpen && (
           <EnterKeyDialog problem={keyProblem} onKey={setKey} onClose={() => setEnterKeyOpen(false)} />
         )}
