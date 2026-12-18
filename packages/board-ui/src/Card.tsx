@@ -4,6 +4,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { AlignLeft, MessageSquare } from "lucide-react";
 import { unreadComments } from "@kban/shared/reducer";
 import type { Card } from "@kban/shared/types";
+import { rovingItem } from "./lib/useRovingFocus";
 import { CardLabels } from "./Labels";
 import { CardRunBadge, PRIORITY_LABEL, PriorityIcon } from "./ui";
 
@@ -78,12 +79,13 @@ export function SortableCard({ card, labelColors, onOpen }: { card: Card; labelC
       className={`card${isDragging ? " is-placeholder" : ""}`}
       {...attributes}
       {...listeners}
+      {...rovingItem}
       aria-roledescription="Draggable card"
       aria-label={card.title || "Untitled card"}
       data-card-id={card.id}
       onClick={() => onOpen(card.id)}
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !isDragging) {
           e.preventDefault();
           onOpen(card.id);
           return;

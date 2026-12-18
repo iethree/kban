@@ -4,6 +4,7 @@ import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
+import { rovingItem, useRovingFocus } from "@kban/board-ui/lib/useRovingFocus";
 import type { DesktopProject } from "../../ipc/contract";
 import type { TerminalAttach, TerminalSize } from "../../ipc/terminal";
 import { kban } from "../bridge";
@@ -35,6 +36,7 @@ const tabLabel = (shell: TerminalAttach) => `Shell ${shell.number}`;
  * moved, until their tab closes, they exit, the project is removed or the app quits.
  */
 export function TerminalPanel({ project }: { project: DesktopProject }) {
+  const tabs = useRovingFocus("horizontal", { initial: '[aria-selected="true"]' });
   const [state, setState] = useState<TabsState>(NO_TABS);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,7 +110,7 @@ export function TerminalPanel({ project }: { project: DesktopProject }) {
   return (
     <aside className="terminal-pane" aria-label="Terminal">
       <header className="chat-header terminal-header">
-        <div className="terminal-tabs" role="tablist" aria-label="Terminals">
+        <div {...tabs} className="terminal-tabs" role="tablist" aria-label="Terminals">
           {state.tabs.map(({ key, shell }) => {
             const active = key === state.active;
             const label = tabLabel(shell);
@@ -120,13 +122,17 @@ export function TerminalPanel({ project }: { project: DesktopProject }) {
               >
                 <button
                   type="button"
+                  {...rovingItem}
                   role="tab"
                   id={`terminal-tab-${key}`}
                   aria-selected={active}
                   aria-controls={`terminal-panel-${key}`}
                   className="terminal-tab-label"
                   title={shell.exitCode !== null ? `${label} (exited)` : label}
-                  onClick={() => setState((s) => selectTab(s, key))}
+                  onClick={() => {
+                    if (active) document.getElementById(`terminal-panel-${key}`)?.querySelector("textarea")?.focus();
+                    else setState((s) => selectTab(s, key));
+                  }}
                 >
                   <SquareTerminal size={12} aria-hidden />
                   {label}

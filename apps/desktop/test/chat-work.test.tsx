@@ -126,3 +126,45 @@ test("a session that isn't working (finished, or waiting for the user) shows no 
   expect(host.querySelector(".chat-working")).toBeNull();
   expect(host.querySelector(".run-eq")).toBeNull();
 });
+
+test("arrows follow sessions and messages, leave composer keys alone and restore the opened session on return", async () => {
+  const { ChatPanel } = await import("../src/renderer/chat/ChatPanel");
+  Object.assign(window, { kban: {
+    on: () => () => {},
+    invoke: async (channel: string) => {
+      switch (channel) {
+        case "agents:list":
+          return ["first", "second"].map((id) => ({ id, title: id, state: "idle", updatedAt: 1 }));
+        case "agents:history":
+          return [
+            { type: "user", uuid: "u", message: { content: "Question" } },
+            { type: "assistant", uuid: "a", message: { content: [{ type: "text", text: "Answer" }] } },
+          ];
+        case "agents:subagents": return {};
+        case "agents:statuses": return [];
+        case "settings:get": return { app: {}, projects: [] };
+        default: throw new Error(channel);
+      }
+    },
+  } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const project = { id: "p", title: "Kban", repoPath: "/repo", origin: "", url: "", hasKey: true };
+  await act(async () => root.render(<ChatPanel project={project} />));
+  const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  host.querySelector<HTMLButtonElement>(".chat-sessions button")!.focus();
+  key("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("second");
+  await act(async () => (document.activeElement as HTMLElement).click());
+  expect(document.activeElement?.textContent).toContain("Answer");
+  key("ArrowUp");
+  expect(document.activeElement?.textContent).toBe("Question");
+  const input = host.querySelector("textarea")!;
+  input.focus();
+  expect(key("ArrowUp")).toBe(true);
+  expect(document.activeElement).toBe(input);
+  click(host.querySelector('[aria-label="All sessions"]'));
+  expect(document.activeElement?.textContent).toContain("second");
+  act(() => root.unmount());
+});

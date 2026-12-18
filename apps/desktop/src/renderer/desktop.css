@@ -1962,7 +1962,7 @@ button.gh-card:hover {
   cursor: pointer;
 }
 
-.chat-text:hover .chat-fork {
+.chat-text:is(:hover, :focus-within) .chat-fork {
   display: grid;
 }
 

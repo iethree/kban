@@ -6,6 +6,7 @@ import { AlignLeft, ChevronRight, Plus } from "lucide-react";
 import { columnIcon } from "@kban/shared/column-icons";
 import type { Card, Column, Doc, Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
+import { rovingItem, useRovingFocus } from "./lib/useRovingFocus";
 import { useCollapsed } from "./lib/collapsed";
 import { useReadOnly } from "./lib/readonly";
 import { CommentCount } from "./Card";
@@ -27,12 +28,13 @@ export function ListView({
   onOpenCard: (id: string) => void;
 }) {
   const { items, activeCard, contextProps } = useCardDnd(doc, dispatch);
+  const navigation = useRovingFocus("tree", { disabled: !!activeCard, initial: "[data-card-id]" });
   // Which sections are collapsed, remembered per project in this browser.
   const [collapsed, toggle] = useCollapsed(`kanban.collapsed.${projectId}`);
 
   return (
     <DndContext {...contextProps}>
-      <div className="list-view">
+      <div className="list-view" {...navigation}>
         {doc.columns.map((column) => (
           <ListSection
             key={column.id}
@@ -91,11 +93,13 @@ const ListSection = memo(function ListSection({
       ref={setNodeRef}
       className={`list-section${isOver ? " is-over" : ""}${collapsed ? " is-collapsed" : ""}`}
       aria-label={column.name}
+      data-roving-group
       data-column-id={column.id}
     >
       <header className="list-section-header">
         <button
           type="button"
+          {...rovingItem}
           className="list-toggle"
           aria-expanded={!collapsed}
           aria-controls={bodyId}
@@ -166,12 +170,13 @@ function SortableListRow({ card, labelColors, onOpen }: { card: Card; labelColor
       className={`list-row${isDragging ? " is-placeholder" : ""}`}
       {...attributes}
       {...listeners}
+      {...rovingItem}
       aria-roledescription="Draggable card"
       aria-label={`#${card.number} ${card.title || "Untitled"}`}
       data-card-id={card.id}
       onClick={() => onOpen(card.id)}
       onKeyDown={(e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !isDragging) {
           e.preventDefault();
           onOpen(card.id);
           return;

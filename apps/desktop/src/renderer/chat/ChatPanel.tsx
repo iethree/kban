@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import {
   Bot,
   Brain,
@@ -20,6 +20,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { rovingItem, useRovingFocus } from "@kban/board-ui/lib/useRovingFocus";
 import { RunBadge, RunVisualizer, timeAgo } from "@kban/board-ui/ui";
 import type { AgentStatus, DesktopProject, SessionRecord } from "../../ipc/contract";
 import { NO_CHOICE, type ModelChoice } from "../../ipc/models";
@@ -138,17 +139,31 @@ export function ChatPanel({
     setSelected(result.session.id);
   };
 
+  // Only move focus on a transition from the list or its Back button. Opening a
+  // session elsewhere (for instance from a card) leaves that caller in control.
+  const panel = useRef<HTMLElement>(null);
+  const focusNext = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!focusNext.current) return;
+    panel.current?.querySelector<HTMLElement>(focusNext.current)?.focus();
+    focusNext.current = null;
+  }, [session?.id]);
+
   const openSession = (id: string, agent: string | null = null) => {
+    focusNext.current = ".chat-log";
     setAgentFocus(agent);
     setSelected(id);
   };
 
   return (
-    <aside className={session ? "chat" : "chat is-list"} aria-label="Agent chat">
+    <aside ref={panel} className={session ? "chat" : "chat is-list"} aria-label="Agent chat">
       <header className="chat-header">
         {session ? (
           <>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(null)} title="All sessions" aria-label="All sessions">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+              focusNext.current = `[data-session-id="${CSS.escape(session.id)}"]`;
+              setSelected(null);
+            }} title="All sessions" aria-label="All sessions">
               <ChevronRight size={14} className="chat-back" />
             </button>
             <strong className={`chat-header-title${session.role === "supervisor" ? " is-supervisor" : ""}`} title={sessionTitle(session)}>
@@ -212,15 +227,16 @@ function SessionList({
   subagents: Record<string, Subagent[]>;
   onOpen: (id: string, agent?: string | null) => void;
 }) {
+  const navigation = useRovingFocus<HTMLUListElement>();
   const statuses = useAgentStatuses();
   if (!sessions.length) return <p className="chat-empty">No agent sessions yet. Start one below.</p>;
   return (
-    <ul className="chat-sessions">
+    <ul {...navigation} className="chat-sessions">
       {supervisorFirst(sessions).map((s) => {
         const status = statuses.get(s.id);
         return (
           <li key={s.id} className={[s.role === "supervisor" && "is-supervisor", status?.unseen && "is-unseen"].filter(Boolean).join(" ") || undefined}>
-            <button type="button" onClick={() => onOpen(s.id)} onContextMenu={(e) => showSessionMenu(e, s, statuses, () => onOpen(s.id))}>
+            <button {...rovingItem} data-session-id={s.id} type="button" onClick={() => onOpen(s.id)} onContextMenu={(e) => showSessionMenu(e, s, statuses, () => onOpen(s.id))}>
               {s.role === "supervisor" && (
                 <span className="chat-session-role">
                   <Radar size={12} aria-hidden />
@@ -267,7 +283,7 @@ function SessionSubagents({ agents, onOpen, onMore }: { agents: Subagent[]; onOp
     <ul className="chat-session-agents" aria-label="Subagents">
       {shown.map((a) => (
         <li key={a.toolUseId}>
-          <button type="button" className="chat-session-agent" onClick={() => onOpen(a.toolUseId)} title={a.description}>
+          <button {...rovingItem} type="button" className="chat-session-agent" onClick={() => onOpen(a.toolUseId)} title={a.description}>
             <Bot size={11} aria-hidden />
             <span className="chat-session-agent-title">{a.description}</span>
             <SubagentStatusLabel status={a.status} />
@@ -276,7 +292,7 @@ function SessionSubagents({ agents, onOpen, onMore }: { agents: Subagent[]; onOp
       ))}
       {ordered.length > shown.length && (
         <li>
-          <button type="button" className="chat-session-agent is-more" onClick={onMore}>
+          <button {...rovingItem} type="button" className="chat-session-agent is-more" onClick={onMore}>
             {ordered.length - shown.length} more {ordered.length - shown.length === 1 ? "subagent" : "subagents"}
           </button>
         </li>
@@ -318,7 +334,8 @@ function SessionChat({
   useMarkSeen(session.id, status);
   const current = record ?? session;
   const [error, setError] = useState<string | null>(null);
-  const scroller = useRef<HTMLDivElement>(null);
+  const navigation = useRovingFocus("list", { initial: "last" });
+  const scroller = navigation.ref;
   const stuck = useRef(true);
   const busy = record?.state === "running" || record?.state === "needs-you";
   // Working on a turn now, from its status (see ipc/status.ts), else its record until that arrives.
@@ -356,7 +373,8 @@ function SessionChat({
     <>
       <div
         className="chat-log"
-        ref={scroller}
+        tabIndex={-1}
+        {...navigation}
         onScroll={(e) => {
           const el = e.currentTarget;
           stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
@@ -376,7 +394,7 @@ function SessionChat({
             )}
           </ThreadContext.Provider>
         </ImageSource.Provider>
-        {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p className="chat-failed">{record.error}</p>}
+        {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p {...rovingItem} className="chat-failed">{record.error}</p>}
       </div>
       {error && <p className="form-error chat-error">{error}</p>}
       <div className="chat-controls">
@@ -525,7 +543,7 @@ function Item({
     case "user":
       return (
         <>
-          <div className={`chat-user${item.queued ? " is-queued" : ""}`}>
+          <div {...rovingItem} className={`chat-user${item.queued ? " is-queued" : ""}`}>
             {item.text}
             {item.queued && <span className="chat-queued">Queued</span>}
           </div>
@@ -534,7 +552,7 @@ function Item({
       );
     case "text":
       return (
-        <div className="chat-text">
+        <div {...rovingItem} className="chat-text">
           {/* No thumbnails while it streams: a path half written isn't one to load yet. */}
           <ChatMarkdown source={item.text} thumbnails={!item.streaming} />
           {item.uuid && (
@@ -547,7 +565,7 @@ function Item({
     case "thinking":
       return (
         <details className={`chat-thinking${active ? " is-active" : ""}`} open={item.streaming}>
-          <summary>
+          <summary {...rovingItem}>
             {active && <RunVisualizer />}
             <span className="chat-thinking-label">Thinking</span>
           </summary>
@@ -557,9 +575,9 @@ function Item({
     case "tool":
       return isAgentTool(item.name) ? <SubagentCard item={item} onOpen={onOpen} onFork={onFork} /> : <ToolCard item={item} grouped={grouped} onOpen={onOpen} />;
     case "notice":
-      return <p className="chat-notice">{item.text}</p>;
+      return <p {...rovingItem} className="chat-notice">{item.text}</p>;
     case "result":
-      return item.error ? <p className="chat-failed">{item.error}</p> : <hr className="chat-turn" />;
+      return item.error ? <p {...rovingItem} className="chat-failed">{item.error}</p> : <hr className="chat-turn" />;
   }
 }
 
@@ -644,7 +662,7 @@ function WorkGroup({
   return (
     <>
       <div className={`chat-work${live ? " is-live" : ""}${totals.failed ? " is-failed" : ""}`}>
-        <button type="button" className="chat-work-head" aria-expanded={open} onClick={() => setToggled(!open)}>
+        <button {...rovingItem} type="button" className="chat-work-head" aria-expanded={open} onClick={() => setToggled(!open)}>
           <ChevronRight size={12} className="chat-work-chevron" aria-hidden />
           <Icon size={12} className="chat-work-icon" aria-hidden />
           <span className="chat-work-summary">{workSummary(items)}</span>
@@ -684,7 +702,7 @@ function TurnFold({ row, onOpen, onFork }: { row: Extract<ChatRow, { kind: "fold
   return (
     <>
       <div className={`chat-fold${open ? " is-open" : ""}`}>
-        <button type="button" className="chat-fold-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <button {...rovingItem} type="button" className="chat-fold-head" aria-expanded={open} onClick={() => setOpen(!open)}>
           <ChevronRight size={12} className="chat-work-chevron" aria-hidden />
           <span className="chat-fold-title">{row.durationMs ? `Worked for ${durationLabel(row.durationMs)}` : "Worked"}</span>
           <span className="chat-fold-summary">{workSummary(row.items)}</span>
@@ -717,7 +735,7 @@ function ToolCard({ item, grouped = false, onOpen }: { item: Extract<ChatItem, {
   return (
     <>
       <details className={`chat-tool${failed ? " is-failed" : ""}${pending ? " is-pending" : ""}`} open={openByDefault}>
-        <summary>
+        <summary {...rovingItem}>
           <Icon size={12} className="chat-tool-icon" aria-hidden />
           <span className="chat-tool-name">{item.name}</span>
           <span className="chat-tool-label">{label}</span>
@@ -783,7 +801,7 @@ function SubagentCard({ item, onOpen, onFork }: { item: Extract<ChatItem, { kind
   const items = thread.chat.threads[item.id] ?? [];
   return (
     <details className={`chat-tool chat-agent is-${agent.status}`} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
+      <summary {...rovingItem}>
         <Bot size={12} className="chat-agent-icon" aria-hidden />
         <span className="chat-tool-name">{agent.agentType ?? "Subagent"}</span>
         <span className="chat-agent-description">{agent.description}</span>
@@ -809,7 +827,7 @@ function SubagentCard({ item, onOpen, onFork }: { item: Extract<ChatItem, { kind
             {!items.length && !(thread.running && agent.status === "running") && <p className="chat-agent-empty">No messages were saved.</p>}
           </div>
           {agent.report && (
-            <div className="chat-text chat-agent-report">
+            <div {...rovingItem} className="chat-text chat-agent-report">
               <ChatMarkdown source={agent.report} />
             </div>
           )}
@@ -855,12 +873,12 @@ function SubagentView({
         <p className="chat-agent-empty">Loading the subagent…</p>
       ) : (
         <>
-          {agent.prompt && <div className="chat-user chat-agent-prompt">{agent.prompt}</div>}
+          {agent.prompt && <div {...rovingItem} className="chat-user chat-agent-prompt">{agent.prompt}</div>}
           {/* A subagent's messages can't be forked from: it isn't a session of its own. */}
           <ItemList items={items} running={thread.running && agent.status === "running"} onOpen={onOpen} onFork={() => {}} />
           {!items.length && !(thread.running && agent.status === "running") && <p className="chat-agent-empty">No messages were saved.</p>}
           {agent.report && (
-            <div className="chat-text chat-agent-report">
+            <div {...rovingItem} className="chat-text chat-agent-report">
               <ChatMarkdown source={agent.report} />
             </div>
           )}
