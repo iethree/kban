@@ -1,5 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { shellEnv, shellLaunch, SHELL_INIT_FILES, Terminals } from "../src/main/terminal";
@@ -40,12 +40,12 @@ test("a terminal spawns its shell with the launch's arguments and environment", 
 test("the startup files are written, and written again when they're changed or missing", () => {
   const dir = join(root, "init-write");
   expect(writeShellInit(dir)).toBe(dir);
-  for (const [name, content] of Object.entries(SHELL_INIT_FILES)) expect(Bun.file(join(dir, name)).text()).resolves.toBe(content);
+  for (const [name, content] of Object.entries(SHELL_INIT_FILES)) expect(readFileSync(join(dir, name), "utf8")).toBe(content);
   writeFileSync(join(dir, "zsh/.zshrc"), "stale");
   rmSync(join(dir, "bash"), { recursive: true });
   writeShellInit(dir);
-  expect(Bun.file(join(dir, "zsh/.zshrc")).text()).resolves.toBe(SHELL_INIT_FILES["zsh/.zshrc"]!);
-  expect(Bun.file(join(dir, "bash/rc")).text()).resolves.toBe(SHELL_INIT_FILES["bash/rc"]!);
+  expect(readFileSync(join(dir, "zsh/.zshrc"), "utf8")).toBe(SHELL_INIT_FILES["zsh/.zshrc"]!);
+  expect(readFileSync(join(dir, "bash/rc"), "utf8")).toBe(SHELL_INIT_FILES["bash/rc"]!);
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   expect(writeShellInit(join(dir, "zsh/.zshrc", "nope"))).toBeNull();
   expect(warn).toHaveBeenCalled();
