@@ -4,6 +4,9 @@ import type { AgentRuntime } from "./agents/runtime";
 import type { AgentStatuses } from "./agents/status";
 import { attentionItems, type AttentionItem } from "./attention";
 import { statusNotice, type AgentStatus, type StatusNotice } from "../ipc/status";
+import type { NotificationSettings } from "../ipc/contract";
+import type { Card } from "@kban/shared/types";
+import { statusSystemNotice, type SystemNotice } from "./notifications";
 
 export interface PresenceDeps {
   runtime: AgentRuntime;
@@ -14,7 +17,13 @@ export interface PresenceDeps {
   showWindow: () => BrowserWindow;
   /** Shows the session in the main window. */
   focusSession: (item: { projectId: string; sessionId: string }) => void;
+  /** Shows the project in the main window, and opens the card if there is one. */
+  focusCard: (item: { projectId: string; cardId: string | null }) => void;
   projectTitle: (projectId: string) => string | null;
+  /** A card on the project's board, if the board is open; for naming a card's agent. */
+  card: (projectId: string, cardId: string) => Pick<Card, "number" | "title"> | null;
+  /** Which events the user wants notifications for. */
+  notifications: () => NotificationSettings;
   /** Shows a toast in the main window, for news that comes while the user is looking at it. */
   toast: (notice: StatusNotice) => void;
 }
@@ -28,6 +37,8 @@ export class Presence {
   private tray: Tray | null = null;
   private quitConfirmed = false;
   private refreshQueued = false;
+  /** Notifications on screen: kept referenced, or a garbage-collected one loses its click handler. */
+  private shown = new Set<Notification>();
 
   constructor(private readonly deps: PresenceDeps) {
     deps.statuses.on((next, prev) => {
@@ -123,11 +134,29 @@ export class Presence {
       if (notice.kind === "failed") this.deps.toast(notice);
       return;
     }
+    if (notice.kind === "needs-you" && !this.deps.notifications().question) return;
+    const card = notice.cardId ? this.deps.card(notice.projectId, notice.cardId) : null;
+    this.show(statusSystemNotice(notice, this.deps.projectTitle(notice.projectId), card));
+  }
+
+  /**
+   * Shows a macOS notification, unless the user is looking at the app, where the board and the chat
+   * show the same news. A click opens the session it's about, else its card, else its project.
+   */
+  show(notice: SystemNotice) {
+    if (this.deps.window()?.isFocused()) return;
     if (!Notification.isSupported()) return;
-    const { projectId, sessionId } = notice;
-    const project = this.deps.projectTitle(projectId);
-    const n = new Notification({ title: notice.title, subtitle: project ?? undefined, body: notice.body.slice(0, 200), silent: false });
-    n.on("click", () => this.open({ projectId, sessionId }));
+    const n = new Notification({ title: notice.title, subtitle: notice.subtitle || undefined, body: notice.body, silent: false });
+    const { projectId, sessionId, cardId } = notice;
+    n.on("click", () => {
+      if (sessionId) return this.open({ projectId, sessionId });
+      this.deps.showWindow();
+      this.deps.focusCard({ projectId, cardId });
+    });
+    this.shown.add(n);
+    const forget = () => this.shown.delete(n);
+    n.on("click", forget);
+    n.on("close", forget);
     n.show();
   }
 }

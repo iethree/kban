@@ -111,6 +111,10 @@ export interface StatusNotice {
   kind: "needs-you" | "failed";
   sessionId: string;
   projectId: string;
+  /** The session's card; null for sessions that aren't a card's. */
+  cardId: string | null;
+  /** What happened, after the session's name in the title: e.g. "needs you". */
+  event: string;
   title: string;
   body: string;
 }
@@ -120,18 +124,19 @@ export interface StatusNotice {
  * needing them (or wants another approval), or has just failed. Null for anything else.
  */
 export function statusNotice(prev: AgentStatus | null, next: AgentStatus): StatusNotice | null {
-  const at = { sessionId: next.sessionId, projectId: next.projectId };
+  const at = { sessionId: next.sessionId, projectId: next.projectId, cardId: next.cardId };
   if (next.state === "failed") {
-    return prev?.state === "failed" ? null : { kind: "failed", ...at, title: `${next.title} stopped`, body: next.error ?? "It stopped on an error." };
+    return prev?.state === "failed" ? null : { kind: "failed", ...at, event: "stopped", title: `${next.title} stopped`, body: next.error ?? "It stopped on an error." };
   }
   if (next.state !== "needs-you" || !next.needs) return null;
   const known = new Set(prev?.needs?.approvals.map((a) => a.id));
   const fresh = next.needs.approvals.find((a) => !known.has(a.id));
-  if (fresh) return { kind: "needs-you", ...at, title: `${next.title} needs approval`, body: `Wants to use ${fresh.summary}` };
+  if (fresh) return { kind: "needs-you", ...at, event: "needs approval", title: `${next.title} needs approval`, body: `Wants to use ${fresh.summary}` };
   if (prev?.state === "needs-you") return null;
   return {
     kind: "needs-you",
     ...at,
+    event: "needs you",
     title: `${next.title} needs you`,
     body: next.needs.question ?? next.needs.reason ?? "It asked a question or is waiting for you.",
   };

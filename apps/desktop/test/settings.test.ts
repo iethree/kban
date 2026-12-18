@@ -145,3 +145,13 @@ test("both agent CLIs start on; each can be turned off and on", () => {
   // Junk keeps what was there.
   expect(settings.setProviders({ claude: "no" } as never)).toEqual({ claude: true, codex: false });
 });
+
+test("notifications: an agent needing you is on, the board's events are off, until changed", () => {
+  const { db, settings } = store();
+  expect(settings.notifications()).toEqual({ question: true, cardStarted: false, cardFinished: false, allFinished: false });
+  expect(settings.setNotifications({ allFinished: true, cardStarted: "yes" as never })).toEqual({ question: true, cardStarted: false, cardFinished: false, allFinished: true });
+  expect(settings.setNotifications({ question: false })).toEqual({ question: false, cardStarted: false, cardFinished: false, allFinished: true });
+  expect(new SettingsStore(db).notifications()).toEqual({ question: false, cardStarted: false, cardFinished: false, allFinished: true });
+  db.prepare("UPDATE app_settings SET value = 'not json' WHERE name = 'notifications'").run();
+  expect(settings.notifications()).toEqual({ question: true, cardStarted: false, cardFinished: false, allFinished: false });
+});
