@@ -154,16 +154,18 @@ export function ChatPanel({
     setAgentFocus(agent);
     setSelected(id);
   };
+  // Back to the list, at the session just left (its Back button, or Escape in its chat).
+  const backToList = () => {
+    if (session) focusNext.current = `[data-session-id="${CSS.escape(session.id)}"]`;
+    setSelected(null);
+  };
 
   return (
     <aside ref={panel} className={session ? "chat" : "chat is-list"} aria-label="Agent chat">
       <header className="chat-header">
         {session ? (
           <>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
-              focusNext.current = `[data-session-id="${CSS.escape(session.id)}"]`;
-              setSelected(null);
-            }} title="All sessions" aria-label="All sessions">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={backToList} title="All sessions" aria-label="All sessions" aria-keyshortcuts="Escape">
               <ChevronRight size={14} className="chat-back" />
             </button>
             <strong className={`chat-header-title${session.role === "supervisor" ? " is-supervisor" : ""}`} title={sessionTitle(session)}>
@@ -180,7 +182,17 @@ export function ChatPanel({
         )}
         {session && <span className="chat-header-fill" />}
         {session && (
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelected(null)} title="New chat">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              // A new chat starts in the list's composer, so the keyboard goes there too.
+              focusNext.current = ".chat-composer textarea";
+              setSelected(null);
+            }}
+            title="New chat"
+            aria-label="New chat"
+          >
             <Plus size={14} />
           </button>
         )}
@@ -199,6 +211,7 @@ export function ChatPanel({
           initialAgent={agentFocus}
           defaults={defaults}
           onFork={(at) => void start("", { from: session.id, at })}
+          onBack={backToList}
         />
       ) : (
         <>
@@ -320,6 +333,7 @@ function SessionChat({
   initialAgent,
   defaults,
   onFork,
+  onBack,
 }: {
   project: DesktopProject;
   session: SessionRecord;
@@ -328,20 +342,32 @@ function SessionChat({
   /** What the session runs with when it picks nothing. */
   defaults: ModelChoice;
   onFork: (at?: string) => void;
+  /** Back to the sessions list, e.g. on Escape in the chat. */
+  onBack: () => void;
 }) {
   const { chat, record, context, send } = useSession(session);
   const status = useAgentStatuses().get(session.id);
   useMarkSeen(session.id, status);
   const current = record ?? session;
   const [error, setError] = useState<string | null>(null);
-  const navigation = useRovingFocus("list", { initial: "last" });
-  const scroller = navigation.ref;
-  const stuck = useRef(true);
   const busy = record?.state === "running" || record?.state === "needs-you";
   // Working on a turn now, from its status (see ipc/status.ts), else its record until that arrives.
   const running = (status?.state ?? current.state) === "running";
   // The subagent being looked at, in place of the session's own chat.
   const [agentView, setAgentView] = useState<string | null>(initialAgent ?? null);
+  // Escape in the chat (not the composer) goes back one level: from a subagent to what spawned it,
+  // else to the sessions list.
+  const navigation = useRovingFocus("list", {
+    initial: "last",
+    onEscape: () => {
+      if (!agentView) return onBack();
+      setAgentView(backFrom(chat.subagents, agentView, "").to);
+      // The focused row goes with the subagent's view; the log hands focus to the chat's last row.
+      scroller.current?.focus();
+    },
+  });
+  const scroller = navigation.ref;
+  const stuck = useRef(true);
   // What the agent waits on the user for, from its status; ones just answered hide until that catches up.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const waiting = waitingFor(status?.needs, answered);

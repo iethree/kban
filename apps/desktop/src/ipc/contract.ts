@@ -117,8 +117,11 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   "app:openPath": (projectId: string, path: string) => { ok: true } | { ok: false; error: string };
   /** Opens the repository, or a file or folder (as for "app:openPath"), in VS Code. */
   "app:openInVSCode": (projectId: string, path?: string) => { ok: true } | { ok: false; error: string };
-  /** Shows a native context menu at the pointer; returns the id of the item picked, or null. */
-  "app:contextMenu": (items: ContextMenuItem[]) => string | null;
+  /**
+   * Shows a native context menu at the pointer, or at `at` (client pixels in the page, e.g. a row
+   * whose menu was opened from the keyboard); returns the id of the item picked, or null.
+   */
+  "app:contextMenu": (items: ContextMenuItem[], at?: { x: number; y: number }) => string | null;
   /** Asks the user to confirm, in a sheet on the window; true if they did. */
   "app:confirm": (request: ConfirmRequest) => boolean;
   /** What the window shows, so the menu bar can check and enable its items. Fields left out stay as they were. */

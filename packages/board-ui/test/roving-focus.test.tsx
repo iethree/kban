@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { emptyDoc } from "@kban/shared/reducer";
-import { rovingItem, useRovingFocus } from "../src/lib/useRovingFocus";
+import { keyboardMenuAt, rovingItem, useRovingFocus } from "../src/lib/useRovingFocus";
 
 let React: typeof import("react");
 let act: typeof import("react").act;
@@ -114,4 +114,93 @@ test("board arrows follow rows across columns, including short, empty and collap
   key("ArrowDown");
   expect(focused()).toBe("d");
   expect(host.querySelectorAll('[data-roving-item][tabindex="0"]')).toHaveLength(1);
+});
+
+test("Shift+F10 or the menu key opens a row's context menu at the row; text fields keep the keys", () => {
+  const menus: ({ x: number; y: number } | undefined)[] = [];
+  mount(
+    <div onContextMenu={(e) => menus.push(keyboardMenuAt(e))}>
+      <Tabs />
+    </div>,
+  );
+  const first = host.querySelector("button")!;
+  first.focus();
+  expect(key("F10", { shiftKey: true })).toBe(true);
+  expect(key("ContextMenu")).toBe(true);
+  expect(menus).toHaveLength(2);
+  expect(menus.every((at) => typeof at?.x === "number" && typeof at.y === "number")).toBe(true);
+  // A right-click is not a keyboard menu: it opens at the pointer.
+  act(() => void first.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+  expect(menus[2]).toBeUndefined();
+  host.querySelector("textarea")!.focus();
+  expect(key("F10", { shiftKey: true })).toBe(false);
+  expect(menus).toHaveLength(3);
+});
+
+function Log({ onEscape }: { onEscape: () => void }) {
+  const navigation = useRovingFocus("list", { initial: "last", onEscape });
+  return (
+    <div tabIndex={-1} data-testid="log" {...navigation}>
+      <p {...rovingItem}>One</p>
+      <p {...rovingItem}>Two</p>
+      <button type="button">Open file</button>
+      <textarea />
+    </div>
+  );
+}
+
+test("arrows step into the rows from a focused container, and Escape goes back from anywhere but a text field", () => {
+  let escapes = 0;
+  mount(<Log onEscape={() => escapes++} />);
+  const log = host.querySelector<HTMLElement>('[data-testid="log"]')!;
+  log.focus();
+  expect(key("ArrowDown")).toBe(true);
+  expect(document.activeElement?.textContent).toBe("Two");
+  key("ArrowUp");
+  expect(document.activeElement?.textContent).toBe("One");
+  expect(key("Escape")).toBe(true);
+  host.querySelector("button")!.focus();
+  key("Escape");
+  expect(escapes).toBe(2);
+  host.querySelector("textarea")!.focus();
+  expect(key("Escape")).toBe(false);
+  log.focus();
+  expect(key("Escape", { shiftKey: true })).toBe(false);
+  expect(escapes).toBe(2);
+});
+
+test("an open card's priority and size are radio groups: one tab stop on the checked option, arrows pick", async () => {
+  const { CardModal } = await import("../src/CardModal");
+  const column = { id: "todo", name: "To do", cardIds: ["a"] };
+  let card = { id: "a", number: 1, title: "A", description: "", priority: "none", size: "m", assignee: "", createdAt: 0, updatedAt: 0 } as import("@kban/shared/types").Card;
+  const render = () =>
+    act(() =>
+      root.render(
+        <CardModal
+          card={card}
+          column={column}
+          columns={[column]}
+          cards={{ a: card }}
+          onClose={() => {}}
+          dispatch={(op) => {
+            if (op.type === "updateCard") card = { ...card, ...op.patch };
+          }}
+        />,
+      ),
+    );
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  render();
+  const group = (label: string) => [...host.querySelectorAll<HTMLElement>(`[role="radiogroup"][aria-label="${label}"] [role="radio"]`)];
+  const stops = (label: string) => group(label).filter((r) => r.tabIndex === 0);
+  expect(stops("Size").map((r) => r.getAttribute("aria-label"))).toEqual(["M"]);
+  expect(stops("Priority")).toHaveLength(1);
+  expect(stops("Priority")[0]!.getAttribute("aria-checked")).toBe("true");
+  stops("Size")[0]!.focus();
+  key("ArrowRight");
+  render();
+  expect(card.size).toBe("l");
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("L");
+  expect(stops("Size").map((r) => r.getAttribute("aria-label"))).toEqual(["L"]);
 });

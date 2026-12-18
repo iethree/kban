@@ -2435,6 +2435,12 @@ button.gh-card:hover {
   color: var(--text-2);
 }
 
+/* The select draws no outline of its own; reached from the keyboard, the pill shows the ring. */
+.model-picker-field:has(select:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
 .model-picker-field select {
   max-width: 180px;
   padding: 1px 0;
