@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { loadCommands } from "../src/renderer/commands";
+import { loadCommands, saveCommands } from "../src/renderer/commands";
 
 let React: typeof import("react");
 let act: typeof import("react").act;
@@ -90,4 +90,41 @@ test("organizing and editing prompts through the menu never runs a command", asy
   expect(library.commands[0]).toMatchObject({ name: "Open PR", folderId: library.folders[0]!.id, prompt: "Create a draft PR" });
   expect(calls).toEqual(["app:contextMenu", "app:contextMenu"]);
   act(() => root.unmount());
+});
+
+test("arrows visit commands and enter, leave and toggle folders without sending prompts", () => {
+  const calls: string[] = [];
+  Object.assign(window, { kban: { invoke: async (channel: string) => calls.push(channel) } });
+  const command = (id: string, folderId: string | null) => ({ id, name: id, prompt: id, folderId, starred: false });
+  saveCommands(localStorage, {
+    folders: [{ id: "git", name: "Git" }],
+    commands: [command("Review", null), command("Publish", "git")],
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(<CommandsPane projectId="p" disabled={false} onFocus={() => {}} />));
+  const key = (key: string) => act(() => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  const first = host.querySelector<HTMLButtonElement>(".cmd-run")!;
+  const folder = host.querySelector<HTMLButtonElement>(".cmd-folder")!;
+  first.focus();
+  key("ArrowDown");
+  expect(document.activeElement).toBe(folder);
+  key("ArrowRight");
+  expect(document.activeElement).toBe(host.querySelector(".cmd-children .cmd-run")!);
+  key("ArrowLeft");
+  expect(document.activeElement).toBe(folder);
+  key("ArrowLeft");
+  expect(folder.getAttribute("aria-expanded")).toBe("false");
+  key("ArrowDown");
+  expect(document.activeElement).toBe(folder);
+  key("ArrowRight");
+  expect(folder.getAttribute("aria-expanded")).toBe("true");
+  key("ArrowUp");
+  expect(document.activeElement).toBe(first);
+  expect(calls).toEqual([]);
+  act(() => root.unmount());
+  host.remove();
 });

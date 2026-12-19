@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Trash2, X } from "lucide-react";
 import { LIMITS, PRIORITIES, SIZES, type Card, type CardFields, type Column, type Op } from "@kban/shared/types";
 import { useReadOnly } from "./lib/readonly";
+import { rovingItem, useRovingFocus } from "./lib/useRovingFocus";
 import { useRemoteDraft } from "./lib/useRemoteDraft";
 import { AssigneeInput } from "./AssigneeInput";
 import { CardComments } from "./Comments";
@@ -105,9 +106,10 @@ export function CardModal({
 
             <div className="side-field">
               <span className="side-label">Priority</span>
-              <div className="segmented segmented-priority" role="radiogroup" aria-label="Priority">
+              <RadioGroup className="segmented segmented-priority" label="Priority">
                 {PRIORITIES.map((p) => (
                   <button
+                    {...rovingItem}
                     key={p}
                     type="button"
                     role="radio"
@@ -121,7 +123,7 @@ export function CardModal({
                     <PriorityIcon priority={p} />
                   </button>
                 ))}
-              </div>
+              </RadioGroup>
             </div>
 
             <div className="side-field">
@@ -159,9 +161,10 @@ export function CardModal({
 
             <div className="side-field">
               <span className="side-label">Size</span>
-              <div className="segmented segmented-size" role="radiogroup" aria-label="Size">
+              <RadioGroup className="segmented segmented-size" label="Size">
                 {SIZES.map((s) => (
                   <button
+                    {...rovingItem}
                     key={s}
                     type="button"
                     role="radio"
@@ -175,7 +178,7 @@ export function CardModal({
                     {s === "none" ? "–" : s.toUpperCase()}
                   </button>
                 ))}
-              </div>
+              </RadioGroup>
             </div>
 
             <div className="side-footer">
@@ -204,5 +207,15 @@ export function CardModal({
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** A row of radio buttons: one tab stop, on the checked one; arrows pick the next or previous. */
+function RadioGroup({ className, label, children }: { className: string; label: string; children: ReactNode }) {
+  const navigation = useRovingFocus("horizontal", { activate: true, initial: '[aria-checked="true"]' });
+  return (
+    <div {...navigation} className={className} role="radiogroup" aria-label={label}>
+      {children}
+    </div>
   );
 }

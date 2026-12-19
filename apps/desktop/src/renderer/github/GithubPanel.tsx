@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitMerge, GitPullRequest, GitPullRequestDraft, RefreshCw } from "lucide-react";
+import { rovingItem, useRovingFocus } from "@kban/board-ui/lib/useRovingFocus";
 import { timeAgo } from "@kban/board-ui/ui";
 import type { DesktopProject } from "../../ipc/contract";
 import { PULLS_PAGE, type ChecksSummary, type GithubResult, type PullRequest, type PullState } from "../../ipc/github";
@@ -29,6 +30,8 @@ export function GithubPanel({
   cardFor: (number: number) => { id: string; title: string } | null;
   onOpenCard: (cardId: string) => void;
 }) {
+  const filters = useRovingFocus("horizontal", { activate: true });
+  const pulls = useRovingFocus();
   const [tab, setTab] = useState<PullState>("open");
   const [limits, setLimits] = useState<Record<PullState, number>>({ open: PULLS_PAGE, merged: PULLS_PAGE });
   const [results, setResults] = useState<Partial<Record<PullState, GithubResult>>>({});
@@ -81,11 +84,12 @@ export function GithubPanel({
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load(true)} disabled={loading} title="Ask GitHub again">
           <RefreshCw size={14} className={loading ? "gh-spin" : undefined} />
         </button>
-        <div className="gh-segmented" role="radiogroup" aria-label="Which pull requests">
+        <div {...filters} className="gh-segmented" role="radiogroup" aria-label="Which pull requests">
           {TABS.map((t) => (
             <button
               key={t.state}
               type="button"
+              {...rovingItem}
               role="radio"
               aria-checked={tab === t.state}
               className="gh-segmented-item"
@@ -97,7 +101,7 @@ export function GithubPanel({
           ))}
         </div>
       </header>
-      <div className="gh-body">
+      <div {...pulls} tabIndex={-1} className="gh-body">
         {!result ? (
           <p className="gh-note">Asking GitHub…</p>
         ) : !result.ok ? (
@@ -165,7 +169,7 @@ function PullRow({ pull, card, onOpenCard }: { pull: PullRequest; card: { id: st
         {merged ? <GitMerge size={15} /> : pull.isDraft ? <GitPullRequestDraft size={15} /> : <GitPullRequest size={15} />}
       </span>
       <div className="gh-pull-main">
-        <a className="gh-pull-title" href={pull.url} target="_blank" rel="noreferrer" title="Open on GitHub">
+        <a {...rovingItem} className="gh-pull-title" href={pull.url} target="_blank" rel="noreferrer" title="Open on GitHub">
           {pull.title || "Untitled"} <span className="gh-pull-number">#{pull.number}</span>
         </a>
         <div className="gh-pull-meta">

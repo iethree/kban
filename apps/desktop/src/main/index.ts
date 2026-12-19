@@ -198,14 +198,18 @@ app.whenReady().then(async () => {
   handle("app:checkForUpdates", () => void checkForUpdates({ manual: true }));
   // The window the user is working in: the one a renderer's menu or question belongs to.
   const activeWindow = () => BrowserWindow.getFocusedWindow() ?? mainWindow;
-  handle("app:contextMenu", (items) => {
+  handle("app:contextMenu", (items, at) => {
     const win = activeWindow();
     if (!win) return null;
     return new Promise<string | null>((done) => {
       let picked: string | null = null;
       const menu = Menu.buildFromTemplate(contextMenuTemplate(items, (id) => ((picked = id), done(id))));
+      // Opened from the keyboard: at the row, in window points, not wherever the pointer is.
+      const zoom = win.webContents.getZoomFactor();
+      const position =
+        at && Number.isFinite(at.x) && Number.isFinite(at.y) ? { x: Math.round(at.x * zoom), y: Math.round(at.y * zoom) } : {};
       // Electron calls the item's click before the close callback, but leave a moment to be sure.
-      menu.popup({ window: win, callback: () => setTimeout(() => done(picked), 0) });
+      menu.popup({ window: win, ...position, callback: () => setTimeout(() => done(picked), 0) });
     });
   });
   handle("app:confirm", async (request) => {

@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, ChevronsLeftRight, ChevronsRightLeft, Ellipsis, 
 import { COLUMN_ICONS, COLUMN_ICON_LABEL, columnIcon } from "@kban/shared/column-icons";
 import { LIMITS, type Card, type Column, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
+import { rovingItem } from "./lib/useRovingFocus";
 import { useReadOnly } from "./lib/readonly";
 import { useConfirm } from "./platform";
 import { SortableCard } from "./Card";
@@ -59,10 +60,11 @@ export const BoardColumn = memo(function BoardColumn({
 
   if (collapsed) {
     return (
-      <section ref={setNodeRef} className={`column is-collapsed${isOver ? " is-over" : ""}`} aria-label={name} data-column-id={column.id}>
+      <section ref={setNodeRef} className={`column is-collapsed${isOver ? " is-over" : ""}`} aria-label={name} data-column-id={column.id} data-roving-group>
         <button
           type="button"
           ref={toggleRef}
+          {...rovingItem}
           className="column-expand"
           aria-expanded={false}
           title={`Expand ${name}`}
@@ -78,7 +80,7 @@ export const BoardColumn = memo(function BoardColumn({
   }
 
   return (
-    <section ref={setNodeRef} className={`column${isOver ? " is-over" : ""}`} aria-label={name} data-column-id={column.id}>
+    <section ref={setNodeRef} className={`column${isOver ? " is-over" : ""}`} aria-label={name} data-column-id={column.id} data-roving-group>
       <header className="column-header">
         {readOnly ? (
           <span className="column-icon-btn is-static" title={COLUMN_ICON_LABEL[columnIcon(column)]}>
@@ -111,6 +113,7 @@ export const BoardColumn = memo(function BoardColumn({
           <button
             type="button"
             ref={toggleRef}
+            {...rovingItem}
             className="icon-btn column-collapse"
             aria-expanded
             aria-label={`Collapse ${name}`}

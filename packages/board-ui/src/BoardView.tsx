@@ -3,6 +3,7 @@ import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { Plus } from "lucide-react";
 import { LIMITS, type Doc, type Op } from "@kban/shared/types";
 import { newId } from "@kban/shared/validate";
+import { useRovingFocus } from "./lib/useRovingFocus";
 import { useCollapsed } from "./lib/collapsed";
 import { useReadOnly } from "./lib/readonly";
 import { DROP_ANIMATION, useCardDnd } from "./lib/useCardDnd";
@@ -21,13 +22,14 @@ export function BoardView({
   onOpenCard: (id: string) => void;
 }) {
   const { items, activeCard, contextProps } = useCardDnd(doc, dispatch);
+  const navigation = useRovingFocus("columns", { disabled: !!activeCard, initial: "[data-card-id]" });
   const readOnly = useReadOnly();
   // Which columns are collapsed, remembered per project in this browser (not shared on the board).
   const [collapsed, toggleCollapsed] = useCollapsed(`kanban.collapsedColumns.${projectId}`);
 
   return (
     <DndContext {...contextProps}>
-      <div className="board">
+      <div className="board" {...navigation}>
         {doc.columns.map((column, i) => (
           <BoardColumn
             key={column.id}
