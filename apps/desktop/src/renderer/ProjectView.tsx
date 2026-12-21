@@ -392,7 +392,7 @@ export function ProjectView({
         </div>
           ),
         },
-        panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} /> },
+        panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} supervisor /> },
         panes.terminal && {
           ...PANE_SIZES.terminal,
           node: <TerminalPanel key={project.id} project={project} />,

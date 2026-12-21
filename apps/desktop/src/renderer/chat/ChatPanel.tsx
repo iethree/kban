@@ -64,6 +64,7 @@ export function ChatPanel({
   onClose,
   title = "Agents",
   placeholder = "Ask an agent to do something in this repository…",
+  supervisor = false,
 }: {
   project: DesktopProject;
   /** A session to show, e.g. one just started from a card. A new object each time, so the same id can be shown again. */
@@ -72,6 +73,11 @@ export function ChatPanel({
   onClose?: () => void;
   title?: string;
   placeholder?: string;
+  /**
+   * The project has a supervisor: its row is pinned first, and until its session exists the row
+   * offers to start it, so the project never looks as if it has none. Off for the Director's chat.
+   */
+  supervisor?: boolean;
 }) {
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
@@ -143,6 +149,15 @@ export function ChatPanel({
     setSelected(id);
   };
 
+  // Plays the project's supervisor, as the header's play button does, then opens its chat.
+  const startSupervisor = async () => {
+    setError(null);
+    const result = await kban.invoke("supervisor:play", project.id);
+    if (!result.ok) return setError(result.error);
+    await reload();
+    if (result.state.sessionId) openSession(result.state.sessionId);
+  };
+
   return (
     <aside className={session ? "chat" : "chat is-list"} aria-label="Agent chat">
       <header className="chat-header">
@@ -187,7 +202,12 @@ export function ChatPanel({
         />
       ) : (
         <>
-          <SessionList sessions={sessions} subagents={subagents} onOpen={openSession} />
+          <SessionList
+            sessions={sessions}
+            subagents={subagents}
+            onOpen={openSession}
+            {...(supervisor && { onStartSupervisor: startSupervisor })}
+          />
           <div className="chat-controls">
             <ModelPicker value={choice} inherited={defaults} onChange={(patch) => setChoice((c) => ({ ...c, ...patch }))} />
           </div>
@@ -203,19 +223,44 @@ const SESSIONS_WITH_SUBAGENTS = 40;
 /** How many of a session's subagents the sessions list shows under it; the session's chat has them all. */
 const SUBAGENTS_LISTED = 4;
 
-function SessionList({
+export function SessionList({
   sessions,
   subagents,
   onOpen,
+  onStartSupervisor,
 }: {
   sessions: SessionRecord[];
   subagents: Record<string, Subagent[]>;
   onOpen: (id: string, agent?: string | null) => void;
+  /** Given for a project, which always has a supervisor: until its session exists, its row starts it. */
+  onStartSupervisor?: () => Promise<void>;
 }) {
   const statuses = useAgentStatuses();
-  if (!sessions.length) return <p className="chat-empty">No agent sessions yet. Start one below.</p>;
+  const [starting, setStarting] = useState(false);
+  const missing = !!onStartSupervisor && !sessions.some((s) => s.role === "supervisor");
+  if (!sessions.length && !missing) return <p className="chat-empty">No agent sessions yet. Start one below.</p>;
+  const start = async () => {
+    setStarting(true);
+    try {
+      await onStartSupervisor?.();
+    } finally {
+      setStarting(false);
+    }
+  };
   return (
     <ul className="chat-sessions">
+      {missing && (
+        <li className="is-supervisor is-not-started">
+          <button type="button" disabled={starting} onClick={() => void start()} title="Start the supervisor: it works through the board">
+            <span className="chat-session-role">
+              <Radar size={12} aria-hidden />
+              Supervisor
+            </span>
+            <span className="chat-session-title">{starting ? "Starting…" : "Not started. Click to start it."}</span>
+            <span className="chat-session-meta">It works through the board, starting workers on cards.</span>
+          </button>
+        </li>
+      )}
       {supervisorFirst(sessions).map((s) => {
         const status = statuses.get(s.id);
         return (
