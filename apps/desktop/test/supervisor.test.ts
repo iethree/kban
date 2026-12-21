@@ -22,6 +22,7 @@ import {
   type SupervisorToolHandlers,
 } from "../src/main/agents/supervisor";
 import { DEFAULT_PROJECT_SETTINGS } from "../src/main/settings";
+import { codexModel } from "../src/ipc/models";
 import { makeRepo, sh } from "./git-repo";
 
 const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -96,7 +97,18 @@ function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
   migrate(db);
   const sessions = new SessionStore(db);
   const fake = fakeQuery();
-  const runtime = new AgentRuntime({ query: fake.query, store: sessions, claudeExecutable: () => "/usr/local/bin/claude", clientApp: "test" });
+  // Codex sessions run on the same fake; `codexCalls` records which queries went to Codex.
+  const codexCalls: Options[] = [];
+  const runtime = new AgentRuntime({
+    query: fake.query,
+    store: sessions,
+    claudeExecutable: () => "/usr/local/bin/claude",
+    codex: {
+      executable: () => "/usr/local/bin/codex",
+      query: (params) => (codexCalls.push(params.options), fake.query({ prompt: params.prompt, options: params.options })),
+    },
+    clientApp: "test",
+  });
   const b = board();
   const repo = makeRepo();
   const project = (id: string) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath: repo, hasKey: false, url: "" } : null);
@@ -134,7 +146,7 @@ function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
   });
   const supervisorCall = () => fake.calls.find((c) => Object.keys(c.options.mcpServers ?? {}).includes("kban_supervisor"))!;
   const setSettings = (patch: Partial<typeof settings>) => (settings = { ...settings, ...patch });
-  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, setSettings, repo, ...fake };
+  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, setSettings, repo, codexCalls, ...fake };
 }
 
 test("play starts a supervisor with all of Claude Code's tools and its board tools", async () => {
@@ -649,4 +661,36 @@ test("the supervisor's prompt describes its card tools and their limits", () => 
   expect(rules).not.toContain("You never rebase");
   expect(rules).toContain("A card's description holds only the task's requirements. Put notes, answers, decisions and outcomes in card_comment");
   expect(SUPERVISOR_TOOL_NAMES).toEqual(expect.arrayContaining(["mcp__kban_supervisor__card_create", "mcp__kban_supervisor__card_update", "mcp__kban_supervisor__card_comment"]));
+});
+
+// A supervisor that claimed cards and implemented them in its own session left no worker session:
+// the cards had nothing to open and the Agents pane showed none of their work (#165).
+test("the supervisor's prompt sends card work to workers, keeping small jobs its own", () => {
+  const rules = supervisorRules(DEFAULT_PROJECT_SETTINGS);
+  expect(rules).toContain("Implementing a card is a worker's job: code changes, tests, anything beyond a trivial fix. Start a worker on it with spawn_worker");
+  expect(rules).toContain("card_claim only holds a card, so nobody else takes it. It isn't a way to take a card on yourself");
+  expect(rules).toContain("Move a card to in progress or done for your own work only in those small cases");
+  expect(rules).toContain("then start a worker on each with spawn_worker");
+  // The latitude for tiny jobs stays.
+  expect(rules).toContain("When delegating costs more than the task itself (a simple rebase, opening a pull request, rerunning CI, a one-line fix, a quick question about the code), do it yourself");
+  // Worded for either CLI: Codex supervisors get the same rules.
+  expect(rules).not.toContain("Claude Code");
+});
+
+test("a supervisor on Codex gets the same rules as one on Claude Code", async () => {
+  const claude = setup();
+  claude.supervisor.play("p1");
+  await settle();
+  expect(claude.codexCalls).toEqual([]);
+  const claudeRules = (claude.supervisorCall().options.systemPrompt as { append: string }).append;
+
+  const codex = setup({ ...DEFAULT_PROJECT_SETTINGS, model: codexModel("gpt-6") });
+  const state = codex.supervisor.play("p1");
+  await settle();
+  expect(codex.sessions.get(state.sessionId!)).toMatchObject({ role: "supervisor", provider: "codex" });
+  expect(codex.codexCalls).toHaveLength(1);
+  const codexRules = (codex.codexCalls[0]!.systemPrompt as { append: string }).append;
+  expect(codexRules).toBe(claudeRules);
+  expect(codexRules).toContain("Start a worker on it with spawn_worker");
+  expect(Object.keys(codex.codexCalls[0]!.mcpServers ?? {})).toEqual(["kban_supervisor"]);
 });
