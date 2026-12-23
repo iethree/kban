@@ -126,3 +126,98 @@ test("a session that isn't working (finished, or waiting for the user) shows no 
   expect(host.querySelector(".chat-working")).toBeNull();
   expect(host.querySelector(".run-eq")).toBeNull();
 });
+
+test("arrows follow sessions and messages, leave composer keys alone and restore the opened session on return", async () => {
+  const { ChatPanel } = await import("../src/renderer/chat/ChatPanel");
+  Object.assign(window, { kban: {
+    on: () => () => {},
+    invoke: async (channel: string) => {
+      switch (channel) {
+        case "agents:list":
+          return ["first", "second"].map((id) => ({ id, title: id, state: "idle", updatedAt: 1 }));
+        case "agents:history":
+          return [
+            { type: "user", uuid: "u", message: { content: "Question" } },
+            { type: "assistant", uuid: "a", message: { content: [{ type: "text", text: "Answer" }] } },
+          ];
+        case "agents:subagents": return {};
+        case "agents:statuses": return [];
+        case "settings:get": return { app: {}, projects: [] };
+        default: throw new Error(channel);
+      }
+    },
+  } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const project = { id: "p", title: "Kban", repoPath: "/repo", origin: "", url: "", hasKey: true };
+  await act(async () => root.render(<ChatPanel project={project} />));
+  const key = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  host.querySelector<HTMLButtonElement>(".chat-sessions button")!.focus();
+  key("ArrowDown");
+  expect(document.activeElement?.textContent).toContain("second");
+  await act(async () => (document.activeElement as HTMLElement).click());
+  expect(document.activeElement?.textContent).toContain("Answer");
+  key("ArrowUp");
+  expect(document.activeElement?.textContent).toBe("Question");
+  const input = host.querySelector("textarea")!;
+  input.focus();
+  expect(key("ArrowUp")).toBe(true);
+  expect(document.activeElement).toBe(input);
+  click(host.querySelector('[aria-label="All sessions"]'));
+  expect(document.activeElement?.textContent).toContain("second");
+  act(() => root.unmount());
+});
+
+test("agents panel: Shift+F10 opens a session's actions at its row, Escape returns from the chat, New chat goes to the composer", async () => {
+  const { ChatPanel } = await import("../src/renderer/chat/ChatPanel");
+  const menus: unknown[][] = [];
+  Object.assign(window, { kban: {
+    on: () => () => {},
+    invoke: async (channel: string, ...args: unknown[]) => {
+      switch (channel) {
+        case "agents:list":
+          return ["first", "second"].map((id) => ({ id, title: id, state: "idle", updatedAt: 1 }));
+        case "agents:history":
+          return [{ type: "user", uuid: "u", message: { content: "Question" } }];
+        case "agents:subagents": return {};
+        case "agents:statuses": return [];
+        case "settings:get": return { app: {}, projects: [] };
+        case "app:contextMenu":
+          menus.push(args);
+          return null;
+        default: throw new Error(channel);
+      }
+    },
+  } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const project = { id: "p", title: "Kban", repoPath: "/repo", origin: "", url: "", hasKey: true };
+  await act(async () => root.render(<ChatPanel project={project} />));
+  const key = (key: string, init: KeyboardEventInit = {}) =>
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+  const second = host.querySelector<HTMLButtonElement>('[data-session-id="second"]')!;
+  second.focus();
+  await act(async () => void key("F10", { shiftKey: true }));
+  expect(menus).toHaveLength(1);
+  const [items, at] = menus[0]!;
+  expect((items as { label: string }[]).map((i) => i.label)).toContain("Open");
+  expect(at).toEqual({ x: expect.any(Number), y: expect.any(Number) });
+
+  await act(async () => second.click());
+  expect(document.activeElement?.textContent).toBe("Question");
+  // Escape in the composer is the composer's.
+  host.querySelector("textarea")!.focus();
+  expect(key("Escape")).toBe(true);
+  expect(host.querySelector('[aria-label="All sessions"]')).not.toBeNull();
+  host.querySelector<HTMLElement>(".chat-user")!.focus();
+  await act(async () => void key("Escape"));
+  expect(document.activeElement?.getAttribute("data-session-id")).toBe("second");
+
+  // The list was drawn anew on the way back.
+  await act(async () => host.querySelector<HTMLElement>('[data-session-id="second"]')!.click());
+  click(host.querySelector('[aria-label="New chat"]'));
+  expect(document.activeElement).toBe(host.querySelector(".chat-composer textarea"));
+  act(() => root.unmount());
+});

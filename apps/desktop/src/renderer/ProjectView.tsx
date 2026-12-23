@@ -103,7 +103,8 @@ export function ProjectView({
     afterRender(() => {
       const el = document.querySelector<HTMLElement>(`.desk-layout-pane[data-pane="${pane}"]`);
       const input = el?.querySelector<HTMLTextAreaElement>(".terminal-tab-panel.is-active textarea, .chat-composer textarea");
-      (input ?? el)?.focus();
+      const row = el?.querySelector<HTMLElement>('[data-roving-item][tabindex="0"]:not([role="radio"])');
+      (input ?? row ?? el?.querySelector<HTMLElement>(".code-tree, .gh-body") ?? el)?.focus();
     });
   };
   // Where the panes sit, shown or not: columns, and panes stacked in them.
@@ -137,8 +138,18 @@ export function ProjectView({
   // Opening a card with an agent attached also shows that agent's session in the chat pane.
   const docRef = useRef(doc);
   docRef.current = doc;
+  // Enter opens a contained dialog. When it unmounts, continue at the same card
+  // unless focus has already moved to another pane.
+  const cardTrigger = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (openCardId) return;
+    if (document.activeElement === document.body) cardTrigger.current?.focus();
+    cardTrigger.current = null;
+  }, [openCardId]);
   const openCard = useCallback(
     (id: string) => {
+      const trigger = document.activeElement;
+      cardTrigger.current = trigger instanceof HTMLElement && trigger.dataset.cardId === id ? trigger : null;
       setOpenCardId(id);
       const card = docRef.current?.cards[id];
       if (!card?.run) return;

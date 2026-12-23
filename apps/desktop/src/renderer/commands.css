@@ -69,7 +69,8 @@
   border-radius: var(--radius);
 }
 
-.cmd-run:disabled {
+.cmd-run[aria-disabled="true"] {
+  cursor: default;
   opacity: 0.6;
 }
 

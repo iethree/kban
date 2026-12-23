@@ -1,5 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, Ellipsis, FolderPlus, Plus, Star } from "lucide-react";
+import { rovingItem, useRovingFocus } from "@kban/board-ui/lib/useRovingFocus";
 import { useRunCommand } from "./useRunCommand";
 import { loadCommands, removeFolder, saveCommands, swap, type Command, type Folder, type Library } from "./commands";
 import { confirmAction, popupMenu } from "./menus";
@@ -18,6 +19,7 @@ export function CommandsPane({ projectId, disabled, onFocus }: {
   disabled: boolean;
   onFocus: (id: string) => void;
 }) {
+  const navigation = useRovingFocus<HTMLElement>("tree");
   const [library, setLibrary] = useState(() => loadCommands(localStorage));
   const { folders, commands } = library;
   const [draft, setDraft] = useState<Command | Folder | null>(null);
@@ -83,11 +85,15 @@ export function CommandsPane({ projectId, disabled, onFocus }: {
   const rows = (folderId: string | null) => {
     const items = visible.filter((c) => c.folderId === folderId);
     if (!items.length && folderId) {
-      return <button className="btn btn-sm btn-ghost" onClick={() => setDraft(newCommand(folderId))}><Plus size={13} /> Add command</button>;
+      return <button {...rovingItem} className="btn btn-sm btn-ghost" onClick={() => setDraft(newCommand(folderId))}><Plus size={13} /> Add command</button>;
     }
     return items.map((c) => (
       <div className="cmd-row" key={c.id} onContextMenu={(event) => menu(event, c, items)}>
-        <button className="cmd-run" disabled={disabled || sending} title={c.prompt} onClick={() => { setSent(""); void run(projectId, c); }}>
+        <button {...rovingItem} className="cmd-run" aria-disabled={disabled || sending} title={c.prompt} onClick={() => {
+          if (disabled || sending) return;
+          setSent("");
+          void run(projectId, c);
+        }}>
           <strong>{c.name}</strong>
           <span>{c.prompt}</span>
         </button>
@@ -103,7 +109,7 @@ export function CommandsPane({ projectId, disabled, onFocus }: {
   };
 
   return (
-    <aside className="cmd-pane" aria-label="Commands">
+    <aside {...navigation} className="cmd-pane" aria-label="Commands">
       {error && <p className="form-error" role="alert">{error}</p>}
       {draft ? (
         <form className="cmd-form" onKeyDown={(e) => { if (e.key === "Escape") setDraft(null); }} onSubmit={(event) => {
@@ -156,9 +162,9 @@ export function CommandsPane({ projectId, disabled, onFocus }: {
           const open = !closed.includes(f.id);
           const Chevron = open ? ChevronDown : ChevronRight;
           return (
-            <section key={f.id}>
+            <section key={f.id} data-roving-group>
               <div className="cmd-row" onContextMenu={(event) => menu(event, f, groups)}>
-                <button className="cmd-folder" aria-expanded={open} onClick={() => setClosed(open ? [...closed, f.id] : closed.filter((id) => id !== f.id))}>
+                <button {...rovingItem} className="cmd-folder" aria-expanded={open} onClick={() => setClosed(open ? [...closed, f.id] : closed.filter((id) => id !== f.id))}>
                   <Chevron size={14} /><strong>{f.name}</strong>
                 </button>
                 <button className="btn btn-sm btn-ghost" title={`Options for ${f.name}`} onClick={(event) => menu(event, f, groups)}><Ellipsis size={15} /></button>

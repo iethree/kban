@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, ExternalLink, FileCode, Folder, FolderOpen, RefreshCw } from "lucide-react";
+import { rovingItem, useRovingFocus } from "@kban/board-ui/lib/useRovingFocus";
 import type { DesktopProject } from "../../ipc/contract";
 import type { FileEntry, FilePreview } from "../../ipc/files";
 import { kban } from "../bridge";
@@ -14,6 +15,7 @@ type Shown = { status: "loading"; path: string } | { status: "error"; path: stri
 
 /** The project's repository, read-only: a file tree and the file picked in it. */
 export function CodePanel({ project }: { project: DesktopProject }) {
+  const navigation = useRovingFocus<HTMLElement>("tree");
   const [listings, setListings] = useState<Record<string, Listing>>({});
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]));
   const [shown, setShown] = useState<Shown | null>(null);
@@ -77,8 +79,9 @@ export function CodePanel({ project }: { project: DesktopProject }) {
         {listing.entries.map((entry) => {
           const open = entry.kind === "dir" && expanded.has(entry.path);
           return (
-            <li key={entry.path}>
+            <li key={entry.path} data-roving-group={entry.kind === "dir" || undefined}>
               <button
+                {...rovingItem}
                 type="button"
                 className={`code-tree-item${entry.path === selected ? " is-selected" : ""}`}
                 style={{ paddingLeft: indent(depth) }}
@@ -122,7 +125,7 @@ export function CodePanel({ project }: { project: DesktopProject }) {
         </button>
       </header>
       <div className="code-body">
-        <nav className="code-tree" aria-label="Files">
+        <nav {...navigation} tabIndex={-1} className="code-tree" aria-label="Files">
           {renderDir("", 0)}
         </nav>
         <section className="code-view" aria-label={selected ? `File ${selected}` : "File"}>
