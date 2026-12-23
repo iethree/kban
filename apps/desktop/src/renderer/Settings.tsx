@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Compass, FolderGit2, GitBranch, Palette, SquareTerminal, TriangleAlert, UserRound } from "lucide-react";
+import { Bell, Compass, FolderGit2, GitBranch, Palette, SquareTerminal, TriangleAlert, UserRound } from "lucide-react";
 import { PROJECT_COLORS, faviconUrl } from "@kban/shared/colors";
-import { DIRECTOR_PROJECT_ID, type AppSettingsView, type DesktopProject, type PermissionMode, type ProjectSettings } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type AppSettingsView, type DesktopProject, type NotificationSettings, type PermissionMode, type ProjectSettings } from "../ipc/contract";
 import { NO_CHOICE, type ModelChoice, type Provider } from "../ipc/models";
 import { kban } from "./bridge";
 import { ModelPicker } from "./chat/ModelPicker";
@@ -65,6 +65,14 @@ export function SettingsApp() {
           </button>
           <button
             type="button"
+            className={`desk-project${section === "notifications" ? " is-active" : ""}`}
+            onClick={() => setSection("notifications")}
+          >
+            <Bell size={15} strokeWidth={1.75} />
+            <span>Notifications</span>
+          </button>
+          <button
+            type="button"
             className={`desk-project${section === DIRECTOR_PROJECT_ID ? " is-active" : ""}`}
             onClick={() => setSection(DIRECTOR_PROJECT_ID)}
           >
@@ -113,6 +121,8 @@ export function SettingsApp() {
             <YouSettings userName={data.app.userName} />
           ) : section === "appearance" ? (
             <Appearance iconColor={data.app.iconColor} />
+          ) : section === "notifications" ? (
+            <NotificationsSettings notifications={data.app.notifications} />
           ) : (
             <SignIn app={data.app} />
           ))}
@@ -254,6 +264,41 @@ function YouSettings({ userName }: { userName: string }) {
         placeholder="Your name"
         onCommit={(name) => void kban.invoke("settings:setUserName", name)}
       />
+    </section>
+  );
+}
+
+const NOTIFICATION_TRIGGERS: { key: keyof NotificationSettings; label: string; detail: string }[] = [
+  { key: "question", label: "An agent needs you", detail: "It asked a question, wants to use a tool, or stopped at a limit." },
+  { key: "cardStarted", label: "A card starts", detail: "A card moves into the in-progress column." },
+  { key: "cardFinished", label: "A card finishes", detail: "A card moves into the done column." },
+  { key: "allFinished", label: "All cards finish", detail: "The last card in to-do or in progress moves to done. It lists the cards finished, in place of \"A card finishes\"." },
+];
+
+export function NotificationsSettings({ notifications }: { notifications: NotificationSettings }) {
+  const [value, setValue] = useState(notifications);
+  useEffect(() => setValue(notifications), [notifications]);
+  const toggle = async (key: keyof NotificationSettings, on: boolean) => {
+    setValue((v) => ({ ...v, [key]: on }));
+    setValue(await kban.invoke("settings:setNotifications", { [key]: on }));
+  };
+
+  return (
+    <section className="settings-pane">
+      <h1>Notifications</h1>
+      <p className="settings-intro">
+        macOS notifications, while you're not using kban. Each one names the project and the card or cards it's about; click one to
+        open it.
+      </p>
+      {NOTIFICATION_TRIGGERS.map((t) => (
+        <label key={t.key} className="settings-row settings-check">
+          <span>
+            <strong>{t.label}</strong>
+            <span className="settings-detail">{t.detail}</span>
+          </span>
+          <input type="checkbox" aria-label={t.label} checked={value[t.key]} onChange={(e) => void toggle(t.key, e.target.checked)} />
+        </label>
+      ))}
     </section>
   );
 }

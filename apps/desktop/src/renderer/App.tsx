@@ -32,6 +32,8 @@ export function App() {
   useRestoreWorkspace(projects, selected, overview, setOverview);
   // Set when the all-projects board opens a project on a session that needs the user.
   const [focusSession, setFocusSession] = useState<{ id: string } | null>(null);
+  // Set when a notification about a card opens its project.
+  const [focusCard, setFocusCard] = useState<{ id: string } | null>(null);
   const commentName = useDesktopCommentName();
 
   const reload = useCallback(async () => {
@@ -76,6 +78,7 @@ export function App() {
     setOverview(false);
     setView({ kind: "board" });
     setFocusSession(sessionId ? { id: sessionId } : null);
+    setFocusCard(null);
   }, []);
 
   // Board components link with web paths (/p/<slug>/<id>/docs/…); here those become views.
@@ -161,6 +164,15 @@ export function App() {
     [select],
   );
   useEffect(() => kban.on("app:focusSession", showSession), [showSession]);
+  // A click on a notification about a card: show its project, and open the card.
+  useEffect(
+    () =>
+      kban.on("app:focusCard", ({ projectId, cardId }) => {
+        select(projectId);
+        if (cardId) setFocusCard({ id: cardId });
+      }),
+    [select],
+  );
   // Files dropped into a card go through the main process, which has the project's key.
   const upload = useMemo<MediaUploader | null>(
     () =>
@@ -214,7 +226,7 @@ export function App() {
           <PlatformProvider value={platform}>
             <MediaUploadContext.Provider value={upload}>
               <CommentNameContext.Provider value={commentName}>
-                <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} palette={palette} />
+                <ProjectView project={project} view={view} onView={setView} focusSession={focusSession} focusCard={focusCard} palette={palette} />
               </CommentNameContext.Provider>
             </MediaUploadContext.Provider>
           </PlatformProvider>

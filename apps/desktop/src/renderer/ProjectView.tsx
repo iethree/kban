@@ -72,6 +72,7 @@ export function ProjectView({
   onView,
   palette,
   focusSession: focusFromApp = null,
+  focusCard = null,
 }: {
   project: DesktopProject;
   view: ProjectViewKind;
@@ -79,6 +80,8 @@ export function ProjectView({
   palette: PaletteProps | null;
   /** A session to show in the chat panel, e.g. one the all-projects board opened. */
   focusSession?: { id: string } | null;
+  /** A card to open, e.g. one a notification was about. Opened once the board has it. */
+  focusCard?: { id: string } | null;
 }) {
   const { doc, status, peers, pendingCount, keyProblem, readOnly, rejected, dispatch, subscribeActivity, setKey } = useBoard(project.id);
   const [openCardId, setOpenCardId] = useState<string | null>(null);
@@ -159,6 +162,14 @@ export function ProjectView({
     },
     [showPane],
   );
+  // Each request opens its card once, when the board has loaded it.
+  const openedFocus = useRef<object | null>(null);
+  const focusCardLoaded = !!(focusCard && doc?.cards[focusCard.id]);
+  useEffect(() => {
+    if (!focusCard || !focusCardLoaded || openedFocus.current === focusCard) return;
+    openedFocus.current = focusCard;
+    openCard(focusCard.id);
+  }, [focusCard, focusCardLoaded, openCard]);
   const cardFor = useCallback((number: number) => {
     const card = Object.values(docRef.current?.cards ?? {}).find((c) => c.number === number);
     return card ? { id: card.id, title: card.title } : null;
@@ -392,7 +403,7 @@ export function ProjectView({
         </div>
           ),
         },
-        panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} /> },
+        panes.chat && { ...PANE_SIZES.chat, node: <ChatPanel project={project} focus={focusSession} supervisor /> },
         panes.terminal && {
           ...PANE_SIZES.terminal,
           node: <TerminalPanel key={project.id} project={project} />,

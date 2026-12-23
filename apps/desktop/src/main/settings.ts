@@ -1,6 +1,6 @@
 import { isColor } from "@kban/shared/colors";
 import { LIMITS } from "@kban/shared/types";
-import { DIRECTOR_PROJECT_ID, type PermissionMode, type ProjectSettings, type Workspace, type WorkspacePanes } from "../ipc/contract";
+import { DIRECTOR_PROJECT_ID, type NotificationSettings, type PermissionMode, type ProjectSettings, type Workspace, type WorkspacePanes } from "../ipc/contract";
 import { DEFAULT_PROVIDERS, NO_CHOICE, normalizeChoice, normalizeEffort, normalizeModel, normalizeProviders, type ModelChoice, type Providers } from "../ipc/models";
 import type { SqlDatabase } from "./db";
 
@@ -55,6 +55,19 @@ export function normalizeProjectSettings(raw: unknown, base: ProjectSettings = D
 /** A name to sign comments with: one trimmed line, no longer than the board accepts. */
 export function normalizeUserName(raw: unknown): string {
   return typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, LIMITS.assignee).trim() : "";
+}
+
+/**
+ * The app already notified when an agent needed the user before these settings existed, so that
+ * stays on; the board's events are new, and off until the user turns them on.
+ */
+export const DEFAULT_NOTIFICATIONS: NotificationSettings = { question: true, cardStarted: false, cardFinished: false, allFinished: false };
+
+/** Notification settings from storage or the window: anything missing or not a boolean keeps `base`. */
+export function normalizeNotifications(raw: unknown, base: NotificationSettings = DEFAULT_NOTIFICATIONS): NotificationSettings {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const pick = (key: keyof NotificationSettings) => (typeof r[key] === "boolean" ? (r[key] as boolean) : base[key]);
+  return { question: pick("question"), cardStarted: pick("cardStarted"), cardFinished: pick("cardFinished"), allFinished: pick("allFinished") };
 }
 
 export const EMPTY_WORKSPACE: Workspace = { projectId: null, overview: false, panes: null };
@@ -163,6 +176,23 @@ export class SettingsStore {
     const next = normalizeUserName(name);
     if (next) this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('user_name', ?)").run(next);
     else this.db.prepare("DELETE FROM app_settings WHERE name = 'user_name'").run();
+    return next;
+  }
+
+  /** Which events show a macOS notification. */
+  notifications(): NotificationSettings {
+    const row = this.db.prepare("SELECT value FROM app_settings WHERE name = 'notifications'").get() as { value: string } | undefined;
+    try {
+      return normalizeNotifications(JSON.parse(row?.value ?? "{}"));
+    } catch {
+      return DEFAULT_NOTIFICATIONS;
+    }
+  }
+
+  /** Applies the fields in `patch` and returns the result. */
+  setNotifications(patch: Partial<NotificationSettings>): NotificationSettings {
+    const next = normalizeNotifications(patch, this.notifications());
+    this.db.prepare("INSERT OR REPLACE INTO app_settings (name, value) VALUES ('notifications', ?)").run(JSON.stringify(next));
     return next;
   }
 

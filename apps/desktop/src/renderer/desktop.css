@@ -1878,6 +1878,15 @@ button.gh-card:hover {
   background: color-mix(in srgb, var(--accent) 16%, var(--surface));
 }
 
+/* A project whose supervisor hasn't started yet: its row starts it. */
+.chat-sessions li.is-not-started .chat-session-title {
+  color: var(--text-2);
+}
+
+.chat-sessions li.is-not-started button:disabled {
+  cursor: progress;
+}
+
 .chat-sessions li.is-supervisor + li:not(.is-supervisor) {
   margin-top: 6px;
   padding-top: 6px;

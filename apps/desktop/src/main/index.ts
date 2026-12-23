@@ -29,6 +29,7 @@ import { projectOverview } from "./overview";
 import { leftoverInputNeededOps, spendLabel, staleRunOps } from "./attention";
 import { appIconPng } from "./icon";
 import { Presence } from "./presence";
+import { BoardNotices } from "./notifications";
 import { availableUpdate, checkForUpdates, startUpdateChecks } from "./updater";
 import { registerTerminals } from "./terminal-ipc";
 import { vscodeUrl } from "./editor";
@@ -257,6 +258,8 @@ app.whenReady().then(async () => {
 
   // Set once agents are wired up: puts right this Mac's stale run badges when a board connects.
   let boardConnected: (projectId: string) => void = () => {};
+  // Set once notifications are wired up: a removed project's board is forgotten.
+  let forgetBoardNotices: (projectId: string) => void = () => {};
   const cleaned = new Set<string>();
   const boards = new BoardSync(registry, {
     state: (projectId, state) => {
@@ -272,6 +275,7 @@ app.whenReady().then(async () => {
   });
   handle("projects:remove", (id) => {
     boards.close(id);
+    forgetBoardNotices(id);
     terminals.closeProject(id);
     registry.remove(id);
   });
@@ -333,6 +337,7 @@ app.whenReady().then(async () => {
     defaults: settings.defaults(),
     iconColor: settings.iconColor(),
     userName: settings.userName(),
+    notifications: settings.notifications(),
   });
   handle("app:workspace", () => settings.workspace());
   handle("app:setWorkspace", (patch) => settings.setWorkspace(patch));
@@ -368,6 +373,11 @@ app.whenReady().then(async () => {
   });
   handle("settings:setUserName", (name) => {
     const next = settings.setUserName(name);
+    broadcast("settings:changed", null);
+    return next;
+  });
+  handle("settings:setNotifications", (patch) => {
+    const next = settings.setNotifications(patch);
     broadcast("settings:changed", null);
     return next;
   });
@@ -700,6 +710,11 @@ app.whenReady().then(async () => {
     return { today, dailyBudget: dailyBudgetUsd, label: spendLabel(today, dailyBudgetUsd) };
   });
 
+  /** Sends an event to the main window once it has loaded: a new window needs a moment. */
+  const sendToMainWindow = (send: () => void) => {
+    if (mainWindow?.webContents.isLoading()) mainWindow.webContents.once("did-finish-load", send);
+    else send();
+  };
   const presence = new Presence({
     runtime,
     statuses,
@@ -711,14 +726,20 @@ app.whenReady().then(async () => {
       mainWindow!.focus();
       return mainWindow!;
     },
-    focusSession: (item) => {
-      // A new window needs a moment to load before it can take the event.
-      const send = () => broadcast("app:focusSession", item);
-      if (mainWindow?.webContents.isLoading()) mainWindow.webContents.once("did-finish-load", send);
-      else send();
-    },
+    focusSession: (item) => sendToMainWindow(() => broadcast("app:focusSession", item)),
+    focusCard: (item) => sendToMainWindow(() => broadcast("app:focusCard", item)),
     projectTitle: (id) => (id === DIRECTOR_PROJECT_ID ? "Director" : (registry.get(id)?.title ?? null)),
+    card: (projectId, cardId) => (boards.status(projectId) ? (boards.open(projectId).doc?.cards[cardId] ?? null) : null),
+    notifications: () => settings.notifications(),
   });
+  // Cards started and finished, and every card finished, from the boards' changes.
+  const boardNotices = new BoardNotices({
+    settings: () => settings.notifications(),
+    projectTitle: (id) => registry.get(id)?.title ?? null,
+    notify: (notice) => presence.show(notice),
+  });
+  boards.onDoc((projectId, doc) => boardNotices.boardChanged(projectId, doc));
+  forgetBoardNotices = (id) => boardNotices.forget(id);
   if (!smokeShot) {
     presence.start();
     startUpdateChecks((update) => broadcast("app:update", update));

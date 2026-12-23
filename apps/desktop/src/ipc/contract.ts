@@ -64,6 +64,8 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   "settings:setIconColor": (color: string | null) => string | null;
   /** Sets the name the user signs comments with, in every project. Returns what's stored. */
   "settings:setUserName": (name: string) => string;
+  /** Turns macOS notifications for each trigger on or off. Returns what's stored. */
+  "settings:setNotifications": (patch: Partial<NotificationSettings>) => NotificationSettings;
   "agents:list": (filter: { projectId?: string; cardId?: string }) => SessionRecord[];
   /** Sessions' statuses (running, needs you, failed, idle; unseen), newest first. Changes follow as `agent:status`. */
   "agents:statuses": (filter: { projectId?: string }) => AgentStatus[];
@@ -206,6 +208,18 @@ export interface ProjectSettings {
   supervisorCompactTokens: number | null;
 }
 
+/** Which events show a macOS notification while kban isn't the focused app. */
+export interface NotificationSettings {
+  /** An agent asked a question, wants approval for a tool call, or stopped to wait for the user. */
+  question: boolean;
+  /** A card moved into the in-progress column. */
+  cardStarted: boolean;
+  /** A card moved into the done column. */
+  cardFinished: boolean;
+  /** The last open card (from to-do up to done) moved into the done column. */
+  allFinished: boolean;
+}
+
 /** The panes a project shows side by side. */
 export interface WorkspacePanes {
   board: boolean;
@@ -243,6 +257,8 @@ export interface AppSettingsView {
   iconColor: string | null;
   /** The name the user signs comments with on every board; "" until they set one. A display name only: nothing checks it. */
   userName: string;
+  /** Which events show a macOS notification. */
+  notifications: NotificationSettings;
 }
 
 /** Director sessions aren't in a project; they're stored, listed and started under this id. */
@@ -301,6 +317,8 @@ export interface MainEvents extends TerminalEvents {
   "supervisor:state": SupervisorState;
   /** Show this session, e.g. after a click on a notification or the menu bar. */
   "app:focusSession": { projectId: string; sessionId: string };
+  /** Show this project, and open the card, e.g. after a click on a notification about it. */
+  "app:focusCard": { projectId: string; cardId: string | null };
   /** An update check found a newer release, or (null) found none. */
   "app:update": AvailableUpdate | null;
 }
@@ -357,6 +375,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "settings:setDefaults",
   "settings:setIconColor",
   "settings:setUserName",
+  "settings:setNotifications",
   "agents:list",
   "agents:statuses",
   "agents:seen",
@@ -391,7 +410,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   ...GITHUB_CHANNELS,
   ...WORKTREES_CHANNELS,
 ] satisfies InvokeChannel[];
-export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "agent:status", "supervisor:state", "app:focusSession", "app:toast", "app:update", ...TERMINAL_EVENTS] satisfies EventName[];
+export const EVENT_NAMES: readonly EventName[] = ["menu:command", "board:state", "board:activity", "projects:changed", "settings:changed", "agent:event", "agent:status", "supervisor:state", "app:focusSession", "app:focusCard", "app:toast", "app:update", ...TERMINAL_EVENTS] satisfies EventName[];
 
 /** What the preload script exposes as `window.kban`. */
 export interface DesktopBridge {
