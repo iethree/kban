@@ -171,6 +171,36 @@ export class Worktrees {
   }
 
   /**
+   * Puts a card's worktree back where it was, for a worker picked up again after its worktree went
+   * (its commit landed, or it was tidied), so the worker carries on in the folder it started in. The
+   * card's branch is checked out again if it holds commits that haven't landed; otherwise it starts
+   * again from `target` (by default the checked-out branch). A worktree still there is kept as it is.
+   */
+  async revive(path: string, branch: string, target?: string): Promise<Worktree> {
+    const base = target ?? (await this.currentBranch());
+    if (!base) throw new Error("The repository has no branch checked out (detached HEAD), so there's nowhere to land work.");
+    const root = await this.root();
+    if (!/^kban\/\d+-/.test(branch) || !samePath(resolve(path, ".."), root)) throw new Error(`${path} isn't one of the app's card worktrees.`);
+    mkdirSync(root, { recursive: true });
+    const leftover = (await this.leftovers(Number(/^kban\/(\d+)-/.exec(branch)![1]))).find((l) => l.branch === branch);
+    if (leftover?.checkedOut) {
+      if (!samePath(leftover.path, path)) throw new Error(`${branch} is checked out at ${leftover.path}.`);
+      const work = await this.unlanded(leftover);
+      return { path, branch, target: base, ...(hasWork(work) && { reused: work }) };
+    }
+    if (leftover) {
+      const work = await this.unlanded(leftover);
+      if (work.commits) {
+        await must(this.repo, ["worktree", "add", path, branch]);
+        return { path, branch, target: base, reused: work };
+      }
+    }
+    // Nothing unlanded on the branch (or no branch): it starts again from the target's tip.
+    await must(this.repo, ["worktree", "add", "-B", branch, path, base]);
+    return { path, branch, target: base };
+  }
+
+  /**
    * The kban/<number>-* branches in the repository, each with its worktree if it has one; only
    * card `cardNumber`'s if given.
    */

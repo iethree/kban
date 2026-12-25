@@ -459,8 +459,14 @@ app.whenReady().then(async () => {
       return failure(err);
     }
   });
-  handle("agents:send", (id, text) => {
+  handle("agents:send", async (id, text) => {
     try {
+      // A card's worker, running or settled: its worktree is put back if it went (see CardWorkers.message).
+      const worker = sessions.get(id);
+      if (worker?.cardId && worker.role === "worker" && registry.get(worker.projectId)) {
+        await workers.message(worker, text);
+        return { ok: true };
+      }
       // The supervisor notes that this message is the user's: it may start cards made for it.
       if (runtime.isLive(id)) {
         if (sessions.get(id)?.role === "supervisor") supervisor.fromUser(id, text);
