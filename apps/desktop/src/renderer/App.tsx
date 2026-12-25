@@ -3,13 +3,14 @@ import { FolderPlus } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath, projectPath } from "@kban/shared/urls";
 import { CommentNameContext } from "@kban/board-ui/lib/comment-name";
-import { MediaUploadContext, readUploadResponse, type MediaUploader } from "@kban/board-ui/lib/media";
+import { MediaUploadContext, type MediaUploader } from "@kban/board-ui/lib/media";
 import { PlatformProvider, type BoardPlatform } from "@kban/board-ui/platform";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type FolderInfo, type MenuCommand } from "../ipc/contract";
 import { AddProjectDialog, AddProjectsDialog } from "./AddProject";
 import { kban } from "./bridge";
 import { CommandPalette, type PaletteProps } from "./CommandPalette";
 import { useDesktopCommentName } from "./comment-name";
+import { projectUploader } from "./media-upload";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
 import { pickProject } from "./sidebar";
@@ -174,17 +175,7 @@ export function App() {
     [select],
   );
   // Files dropped into a card go through the main process, which has the project's key.
-  const upload = useMemo<MediaUploader | null>(
-    () =>
-      selected
-        ? async (file) => {
-            const data = new Uint8Array(await file.arrayBuffer());
-            const { status, body } = await kban.invoke("board:upload", selected, { name: file.name, type: file.type, data });
-            return readUploadResponse(new Response(body, { status, headers: { "Content-Type": "application/json" } }));
-          }
-        : null,
-    [selected],
-  );
+  const upload = useMemo<MediaUploader | null>(() => (selected ? projectUploader(selected) : null), [selected]);
 
   const palette: PaletteProps | null = paletteOpen ? {
     projects: projects ?? [],
@@ -221,7 +212,11 @@ export function App() {
           </div>
         )}
         {overview && projects?.length ? (
-          <Overview onOpen={select} focusSession={focusSession} />
+          <PlatformProvider value={platform}>
+            <CommentNameContext.Provider value={commentName}>
+              <Overview projects={projects} onOpen={select} focusSession={focusSession} />
+            </CommentNameContext.Provider>
+          </PlatformProvider>
         ) : project ? (
           <PlatformProvider value={platform}>
             <MediaUploadContext.Provider value={upload}>

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   availableModels,
+  claudeModelName,
+  claudeModelOptions,
   cliModel,
   MODELS,
   modelLabel,
@@ -77,6 +79,55 @@ test("a picker lists one CLI's models when asked, and keeps a pick that's no lon
   const offered = [...MODELS, ...codex];
   expect(pickerModels(offered, null, "codex")).toEqual(codex);
   expect(pickerModels(offered, null)).toEqual(offered);
-  expect(pickerModels(codex, "claude-opus-5-5").at(-1)).toEqual({ id: "claude-opus-5-5", label: "claude-opus-5-5", provider: "claude" });
+  expect(pickerModels(codex, "claude-opus-5-5").at(-1)).toEqual({ id: "claude-opus-5-5", label: "Opus 5.5", provider: "claude" });
   expect(pickerModels(offered, "codex:gpt-old", "codex").at(-1)).toEqual({ id: "codex:gpt-old", label: "gpt-old", provider: "codex" });
+});
+
+test("a Claude model no list names still reads well in the pickers", () => {
+  expect(claudeModelName("claude-opus-4-6")).toBe("Opus 4.6");
+  expect(claudeModelName("claude-opus-5")).toBe("Opus 5");
+  expect(claudeModelName("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+  expect(claudeModelName("claude-sonnet-5-5[1m]")).toBe("Sonnet 5.5 (1M context)");
+  expect(claudeModelName("opus")).toBeNull();
+  expect(claudeModelName("us.anthropic.claude-x")).toBeNull();
+  expect(modelLabel("claude-opus-5-6", [])).toBe("Opus 5.6");
+  expect(modelLabel("my-custom-model", [])).toBe("my-custom-model");
+  // A listed model keeps the name its CLI gave it.
+  expect(modelLabel("claude-opus-5-6", [{ id: "claude-opus-5-6", label: "Opus 5.6 ✦", provider: "claude" }])).toBe("Opus 5.6 ✦");
+});
+
+test("Claude Code's list becomes full ids with its names, without aliases, repeats or older models", () => {
+  const infos = [
+    { value: "default", resolvedModel: "claude-opus-5-6", displayName: "Default (recommended)", description: "Opus 5.6 · For complex work" },
+    { value: "opus", resolvedModel: "claude-opus-5-6", displayName: "Opus 5.6", description: "For complex work" },
+    { value: "opus[1m]", resolvedModel: "claude-opus-5-6[1m]", displayName: "Opus 5.6 (1M context)", description: "" },
+    { value: "fable", resolvedModel: "claude-fable-5-2", displayName: "Fable 5.2", description: "" },
+    { value: "sonnet", displayName: "Sonnet", description: "an older Claude Code: no resolvedModel" },
+    { value: "claude-sonnet-5-5", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "" },
+    { value: "claude-opus-4-6", resolvedModel: "claude-opus-4-6", displayName: "Opus 4.6", description: "", overflow: true },
+    { value: "claude-haiku-5-5", displayName: "", description: "" },
+    "junk",
+    null,
+    { displayName: "no value" },
+  ];
+  expect(claudeModelOptions(infos)).toEqual([
+    { id: "claude-opus-5-6", label: "Opus 5.6", provider: "claude" },
+    { id: "claude-opus-5-6[1m]", label: "Opus 5.6 (1M context)", provider: "claude" },
+    { id: "claude-fable-5-2", label: "Fable 5.2", provider: "claude" },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", provider: "claude" },
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", provider: "claude" },
+  ]);
+  // "Default" counts when it names a model no other row does, by the name in its description.
+  expect(claudeModelOptions([{ value: "default", resolvedModel: "claude-opus-6", displayName: "Default (recommended)", description: "Opus 6 · Best" }])).toEqual([
+    { id: "claude-opus-6", label: "Opus 6", provider: "claude" },
+  ]);
+  expect(claudeModelOptions([{ value: "default", displayName: "Default" }, { value: "opus", displayName: "Opus" }])).toEqual([]);
+});
+
+test("the pickers offer Claude Code's own list when it has been read", () => {
+  const claude = [{ id: "claude-opus-5-6", label: "Opus 5.6", provider: "claude" as const }];
+  expect(availableModels({ claude: true, codex: true }, [], claude)).toEqual(claude);
+  expect(availableModels({ claude: false, codex: true }, [], claude)).toEqual([]);
+  // A project's pick Claude Code no longer lists stays in its picker.
+  expect(pickerModels(claude, "claude-opus-5-5", "claude")).toEqual([...claude, { id: "claude-opus-5-5", label: "Opus 5.5", provider: "claude" }]);
 });

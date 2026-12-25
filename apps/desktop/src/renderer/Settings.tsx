@@ -171,6 +171,7 @@ function SignIn({ app }: { app: AppSettingsView }) {
         }
       />
       <p className="settings-detail">
+        {app.claude && app.providers.claude && app.claudeModels?.length ? `${app.claudeModels.length} models: ${app.claudeModels.map((m) => m.label).join(", ")}. ` : ""}
         To change the account, run <code>claude</code> in a terminal and use <code>/login</code>.
       </p>
 
