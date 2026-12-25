@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, screen, shell } from "electron";
 import { stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,6 +14,7 @@ import { contextMenuTemplate, textMenuTemplate } from "./context-menu";
 import { shouldReveal } from "./open-path";
 import { addProject, ProjectRegistry, type Sealer } from "./registry";
 import { SettingsStore } from "./settings";
+import { SETTINGS_MIN, settingsBounds } from "./settings-window";
 import { locateClaude, locateCodex, loginShellPath, type ClaudeCli } from "./claude-cli";
 import { codexHistory, codexQuery, listCodexModels, readCodexRateLimits } from "./agents/codex";
 import type { ModelOption } from "../ipc/models";
@@ -121,11 +122,13 @@ const SECURE_PREFERENCES = {
 /** The settings window: one at a time, brought forward if it's already open. */
 function openSettings() {
   if (settingsWindow) return settingsWindow.focus();
+  // Most of the screen the main window is on (or the one under the pointer), centred there.
+  const display = mainWindow ? screen.getDisplayMatching(mainWindow.getBounds()) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const bounds = settingsBounds(display.workArea);
   const win = new BrowserWindow({
-    width: 760,
-    height: 560,
-    minWidth: 620,
-    minHeight: 420,
+    ...bounds,
+    minWidth: Math.min(SETTINGS_MIN.width, bounds.width),
+    minHeight: Math.min(SETTINGS_MIN.height, bounds.height),
     title: "Settings",
     show: false,
     titleBarStyle: "hiddenInset",
