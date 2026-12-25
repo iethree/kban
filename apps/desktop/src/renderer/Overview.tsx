@@ -5,6 +5,26 @@ import { kban } from "./bridge";
 import { ChatPanel } from "./chat/ChatPanel";
 import { PaneSplit } from "./PaneSplit";
 import { PlanUsageMeter } from "./PlanUsageMeter";
+import { UnifiedBoard } from "./UnifiedBoard";
+
+/** The all-projects pane shows either each project as a card, or every project's cards on one board. */
+type OverviewMode = "projects" | "cards";
+const MODE_KEY = "kban.overviewMode";
+const MODES: { id: OverviewMode; label: string; title: string }[] = [
+  { id: "projects", label: "Projects", title: "Each project, by what its agents are doing" },
+  { id: "cards", label: "Cards", title: "Every project's cards on one board" },
+];
+
+function useOverviewMode(): [OverviewMode, (mode: OverviewMode) => void] {
+  const [mode, setMode] = useState<OverviewMode>(() => (localStorage.getItem(MODE_KEY) === "cards" ? "cards" : "projects"));
+  return [
+    mode,
+    (next) => {
+      setMode(next);
+      localStorage.setItem(MODE_KEY, next);
+    },
+  ];
+}
 
 const COLUMNS: { id: OverviewColumn; name: string; icon: typeof CircleDashed }[] = [
   { id: "idle", name: "Idle", icon: CircleDashed },
@@ -43,16 +63,22 @@ function useOverview() {
   return items;
 }
 
-/** Every project as a card on one board: Idle, Running, Needs you (waiting, or failed and not looked at) and Done today. */
+/**
+ * Every project as a card on one board: Idle, Running, Needs you (waiting, or failed and not looked
+ * at) and Done today. Or, switched to Cards, every project's cards on one board (see UnifiedBoard).
+ */
 export function Overview({
+  projects,
   onOpen,
   focusSession = null,
 }: {
+  projects: DesktopProject[];
   onOpen: (projectId: string, sessionId?: string) => void;
   /** A Director session to show. */
   focusSession?: { id: string } | null;
 }) {
   const items = useOverview();
+  const [mode, setMode] = useOverviewMode();
   return (
     <PaneSplit
       storageKey="kban.overviewWidths"
@@ -62,10 +88,27 @@ export function Overview({
     <div className="desk-overview">
       <header className="desk-titlebar desk-project-bar">
         <span className="desk-project-name">All projects</span>
+        <nav className="desk-view-switcher" aria-label="All projects view">
+          {MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`desk-view-switcher-item${mode === m.id ? " is-active" : ""}`}
+              aria-current={mode === m.id ? "page" : undefined}
+              title={m.title}
+              onClick={() => setMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </nav>
         <div className="desk-project-actions">
           <PlanUsageMeter />
         </div>
       </header>
+      {mode === "cards" ? (
+        <UnifiedBoard projects={projects} onOpenSession={(projectId, sessionId) => onOpen(projectId, sessionId)} />
+      ) : (
       <div className="desk-overview-columns">
         {COLUMNS.map(({ id, name, icon: Icon }) => {
           const cards = items?.filter((i) => i.column === id) ?? [];
@@ -83,6 +126,7 @@ export function Overview({
           );
         })}
       </div>
+      )}
     </div>
         ) },
         {

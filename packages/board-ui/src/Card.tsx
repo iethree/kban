@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useContext, type CSSProperties } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { AlignLeft, MessageSquare } from "lucide-react";
@@ -6,19 +6,26 @@ import { unreadComments } from "@kban/shared/reducer";
 import type { Card } from "@kban/shared/types";
 import { rovingItem } from "./lib/useRovingFocus";
 import { CardLabels } from "./Labels";
-import { CardRunBadge, PRIORITY_LABEL, PriorityIcon } from "./ui";
+import { CardProjectContext, CardRunBadge, PRIORITY_LABEL, PriorityIcon } from "./ui";
 
 type LabelColors = Record<string, string> | undefined;
 
 export const CardBody = memo(function CardBody({ card, labelColors }: { card: Card; labelColors: LabelColors }) {
+  const project = useContext(CardProjectContext).get(card.id);
   return (
     <>
       <div className="card-head">
         <div className={`card-title${card.title ? "" : " is-empty"}`}>{card.title || "Untitled"}</div>
         <CardRunBadge card={card} />
       </div>
-      <CardLabels labels={card.labels} colors={labelColors} />
+      <CardLabels labels={card.labels} colors={project ? project.labelColors : labelColors} />
       <div className="card-meta">
+        {project && (
+          <span className="card-project" style={{ "--project": project.color } as CSSProperties} title={`Project: ${project.title}`}>
+            <span className="card-project-dot" aria-hidden />
+            <span className="card-project-name">{project.title || "Untitled project"}</span>
+          </span>
+        )}
         <span className="card-number">#{card.number}</span>
         {card.priority !== "none" && (
           <span
@@ -71,6 +78,8 @@ export function CommentCount({ card }: { card: Card }) {
 
 export function SortableCard({ card, labelColors, onOpen }: { card: Card; labelColors: LabelColors; onOpen: (id: string) => void }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: card.id });
+  const project = useContext(CardProjectContext).get(card.id);
+  const label = card.title || "Untitled card";
 
   return (
     <div
@@ -81,7 +90,7 @@ export function SortableCard({ card, labelColors, onOpen }: { card: Card; labelC
       {...listeners}
       {...rovingItem}
       aria-roledescription="Draggable card"
-      aria-label={card.title || "Untitled card"}
+      aria-label={project ? `${label}, #${card.number} in ${project.title || "Untitled project"}` : label}
       data-card-id={card.id}
       onClick={() => onOpen(card.id)}
       onKeyDown={(e) => {
