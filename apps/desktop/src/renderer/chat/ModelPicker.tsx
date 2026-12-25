@@ -6,6 +6,7 @@ import {
   EFFORT_LEVELS,
   effortLabel,
   modelLabel,
+  MODELS,
   NO_CHOICE,
   normalizeEffort,
   pickerModels,
@@ -88,7 +89,7 @@ export function useModelOptions(): ModelOption[] {
     let current = true;
     const load = async () => {
       const { app } = await kban.invoke("settings:get");
-      if (current) setOptions(availableModels(app.providers ?? DEFAULT_PROVIDERS, app.codexModels ?? []));
+      if (current) setOptions(availableModels(app.providers ?? DEFAULT_PROVIDERS, app.codexModels ?? [], app.claudeModels?.length ? app.claudeModels : MODELS));
     };
     void load();
     const off = kban.on("settings:changed", () => void load());

@@ -17,7 +17,7 @@ import { SettingsStore } from "./settings";
 import { SETTINGS_MIN, settingsBounds } from "./settings-window";
 import { locateClaude, locateCodex, loginShellPath, type ClaudeCli } from "./claude-cli";
 import { codexHistory, codexQuery, listCodexModels, readCodexRateLimits } from "./agents/codex";
-import type { ModelOption } from "../ipc/models";
+import { listClaudeModels, ModelLists } from "./agents/model-lists";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
 import { AgentStatuses } from "./agents/status";
@@ -120,7 +120,11 @@ const SECURE_PREFERENCES = {
 } as const;
 
 /** The settings window: one at a time, brought forward if it's already open. */
+/** Set once the app has started: reads the agent CLIs' models again when Settings opens. */
+let onSettingsOpen = () => {};
+
 function openSettings() {
+  onSettingsOpen();
   if (settingsWindow) return settingsWindow.focus();
   // Most of the screen the main window is on (or the one under the pointer), centred there.
   const display = mainWindow ? screen.getDisplayMatching(mainWindow.getBounds()) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -318,25 +322,25 @@ app.whenReady().then(async () => {
   let claude: ClaudeCli | null = await locateClaude(process.env.PATH ?? "", homedir());
   let codex: ClaudeCli | null = await locateCodex(process.env.PATH ?? "", homedir());
   const clientApp = `kban-desktop/${app.getVersion()}`;
-  /** Codex's models, read from the Codex CLI in the background; the pickers update when they arrive. */
-  let codexModels: ModelOption[] = [];
-  const readCodexModels = async () => {
-    const path = codex?.path;
-    if (!path || !settings.providers().codex) return;
-    try {
-      codexModels = await listCodexModels(path, process.env, clientApp);
-    } catch (err) {
-      console.warn("Couldn't read Codex's models", err);
-      codexModels = [];
-    }
-    broadcast("settings:changed", null);
-  };
-  void readCodexModels();
+  // ESM-only, and kept out of the bundle (see scripts/build.ts), so it's imported at runtime.
+  const sdk = await import("@anthropic-ai/claude-agent-sdk");
+  /** Each CLI's models, read from it in the background; the pickers update when they arrive. */
+  const modelLists = new ModelLists({
+    read: {
+      claude: () => (claude && settings.providers().claude ? listClaudeModels((params) => sdk.query(params), claude.path, process.env, clientApp) : null),
+      codex: () => (codex && settings.providers().codex ? listCodexModels(codex.path, process.env, clientApp) : null),
+    },
+    onChange: () => broadcast("settings:changed", null),
+  });
+  void modelLists.refresh();
+  // Opening Settings reads them again, so a CLI updated since launch shows its new models.
+  onSettingsOpen = () => void modelLists.refresh();
   const appView = () => ({
     claude,
     codex,
     providers: settings.providers(),
-    codexModels: codex ? codexModels : [],
+    claudeModels: modelLists.get("claude"),
+    codexModels: codex ? modelLists.get("codex") : [],
     defaults: settings.defaults(),
     iconColor: settings.iconColor(),
     userName: settings.userName(),
@@ -348,13 +352,16 @@ app.whenReady().then(async () => {
   handle("settings:checkClaude", async () => {
     claude = await locateClaude(process.env.PATH ?? "", homedir());
     codex = await locateCodex(process.env.PATH ?? "", homedir());
-    await readCodexModels();
+    await modelLists.refresh();
     broadcast("settings:changed", null);
     return appView();
   });
   handle("settings:setProviders", (patch) => {
+    const before = settings.providers();
     const next = settings.setProviders(patch);
-    if (next.codex && !codexModels.length) void readCodexModels();
+    // A CLI turned on is asked for its models again: they may have changed while it was off.
+    const turnedOn = (["claude", "codex"] as const).filter((p) => next[p] && !before[p]);
+    if (turnedOn.length) void modelLists.refresh(...turnedOn);
     broadcast("settings:changed", null);
     return next;
   });
@@ -395,8 +402,6 @@ app.whenReady().then(async () => {
 
   powerMonitor.on("resume", () => boards.wakeAll());
 
-  // ESM-only, and kept out of the bundle (see scripts/build.ts), so it's imported at runtime.
-  const sdk = await import("@anthropic-ai/claude-agent-sdk");
   const sessions = new SessionStore(db);
   const runtime = new AgentRuntime({
     query: (params) => sdk.query(params),
