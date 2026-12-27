@@ -148,6 +148,17 @@ describe("Claude Code skill", () => {
     expect(skill).toContain("$ARGUMENTS");
     expect(skill).toContain("kban next --json");
   });
+
+  test("decides which cards parallel subagents can do before working through the column", () => {
+    const skill = claudeSkill("https://example.test");
+    const parallel = skill.indexOf("### Decide whether to use parallel subagents");
+    expect(parallel).toBeGreaterThan(skill.indexOf("## `next`: work through the Todo column"));
+    expect(parallel).toBeLessThan(skill.indexOf("1. Run `kban next --json`"));
+    const text = skill.replace(/\s+/g, " ");
+    expect(text).toContain("they change different files and no card needs another card's changes");
+    expect(text).toContain("when they change the same files, when one card depends on another, or when a card needs input from the user");
+    expect(text).toContain("integrate their changes and run the tests and the type checks on the result");
+  });
 });
 
 describe("comments", () => {
