@@ -49,6 +49,8 @@ jobs:
 
       - run: bun run typecheck
 
+      # A subset of the suite: test.yml's desktop job runs this same command on pull requests that
+      # touch the app, so a file that passes only alongside others fails there first.
       - run: bun test apps/desktop
 
       - name: Version
