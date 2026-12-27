@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 /** The file that links a repository to its board, shared with the kban CLI. `.kanban` is its old name. */
 export const LINK_FILE = ".kban";
@@ -39,9 +39,37 @@ export function readLinkFile(dir: string): (LinkFile & { path: string }) | null 
   return null;
 }
 
-/** Writes `.kban`, so the CLI and `/kban next` in this repository use the same board. */
+/**
+ * Writes `.kban`, so the CLI and `/kban next` in this repository use the same board. It can hold the
+ * board's key, so only its owner may read it. It is written whole and then renamed into place, so a
+ * crash can't leave a half-written file and lose the key.
+ */
 export function writeLinkFile(dir: string, link: LinkFile, name = LINK_FILE) {
-  writeFileSync(join(dir, name), `${JSON.stringify(link, null, 2)}\n`);
+  const path = join(dir, name);
+  const temp = join(dir, `${name}.${process.pid}.tmp`);
+  try {
+    writeFileSync(temp, `${JSON.stringify(link, null, 2)}\n`, { mode: 0o600 });
+    // The mode above is only used when the file is new, and the umask can narrow it further.
+    chmodSync(temp, 0o600);
+    renameSync(temp, path);
+  } catch (err) {
+    rmSync(temp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Writes `key` into the link file at `link.path`, or removes the key from it when `key` is null.
+ * Makes sure git ignores the file first. Returns true in `tracked` if git tracks the file, so the key
+ * can end up in the repository's history.
+ */
+export function writeLinkKey(link: LinkFile & { path: string }, key: string | null): { tracked: boolean } {
+  const { path, key: _old, ...rest } = link;
+  const dir = dirname(path);
+  const name = basename(path);
+  const { tracked } = key ? ignoreLinkFile(dir, name) : { tracked: isTracked(dir, name) };
+  writeLinkFile(dir, key ? { ...rest, key } : rest, name);
+  return { tracked };
 }
 
 /** True if git tracks the file, so whatever is written into it can end up in the repository's history. */

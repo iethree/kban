@@ -239,13 +239,12 @@ app.whenReady().then(async () => {
 
   const db = new DatabaseSync(join(app.getPath("userData"), "kban.db"));
   migrate(db);
-  // safeStorage encrypts with a secret it keeps in the macOS Keychain, so the database alone can't open a key.
-  const sealer: Sealer = {
-    seal: (plain) => safeStorage.encryptStringAsync(plain),
-    open: async (sealed) => (await safeStorage.decryptStringAsync(Buffer.from(sealed))).result,
-  };
+  // Older versions kept project keys in the database, sealed by safeStorage with a secret it keeps in
+  // the macOS Keychain. Keys live in each repository's .kban file now: move any left in the database there.
+  const sealer: Sealer = { open: async (sealed) => (await safeStorage.decryptStringAsync(Buffer.from(sealed))).result };
   const registry = new ProjectRegistry(db, sealer, process.env.KBAN_ORIGIN || ORIGIN);
-  await registry.unsealKeys();
+  const keyExport = await registry.exportKeys();
+  if (keyExport.exported.length) console.log(`kban: moved ${keyExport.exported.length} project key(s) from the app's database to their .kban files.`);
   imageOrigins = () => [process.env.KBAN_ORIGIN || ORIGIN, ...registry.list().map((p) => p.origin)];
   handle("projects:list", () => registry.list());
   handle("projects:chooseFolder", async () => {
