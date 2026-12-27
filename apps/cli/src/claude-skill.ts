@@ -29,6 +29,27 @@ Arguments: $ARGUMENTS
 
 ## \`next\`: work through the Todo column
 
+### Decide whether to use parallel subagents
+
+Before you start the first card, run \`kban board\` and look at the unclaimed cards in the Todo column.
+If you can start subagents, decide which cards they can do at the same time:
+
+- Do cards in parallel only when they are independent: they change different files and no card needs
+  another card's changes.
+- Do cards one after the other when they change the same files, when one card depends on another, or when
+  a card needs input from the user.
+
+Give each parallel card to one subagent. Give the subagent the card's number and the steps below. The
+subagent claims its card with \`kban start <number>\` (if the command exits with code 3, it stops), does
+steps 3 to 7 for that card only, and then tells you the result. Its commit contains only its card's changes.
+
+You coordinate. Make sure that two subagents never edit the same files, and do not edit those files
+yourself while the subagents work. When the subagents finish, integrate their changes and run the tests
+and the type checks on the result. Then go back to step 1 for the remaining cards. If you cannot start
+subagents, or no cards are independent, do the steps below yourself, one card at a time.
+
+### Steps for each card
+
 Do these steps for each card. Do not stop after the first card.
 
 1. Run \`kban next --json\`. It gives the highest-priority unclaimed card in the Todo column (a column named

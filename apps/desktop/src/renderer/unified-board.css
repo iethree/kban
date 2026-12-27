@@ -1,0 +1,60 @@
+/* -- All projects: the unified board ------------------------------------------ */
+
+.unified-board {
+  flex: 1;
+  min-height: 0;
+}
+
+.unified-new-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.unified-new-card-select {
+  width: auto;
+  max-width: 220px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.unified-status,
+.unified-error {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--desk-hairline, var(--border));
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.unified-status.is-warning,
+.unified-error {
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+}
+
+.unified-error {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.unified-error > span {
+  flex: 1;
+}
+
+.unified-card-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The all-projects pane's switch between its projects board and the unified board. */
+.desk-overview .desk-view-switcher {
+  -webkit-app-region: no-drag;
+}

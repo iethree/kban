@@ -249,6 +249,8 @@ export interface AppSettingsView {
   codex: { path: string; version: string } | null;
   /** Which agent CLIs are turned on. Models of a CLI that's off (or not installed) aren't offered. */
   providers: Providers;
+  /** The models Claude Code offers, by full id; the built-in list until read, or when reading it fails. */
+  claudeModels: ModelOption[];
   /** The models the Codex CLI offers (ids "codex:<model>"); empty until read, or when it isn't installed. */
   codexModels: ModelOption[];
   /** The model and effort agents use unless their project or session picks one; null leaves it to Claude Code. */

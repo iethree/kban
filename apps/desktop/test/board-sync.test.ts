@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ConnectionState } from "@kban/client/connection";
 import { KEY_CLOSE_CODE } from "@kban/shared/keys";
 import { emptyDoc } from "@kban/shared/reducer";
@@ -7,6 +11,8 @@ import type { ClientMessage, Doc, ServerMessage } from "@kban/shared/types";
 import { BoardSync, projectGet, projectUpload } from "../src/main/board-sync";
 import { migrate } from "../src/main/db";
 import { ProjectRegistry, type Sealer } from "../src/main/registry";
+
+process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 
 const KEY = "Abcdefgh12345678";
 const ID = "4vJ9wFhbYxj5kq5ZbnUkT1";
@@ -47,22 +53,20 @@ class FakeSocket {
   }
 }
 
-const sealer: Sealer = { seal: async (s) => new TextEncoder().encode(s), open: async (b) => new TextDecoder().decode(b) };
+const sealer: Sealer = { open: async (b) => new TextDecoder().decode(b) };
+let repos: string[] = [];
 
+/** A project whose repository's .kban file holds `key`. */
 async function setup(key: string | null = KEY) {
   FakeSocket.all = [];
+  const repo = mkdtempSync(join(tmpdir(), "kban-board-sync-"));
+  repos.push(repo);
+  spawnSync("git", ["init", "-q"], { cwd: repo });
+  writeFileSync(join(repo, ".kban"), JSON.stringify({ project: `https://kban.test/p/old-name/${ID}`, ...(key ? { key } : {}) }));
   const db = new Database(":memory:");
   migrate(db);
-  db.prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)").run(
-    ID,
-    "https://kban.test",
-    "Old name",
-    "/repo",
-    key ? await sealer.seal(key) : null,
-    0,
-  );
+  db.prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)").run(ID, "https://kban.test", "Old name", repo, null, 0);
   const registry = new ProjectRegistry(db, sealer, "https://kban.test");
-  await registry.unsealKeys();
   const states: ConnectionState[] = [];
   let renamed = 0;
   const sync = new BoardSync(
@@ -83,6 +87,8 @@ let syncs: BoardSync[] = [];
 afterEach(() => {
   for (const s of syncs) s.closeAll();
   syncs = [];
+  for (const repo of repos) rmSync(repo, { recursive: true, force: true });
+  repos = [];
 });
 
 test("connects once per project with the stored key, and pushes coalesced state", async () => {

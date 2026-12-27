@@ -23,6 +23,8 @@ interface Props {
   onToggleCollapsed: (columnId: string, open?: boolean) => void;
   dispatch: (op: Op) => void;
   onOpenCard: (id: string) => void;
+  /** Cards can be added and moved, but the column itself can't be changed (see BoardView's fixedColumns). */
+  fixed?: boolean;
 }
 
 export const BoardColumn = memo(function BoardColumn({
@@ -36,6 +38,7 @@ export const BoardColumn = memo(function BoardColumn({
   onToggleCollapsed,
   dispatch,
   onOpenCard,
+  fixed = false,
 }: Props) {
   // The whole column accepts drops, so cards can be dragged onto a collapsed one.
   const { setNodeRef, isOver } = useDroppable({ id: column.id });
@@ -82,21 +85,25 @@ export const BoardColumn = memo(function BoardColumn({
   return (
     <section ref={setNodeRef} className={`column${isOver ? " is-over" : ""}`} aria-label={name} data-column-id={column.id} data-roving-group>
       <header className="column-header">
-        {readOnly ? (
+        {readOnly || fixed ? (
           <span className="column-icon-btn is-static" title={COLUMN_ICON_LABEL[columnIcon(column)]}>
             <StatusIcon icon={columnIcon(column)} />
           </span>
         ) : (
           <ColumnIconMenu column={column} dispatch={dispatch} />
         )}
-        <EditableText
-          value={column.name}
-          placeholder="Untitled"
-          ariaLabel={`Rename column ${column.name}`}
-          className="column-name"
-          maxLength={LIMITS.name}
-          onCommit={(name) => dispatch({ type: "renameColumn", id: column.id, name: name || column.name })}
-        />
+        {fixed ? (
+          <span className="column-name">{name}</span>
+        ) : (
+          <EditableText
+            value={column.name}
+            placeholder="Untitled"
+            ariaLabel={`Rename column ${column.name}`}
+            className="column-name"
+            maxLength={LIMITS.name}
+            onCommit={(name) => dispatch({ type: "renameColumn", id: column.id, name: name || column.name })}
+          />
+        )}
         <span className="column-count">{visible.length}</span>
         <div className="column-actions">
           {!readOnly && (
@@ -122,7 +129,7 @@ export const BoardColumn = memo(function BoardColumn({
           >
             <ChevronsRightLeft size={15} />
           </button>
-          {!readOnly && (
+          {!readOnly && !fixed && (
             <Menu label="Column options" trigger={<Ellipsis size={15} />}>
               <MenuItem
                 icon={<ArrowLeft size={14} />}

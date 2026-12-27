@@ -1235,6 +1235,35 @@ button.add-column:hover:not(:disabled) {
   color: var(--text-3);
 }
 
+/* The project a card is from, on a board that shows several. */
+.card-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 50%;
+  padding: 1px 6px 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--project) 14%, transparent);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.card-project-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--project);
+}
+
+.card-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .card-meta-end {
   display: inline-flex;
   align-items: center;

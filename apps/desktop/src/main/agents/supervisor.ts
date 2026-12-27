@@ -461,10 +461,9 @@ export class Supervisor {
         const session = c ? deps.sessions.list({ cardId: c.id }).find((s) => s.role === "worker") : undefined;
         if (!session) return `No worker has worked on #${card}.`;
         const message = `From the supervisor: ${text}`;
+        if (!deps.runtime.isLive(session.id) && !running()) return "The supervisor is paused, so the worker can't be restarted now.";
         try {
-          if (deps.runtime.isLive(session.id)) deps.runtime.send(session.id, message);
-          else if (running()) deps.workers.resume(session, message);
-          else return "The supervisor is paused, so the worker can't be restarted now.";
+          await deps.workers.message(session, message);
           return `Sent to the worker on #${card}.`;
         } catch (err) {
           return `Couldn't message the worker on #${card}: ${err instanceof Error ? err.message : err}`;

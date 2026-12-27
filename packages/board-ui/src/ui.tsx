@@ -473,6 +473,17 @@ export function RunVisualizer() {
 /** A host that can see local sessions can supply their current badges by card id. */
 export const CardRunContext = createContext<ReadonlyMap<string, { run: CardRun; live: boolean }>>(new Map());
 
+/** The project a card is from, on a board that shows several (the desktop app's unified board). */
+export interface CardProjectInfo {
+  title: string;
+  color: string;
+  /** That project's label colours, which win over the board's. */
+  labelColors: Record<string, string> | undefined;
+}
+
+/** Each card's project, by card id; empty on a board of one project, so cards show no project chip. */
+export const CardProjectContext = createContext<ReadonlyMap<string, CardProjectInfo>>(new Map());
+
 export function CardRunBadge({ card }: { card: Card }) {
   const local = useContext(CardRunContext).get(card.id);
   const run = local?.run ?? card.run;

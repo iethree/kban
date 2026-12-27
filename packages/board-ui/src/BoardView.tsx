@@ -15,11 +15,14 @@ export function BoardView({
   doc,
   dispatch,
   onOpenCard,
+  fixedColumns = false,
 }: {
   projectId: string;
   doc: Doc;
   dispatch: (op: Op) => void;
   onOpenCard: (id: string) => void;
+  /** The columns can't be added, renamed, moved, re-iconed or deleted here, e.g. on a board merged from several projects. */
+  fixedColumns?: boolean;
 }) {
   const { items, activeCard, contextProps } = useCardDnd(doc, dispatch);
   const navigation = useRovingFocus("columns", { disabled: !!activeCard, initial: "[data-card-id]" });
@@ -43,9 +46,10 @@ export function BoardView({
             onToggleCollapsed={toggleCollapsed}
             dispatch={dispatch}
             onOpenCard={onOpenCard}
+            fixed={fixedColumns}
           />
         ))}
-        {!readOnly && (
+        {!readOnly && !fixedColumns && (
           <AddColumn
             disabled={doc.columns.length >= LIMITS.columns}
             onAdd={(name) => dispatch({ type: "addColumn", id: newId(), name })}

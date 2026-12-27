@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toShortId } from "@kban/shared/ids";
 import { migrate } from "../src/main/db";
 import { addProject, ProjectRegistry, type Sealer } from "../src/main/registry";
-import { ignoreLinkFile, readLinkFile } from "../src/main/repo-link";
+import { ignoreLinkFile, readLinkFile, writeLinkFile, writeLinkKey } from "../src/main/repo-link";
 
 // Keep the developer's own git config, such as a global ignore file, out of the tests.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
@@ -15,11 +15,9 @@ process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 const ORIGIN = "https://kban.test";
 const KEY = "Abcdefgh12345678";
 
-/** Reversible but not plain, so tests can tell a sealed key from the key itself. */
-const sealer: Sealer = {
-  seal: async (plain) => new TextEncoder().encode([...plain].reverse().join("")),
-  open: async (sealed) => [...new TextDecoder().decode(sealed)].reverse().join(""),
-};
+/** Reversible but not plain, like keys older versions of the app sealed into the database. */
+const seal = (plain: string) => new TextEncoder().encode([...plain].reverse().join(""));
+const sealer: Sealer = { open: async (sealed) => [...new TextDecoder().decode(sealed)].reverse().join("") };
 
 let dirs: string[] = [];
 let requests: { url: string; method: string; key: string | null; body?: unknown }[] = [];
@@ -124,7 +122,7 @@ test("creates a protected board for a new repository and links it", async () => 
   expect(r.list()).toEqual([project]);
 });
 
-test("uses the repository's .kban file and its key, and keeps the key sealed", async () => {
+test("uses the repository's .kban file and its key, and keeps the key there, not in the database", async () => {
   const { db, registry: r } = registry();
   const repo = tempDir();
   const id = boardId();
@@ -137,13 +135,9 @@ test("uses the repository's .kban file and its key, and keeps the key sealed", a
   const { project } = await r.add({ path: repo });
   expect(project).toMatchObject({ id, title: "Secret plans", hasKey: true });
   expect(r.key(id)).toBe(KEY);
-  const stored = db.prepare("SELECT key_sealed FROM projects").get() as { key_sealed: Uint8Array };
-  expect(new TextDecoder().decode(stored.key_sealed)).not.toContain(KEY);
-  // The next launch unseals it again.
-  const relaunched = new ProjectRegistry(db, sealer, ORIGIN);
-  expect(relaunched.key(id)).toBeNull();
-  await relaunched.unsealKeys();
-  expect(relaunched.key(id)).toBe(KEY);
+  expect(db.prepare("SELECT key_sealed FROM projects").get()).toEqual({ key_sealed: null });
+  // The next launch reads it from the file again.
+  expect(new ProjectRegistry(db, sealer, ORIGIN).key(id)).toBe(KEY);
   // The link file is left as it was.
   expect(readLinkFile(repo)!.agent).toBe("bot");
   expect(r.inspect(repo).alreadyAdded).toBe(true);
@@ -180,7 +174,7 @@ test("an open board gets a key when it's added, written into the folder's own li
   expect(readLinkFile(repo)).toMatchObject({ path: join(repo, ".kanban"), agent: "bot", key: made[0] });
 });
 
-test("a key made for a tracked link file stays out of it, and out of the repository's history", async () => {
+test("a key made for a tracked link file is written there, with a warning that git tracks it", async () => {
   const { registry: r } = registry();
   const repo = tempDir();
   const id = boardId();
@@ -188,10 +182,13 @@ test("a key made for a tracked link file stays out of it, and out of the reposit
   writeFileSync(join(repo, ".kban"), JSON.stringify({ project: `${ORIGIN}/p/tracked/${id}` }));
   spawnSync("git", ["add", "-f", ".kban"], { cwd: repo });
 
-  const { project, keyInHistory } = await r.add({ path: repo });
+  const warnings = await quietly("warn", () => r.add({ path: repo }));
+  const { project, keyInHistory } = warnings.result;
   expect(project.hasKey).toBe(true);
-  expect(keyInHistory).toBe(false);
-  expect(readLinkFile(repo)!.key).toBeUndefined();
+  expect(keyInHistory).toBe(true);
+  expect(readLinkFile(repo)!.key).toBe(made[0]!);
+  expect(warnings.messages.join("\n")).toContain("git tracks");
+  expect(warnings.messages.join("\n")).not.toContain(made[0]!);
 });
 
 test("a board protected by someone else stays as it is: the app makes no key for it", async () => {
@@ -224,10 +221,9 @@ test("protect gives a project added before keys its board's first key, once", as
   expect(await r.protect(id)).toBe(false);
   expect(made).toHaveLength(1);
 
-  // Stored sealed, for the next launch.
-  const relaunched = new ProjectRegistry(db, sealer, ORIGIN);
-  await relaunched.unsealKeys();
-  expect(relaunched.key(id)).toBe(made[0]!);
+  // Kept in the link file, for the next launch, and not in the database.
+  expect(new ProjectRegistry(db, sealer, ORIGIN).key(id)).toBe(made[0]!);
+  expect(db.prepare("SELECT key_sealed FROM projects").get()).toEqual({ key_sealed: null });
 });
 
 test("protect leaves a link file alone that points at another board, and keeps the key if access can't be set", async () => {
@@ -292,35 +288,196 @@ test("reports a tracked .kban, whose key is in the repository's history", async 
   expect(readFileSync(join(repo, ".gitignore"), "utf8").match(/^\.kban$/gm)).toHaveLength(1);
 });
 
-test("setKey takes effect at once, stores the key sealed, and the last call wins", async () => {
-  const { db, registry: r } = registry();
-  const id = boardId();
-  db.prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, ORIGIN, "P", "/repo", null, 0);
-  const first = r.setKey(id, KEY);
-  expect(r.key(id)).toBe(KEY);
-  const second = r.setKey(id, "Zyxwvuts98765432");
-  await Promise.all([first, second]);
-  const relaunched = new ProjectRegistry(db, sealer, ORIGIN);
-  await relaunched.unsealKeys();
-  expect(relaunched.key(id)).toBe("Zyxwvuts98765432");
+/** Runs `fn` with console[level] captured, returning what it logged. */
+async function quietly<T>(level: "warn" | "error", fn: () => T | Promise<T>): Promise<{ result: T; messages: string[] }> {
+  const original = console[level];
+  const messages: string[] = [];
+  console[level] = (...args: unknown[]) => void messages.push(args.map(String).join(" "));
+  try {
+    return { result: await fn(), messages };
+  } finally {
+    console[level] = original;
+  }
+}
 
-  await r.setKey(id, null);
-  expect(r.key(id)).toBeNull();
-  expect(r.get(id)!.hasKey).toBe(false);
+/** A project row as an older version of the app left it, with its key sealed in the database. */
+function legacyProject(db: Database, repo: string, key: string | null, id = boardId()) {
+  db.prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, ORIGIN, "Legacy", repo, key ? seal(key) : null, 0);
+  return id;
+}
+
+const sealedKey = (db: Database, id: string) => (db.prepare("SELECT key_sealed FROM projects WHERE id = ?").get(id) as { key_sealed: Uint8Array | null }).key_sealed;
+const mode = (path: string) => statSync(path).mode & 0o777;
+
+test("setKey writes the key into .kban, making the file if needed, and the last call wins", () => {
+  const { db, registry: r } = registry();
+  const repo = tempDir();
+  const id = legacyProject(db, repo, null);
+  r.setKey(id, KEY);
+  expect(r.key(id)).toBe(KEY);
+  expect(readLinkFile(repo)).toMatchObject({ project: `${ORIGIN}/p/legacy/${id}`, agent: "claude", key: KEY });
+  expect(mode(join(repo, ".kban"))).toBe(0o600);
+  expect(spawnSync("git", ["check-ignore", "-q", ".kban"], { cwd: repo }).status).toBe(0);
+
+  r.setKey(id, "Zyxwvuts98765432");
+  expect(new ProjectRegistry(db, sealer, ORIGIN).key(id)).toBe("Zyxwvuts98765432");
+  expect(sealedKey(db, id)).toBeNull();
+  expect(r.get(id)!.hasKey).toBe(true);
 });
 
-test("a key that won't unseal counts as none", async () => {
-  const { db } = registry();
-  const id = boardId();
-  db.prepare("INSERT INTO projects (id, origin, title, repo_path, key_sealed, added_at) VALUES (?, ?, ?, ?, ?, ?)").run(id, ORIGIN, "P", "/repo", new Uint8Array([1]), 0);
-  const broken: Sealer = { ...sealer, open: async () => Promise.reject(new Error("Keychain said no")) };
-  const r = new ProjectRegistry(db, broken, ORIGIN);
-  const error = console.error;
-  console.error = () => {};
-  try {
-    await r.unsealKeys();
-  } finally {
-    console.error = error;
-  }
+test("removing a key clears it from .kban and keeps the link", () => {
+  const { db, registry: r } = registry();
+  const repo = tempDir();
+  const id = legacyProject(db, repo, null);
+  writeFileSync(join(repo, ".kban"), JSON.stringify({ project: `${ORIGIN}/p/legacy/${id}`, agent: "bot", key: KEY }));
+  expect(r.get(id)!.hasKey).toBe(true);
+
+  r.setKey(id, null);
   expect(r.key(id)).toBeNull();
+  expect(r.get(id)!.hasKey).toBe(false);
+  const link = readLinkFile(repo)!;
+  expect(link).toMatchObject({ project: `${ORIGIN}/p/legacy/${id}`, agent: "bot" });
+  expect(link.key).toBeUndefined();
+});
+
+test("a key in a .kban that links to another board isn't the project's", () => {
+  const { db, registry: r } = registry();
+  const repo = tempDir();
+  const id = legacyProject(db, repo, null);
+  writeFileSync(join(repo, ".kban"), JSON.stringify({ project: `${ORIGIN}/p/other/${boardId()}`, key: KEY }));
+  expect(r.key(id)).toBeNull();
+});
+
+test("a key that can't be written works until the app quits", async () => {
+  const { db, registry: r } = registry();
+  const id = legacyProject(db, join(tempDir(), "gone"), null);
+  const { messages } = await quietly("error", () => r.setKey(id, KEY));
+  expect(messages).toHaveLength(1);
+  expect(messages[0]).not.toContain(KEY);
+  expect(r.key(id)).toBe(KEY);
+  expect(new ProjectRegistry(db, sealer, ORIGIN).key(id)).toBeNull();
+  r.setKey(id, null);
+  expect(r.key(id)).toBeNull();
+});
+
+test("exportKeys moves keys from the database into each repository's .kban, once", async () => {
+  const { db, registry: r } = registry();
+  // One without a link file, one whose link file has no key, one whose file already has the same key.
+  const bare = tempDir();
+  const linked = tempDir();
+  const same = tempDir();
+  const a = legacyProject(db, bare, KEY);
+  const b = legacyProject(db, linked, "Bbbbbbbbbbbbbbbb");
+  const c = legacyProject(db, same, "Cccccccccccccccc");
+  writeFileSync(join(linked, ".kanban"), JSON.stringify({ project: `${ORIGIN}/p/x/${b}`, agent: "bot" }));
+  writeFileSync(join(same, ".kban"), JSON.stringify({ project: `${ORIGIN}/p/x/${c}`, key: "Cccccccccccccccc" }));
+
+  const result = await r.exportKeys();
+  expect({ ...result, exported: result.exported.sort() }).toEqual({ exported: [a, b, c].sort(), conflicts: [], missing: [], failed: [] });
+  expect(readLinkFile(bare)).toMatchObject({ project: `${ORIGIN}/p/legacy/${a}`, key: KEY });
+  expect(mode(join(bare, ".kban"))).toBe(0o600);
+  expect(readLinkFile(linked)).toMatchObject({ path: join(linked, ".kanban"), agent: "bot", key: "Bbbbbbbbbbbbbbbb" });
+  expect(mode(join(linked, ".kanban"))).toBe(0o600);
+  for (const repo of [bare, same]) expect(spawnSync("git", ["check-ignore", "-q", ".kban"], { cwd: repo }).status).toBe(0);
+  expect(spawnSync("git", ["check-ignore", "-q", ".kanban"], { cwd: linked }).status).toBe(0);
+  for (const id of [a, b, c]) expect(sealedKey(db, id)).toBeNull();
+  expect([r.key(a), r.key(b), r.key(c)]).toEqual([KEY, "Bbbbbbbbbbbbbbbb", "Cccccccccccccccc"]);
+
+  // The next launch has nothing left to move.
+  expect(await new ProjectRegistry(db, sealer, ORIGIN).exportKeys()).toEqual({ exported: [], conflicts: [], missing: [], failed: [] });
+});
+
+test("exportKeys keeps a .kban's different key, and the database keeps its own", async () => {
+  const { db, registry: r } = registry();
+  const repo = tempDir();
+  const id = legacyProject(db, repo, KEY);
+  const file = JSON.stringify({ project: `${ORIGIN}/p/legacy/${id}`, key: "Filekey123456789" });
+  writeFileSync(join(repo, ".kban"), file);
+
+  const { result, messages } = await quietly("warn", () => r.exportKeys());
+  expect(result).toEqual({ exported: [], conflicts: [id], missing: [], failed: [] });
+  expect(messages.join("\n")).toContain("different key");
+  expect(messages.join("\n")).not.toContain(KEY);
+  expect(messages.join("\n")).not.toContain("Filekey123456789");
+  expect(readFileSync(join(repo, ".kban"), "utf8")).toBe(file);
+  expect(sealedKey(db, id)).not.toBeNull();
+  expect(r.key(id)).toBe("Filekey123456789");
+
+  // Setting a key settles it: the database no longer keeps one.
+  r.setKey(id, "Filekey123456789");
+  expect(sealedKey(db, id)).toBeNull();
+});
+
+test("exportKeys leaves a .kban that links to another board alone", async () => {
+  const { db, registry: r } = registry();
+  const repo = tempDir();
+  const id = legacyProject(db, repo, KEY);
+  const file = JSON.stringify({ project: `${ORIGIN}/p/other/${boardId()}` });
+  writeFileSync(join(repo, ".kban"), file);
+
+  const { result } = await quietly("warn", () => r.exportKeys());
+  expect(result.conflicts).toEqual([id]);
+  expect(readFileSync(join(repo, ".kban"), "utf8")).toBe(file);
+  expect(sealedKey(db, id)).not.toBeNull();
+  // It still works until the app quits.
+  expect(r.key(id)).toBe(KEY);
+});
+
+test("exportKeys keeps the key of a project whose folder is gone, until a later launch can export it", async () => {
+  const { db, registry: r } = registry();
+  const repo = join(tempDir(false), "repo");
+  const id = legacyProject(db, repo, KEY);
+
+  const { result, messages } = await quietly("warn", () => r.exportKeys());
+  expect(result).toEqual({ exported: [], conflicts: [], missing: [id], failed: [] });
+  expect(messages.join("\n")).not.toContain(KEY);
+  expect(sealedKey(db, id)).not.toBeNull();
+  expect(r.key(id)).toBe(KEY);
+
+  // The folder is back by the next launch.
+  spawnSync("git", ["init", "-q", repo]);
+  const relaunched = new ProjectRegistry(db, sealer, ORIGIN);
+  expect(await relaunched.exportKeys()).toMatchObject({ exported: [id], missing: [] });
+  expect(readLinkFile(repo)!.key).toBe(KEY);
+  expect(sealedKey(db, id)).toBeNull();
+  expect(relaunched.key(id)).toBe(KEY);
+});
+
+test("exportKeys keeps a key that won't unseal in the database, for a later launch", async () => {
+  const { db } = registry();
+  const repo = tempDir();
+  const id = legacyProject(db, repo, KEY);
+  const r = new ProjectRegistry(db, { open: async () => Promise.reject(new Error("Keychain said no")) }, ORIGIN);
+  const { result } = await quietly("error", () => r.exportKeys());
+  expect(result.failed).toEqual([id]);
+  expect(r.key(id)).toBeNull();
+  expect(sealedKey(db, id)).not.toBeNull();
+  expect(existsSync(join(repo, ".kban"))).toBe(false);
+});
+
+test("writeLinkKey makes git ignore the link file, says if git tracks it, and can remove the key", () => {
+  const repo = tempDir();
+  writeFileSync(join(repo, ".gitignore"), "node_modules");
+  writeLinkFile(repo, { project: `${ORIGIN}/p/x/${boardId()}` });
+  expect(writeLinkKey(readLinkFile(repo)!, KEY)).toEqual({ tracked: false });
+  expect(readFileSync(join(repo, ".gitignore"), "utf8")).toMatch(/^node_modules\n# kban.*\n\.kban\n$/);
+  expect(mode(join(repo, ".kban"))).toBe(0o600);
+  expect(readLinkFile(repo)!.key).toBe(KEY);
+
+  // Already ignored: .gitignore is left as it is.
+  const before = readFileSync(join(repo, ".gitignore"), "utf8");
+  writeLinkKey(readLinkFile(repo)!, "Zyxwvuts98765432");
+  expect(readFileSync(join(repo, ".gitignore"), "utf8")).toBe(before);
+
+  spawnSync("git", ["add", "-f", ".kban"], { cwd: repo });
+  expect(writeLinkKey(readLinkFile(repo)!, KEY)).toEqual({ tracked: true });
+  expect(writeLinkKey(readLinkFile(repo)!, null)).toEqual({ tracked: true });
+  expect(readLinkFile(repo)!.key).toBeUndefined();
+});
+
+test("writeLinkFile narrows an existing file to its owner", () => {
+  const repo = tempDir();
+  writeFileSync(join(repo, ".kban"), "{}", { mode: 0o644 });
+  writeLinkFile(repo, { project: `${ORIGIN}/p/x/${boardId()}`, key: KEY });
+  expect(mode(join(repo, ".kban"))).toBe(0o600);
 });

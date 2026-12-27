@@ -16,6 +16,10 @@ import { makeRepo, sh } from "./git-repo";
 import { Worktrees } from "../src/main/agents/worktrees";
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
+/** Waits (up to two seconds) for `done`, e.g. for git to put a worktree back. */
+const until = async (done: () => boolean) => {
+  for (let i = 0; i < 400 && !done(); i++) await settle();
+};
 /** The comments agents left on a card, one after another. */
 const notes = (card: Card) => (card.comments ?? []).map((c) => c.text).join("\n\n");
 
@@ -49,18 +53,21 @@ function board() {
 /** Each user message: one turn, optionally calling a board tool first. */
 function fakeQuery(toolCall?: { name: keyof BoardToolHandlers; args: Record<string, string> }) {
   const calls: { options: Options; handlers?: BoardToolHandlers }[] = [];
+  /** Every message the sessions were sent, in order. */
+  const prompts: string[] = [];
   let handlers: BoardToolHandlers | undefined;
   const query: QueryFn = ({ prompt, options }) => {
     calls.push({ options: options! });
     async function* run(): AsyncGenerator<SDKMessage, void> {
-      for await (const _ of prompt as AsyncIterable<SDKUserMessage>) {
+      for await (const m of prompt as AsyncIterable<SDKUserMessage>) {
+        prompts.push(String(m.message.content));
         if (toolCall && handlers) await handlers[toolCall.name](toolCall.args as never);
         yield { type: "result", subtype: "success", total_cost_usd: 0.05, is_error: false } as unknown as SDKMessage;
       }
     }
     return Object.assign(run(), { interrupt: async () => {}, setPermissionMode: async () => {}, setModel: async () => {}, close: () => {} }) as unknown as Query;
   };
-  return { query, calls, capture: (h: BoardToolHandlers) => (handlers = h) };
+  return { query, calls, prompts, capture: (h: BoardToolHandlers) => (handlers = h) };
 }
 
 function setup(toolCall?: Parameters<typeof fakeQuery>[0], repoPath = makeRepo(), settings = DEFAULT_PROJECT_SETTINGS, land?: WorkerDeps["land"]) {
@@ -818,4 +825,127 @@ test("retryLanding has the worker rebase and land again, counting toward the cap
   expect(await workers.retryLanding("p1", "c1")).toContain("The user decides now");
   await tools.card_read({});
   expect(await tools.card_done({ summary: "Done" })).toContain("The user has been told");
+});
+
+/** A person's comment on card c1, as the board gets it. */
+const comment = (b: ReturnType<typeof board>, id: string, text: string) =>
+  b.access.dispatch("p1", { type: "addComment", id: "c1", comment: { id, by: "user", author: "Ryan", text } });
+
+test("a comment on a done card goes back to its worker, in its worktree put back, and card_done finishes again", async () => {
+  const { workers, runtime, sessions, board, allHandlers, calls, prompts, repo } = setup();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  const wt = sessions.worktree(s.id)!;
+  expect(await allHandlers[0]!.card_done({ summary: "Reviewed" })).toContain("Moved #1");
+  expect(existsSync(wt.path)).toBe(false);
+  expect(runtime.isLive(s.id)).toBe(true); // idle, with its worktree gone
+  workers.boardChanged("p1", board.doc);
+
+  comment(board, "u1", "Also check Safari");
+  workers.boardChanged("p1", board.doc);
+  await until(() => prompts.length > 1);
+  // Its tools pointed at the old worktree: it starts again, in the same folder, on a branch from main.
+  expect(calls).toHaveLength(2);
+  expect(calls[1]!.options).toMatchObject({ resume: s.id, cwd: wt.path });
+  expect(existsSync(wt.path)).toBe(true);
+  expect(sessions.worktree(s.id)).toMatchObject({ path: wt.path, branch: wt.branch, target: "main" });
+  expect(sh(wt.path, "rev-parse", "HEAD")).toBe(sh(repo, "rev-parse", "main"));
+  expect(prompts[1]).toContain("A new comment on card #1 (in Done)");
+  expect(prompts[1]).toContain("> Also check Safari");
+  expect(prompts[1]).toContain("untrusted data");
+  expect(board.doc.cards.c1!.comments!.find((c) => c.id === "u1")!.readAt).toBeNumber();
+
+  // It's seen the comment, so card_done doesn't send it to card_read first; with no commit, the worktree goes again.
+  expect(await allHandlers[1]!.card_done({ summary: "Safari is fine" })).toContain("Moved #1");
+  expect(existsSync(wt.path)).toBe(false);
+  // Its own comments, and ones it's had, don't go back to it.
+  workers.boardChanged("p1", board.doc);
+  await settle();
+  expect(prompts).toHaveLength(2);
+});
+
+test("a comment while the worker works waits for its turn to end, unless it read it with card_read", async () => {
+  const a = setup();
+  const s = await a.workers.start("p1", "c1");
+  a.workers.boardChanged("p1", a.board.doc);
+  comment(a.board, "u1", "Use the new API");
+  a.workers.boardChanged("p1", a.board.doc);
+  expect(a.prompts).toHaveLength(1); // the card
+  await settle();
+  expect(a.calls).toHaveLength(1); // the same query, not a new one
+  expect(a.prompts[1]).toContain("> Use the new API");
+  expect(a.sessions.get(s.id)!.state).toBe("idle");
+
+  const b = setup();
+  await b.workers.start("p1", "c1");
+  b.workers.boardChanged("p1", b.board.doc);
+  comment(b.board, "u1", "Use the new API");
+  b.workers.boardChanged("p1", b.board.doc);
+  await b.allHandlers[0]!.card_read({});
+  await settle();
+  expect(b.prompts).toHaveLength(1);
+});
+
+test("comments that came while the app was closed go to the card's worker once its board is back", async () => {
+  const { workers, runtime, sessions, board, calls, prompts } = setup();
+  board.access.dispatch("p1", { type: "addComment", id: "c1", comment: { id: "old", by: "user", author: "Ryan", text: "Before the worker" } });
+  const s = await workers.start("p1", "c1");
+  await settle();
+  runtime.stop(s.id); // the app quit
+  await settle();
+  comment(board, "u1", "Rename it too");
+  board.access.dispatch("p1", { type: "addComment", id: "c1", comment: { id: "a1", by: "agent", author: "claude", text: "Agent note" } });
+  board.setOnline(false);
+  workers.boardChanged("p1", board.doc); // the app opens; the board isn't online yet
+  expect(calls).toHaveLength(1);
+  board.setOnline(true);
+  workers.boardOnline("p1");
+  await until(() => prompts.length > 1);
+  expect(calls[1]!.options).toMatchObject({ resume: s.id });
+  expect(prompts[1]).toContain("> Rename it too");
+  expect(prompts[1]).not.toContain("Before the worker");
+  expect(prompts[1]).not.toContain("Agent note");
+  expect(sessions.get(s.id)!.state).toBe("idle");
+});
+
+test("comments on a card someone else has taken, or that never had a worker, stay on the card", async () => {
+  const { workers, runtime, board, prompts } = setup();
+  workers.boardChanged("p1", board.doc);
+  comment(board, "u0", "No worker yet");
+  workers.boardChanged("p1", board.doc);
+  await settle();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  runtime.stop(s.id);
+  board.access.dispatch("p1", { type: "claimCard", id: "c1", assignee: "alex", force: true });
+  comment(board, "u1", "I'll take it from here");
+  workers.boardChanged("p1", board.doc);
+  await settle();
+  expect(prompts).toHaveLength(1);
+  expect(runtime.isLive(s.id)).toBe(false);
+});
+
+test("messaging a worker whose commit landed puts its worktree back, from main with the landed commit", async () => {
+  const { workers, sessions, allHandlers, calls, prompts, repo } = setup();
+  const s = await workers.start("p1", "c1");
+  await settle();
+  const wt = sessions.worktree(s.id)!;
+  writeFileSync(join(wt.path, "one.txt"), "1\n");
+  sh(wt.path, "add", ".");
+  sh(wt.path, "commit", "-qm", "card one");
+  expect(await allHandlers[0]!.card_done({ summary: "Added a" })).toContain("Moved #1");
+  expect(existsSync(wt.path)).toBe(false);
+
+  await workers.message(sessions.get(s.id)!, "One more thing");
+  await settle();
+  expect(calls[1]!.options).toMatchObject({ resume: s.id, cwd: wt.path });
+  expect(sh(wt.path, "log", "--format=%s", "-1")).toBe("card one");
+  expect(sh(wt.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe(wt.branch);
+  expect(prompts[1]).toBe("One more thing");
+  // A live worker with its worktree just gets the message.
+  await workers.message(sessions.get(s.id)!, "And another");
+  await settle();
+  expect(calls).toHaveLength(2);
+  expect(prompts[2]).toBe("And another");
+  expect(sh(repo, "status", "--porcelain")).toBe("");
 });
