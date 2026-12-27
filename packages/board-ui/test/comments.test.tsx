@@ -17,9 +17,6 @@ beforeAll(async () => {
   act = React.act;
   ({ createRoot } = await import("react-dom/client"));
   ({ CardComments } = await import("../src/Comments"));
-  // Markdown.tsx loads the editor once the page is idle. Load it now, while there's a DOM: loaded
-  // after this file removes it, the editor would think it's on a server for every later test.
-  await import("../src/MarkdownEditor");
   ({ CommentCount } = await import("../src/Card"));
   ({ ReadOnlyContext } = await import("../src/lib/readonly"));
   ({ CommentNameContext } = await import("../src/lib/comment-name"));

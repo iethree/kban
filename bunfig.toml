@@ -1,0 +1,4 @@
+[test]
+# Setup every test file relies on, so a file passes whichever others share its run
+# (CI runs subsets: see .github/workflows). See the file for why.
+preload = ["./packages/board-ui/test/preload.ts"]

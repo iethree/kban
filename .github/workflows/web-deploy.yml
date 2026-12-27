@@ -54,9 +54,13 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      # The desktop app's tests are left to its own workflow.
+      # The same command as test.yml, which runs on every pull request, so a deploy never runs tests
+      # in a combination pull requests didn't. Bun runs every test file in one process, so a subset
+      # can fail where the whole suite passes (a file relying on one the subset leaves out): this
+      # step once ran only apps/web, apps/worker, apps/cli and packages, and failed on main after
+      # its pull request had passed. The desktop tests add about half a minute and need only Bun and git.
       - name: Test
-        run: bun test apps/web apps/worker apps/cli packages
+        run: bun test
 
       # wrangler runs `bun run build:client` (the "build" step in wrangler.jsonc) before uploading;
       # that build signs the CLI with KBAN_CLI_SIGNING_KEY.
