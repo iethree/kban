@@ -2,6 +2,7 @@ import type { ConnectionState } from "@kban/client/connection";
 import type { ActivityEntry } from "@kban/shared/activity";
 import type { Op } from "@kban/shared/types";
 import type { Approval, RuntimeEvent } from "../main/agents/runtime";
+import type { QuestionAnswers } from "./questions";
 import type { SessionRecord } from "../main/agents/store";
 import type { SupervisorState } from "../main/agents/supervisor";
 import type { OverviewColumn, ProjectOverview } from "../main/overview";
@@ -82,6 +83,8 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
    * rest of the session, when the approval offers that (`canAlwaysAllow`).
    */
   "agents:respond": (approvalId: string, allow: boolean, message?: string, always?: boolean) => boolean;
+  /** Answers an agent's questions (an approval with `questions`), keyed by question text. */
+  "agents:answer": (approvalId: string, answers: QuestionAnswers) => boolean;
   "agents:toolCalls": (sessionId: string) => { tool: string; summary: string; ok: boolean; at: number }[];
   /** The session's saved transcript, oldest first: SDK user and assistant messages. */
   "agents:history": (sessionId: string) => unknown[];
@@ -387,6 +390,7 @@ export const INVOKE_CHANNELS: readonly InvokeChannel[] = [
   "agents:stop",
   "agents:approvals",
   "agents:respond",
+  "agents:answer",
   "agents:toolCalls",
   "agents:history",
   "agents:subagents",

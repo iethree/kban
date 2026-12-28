@@ -27,6 +27,7 @@ import {
   type Provider,
   type Providers,
 } from "../../ipc/models";
+import { isAskUserQuestion, parseQuestions, questionsSummary, type AgentQuestion, type QuestionAnswers } from "../../ipc/questions";
 import { turnOfMessage, type CodexQueryFn } from "./codex";
 import { blockPushEnv, checkToolUse, gitProbe, type GitGuard } from "./git-guard";
 import { workerEnv } from "./worker-env";
@@ -61,6 +62,12 @@ export interface Approval {
   createdAt: number;
   /** Claude Code offered rules that would allow calls like this one for the rest of the session ("Always allow"). */
   canAlwaysAllow: boolean;
+  /**
+   * Set when the agent asks the user questions (AskUserQuestion): it's answered with `answer`, not
+   * allowed, since allowing it without answers tells the agent the user didn't answer. Empty when
+   * the questions couldn't be read.
+   */
+  questions?: AgentQuestion[];
 }
 
 /**
@@ -375,15 +382,19 @@ export class AgentRuntime {
       const denied = await guardDenies(toolName, input, options.cwd);
       if (denied) return { behavior: "deny", message: denied };
       return new Promise<PermissionResult>((resolve) => {
-        const always = sessionPermissions(suggestions);
+        const asks = isAskUserQuestion(toolName);
+        const questions = asks ? parseQuestions(input) : undefined;
+        // Questions are answered, so no rule could allow the next one.
+        const always = asks ? [] : sessionPermissions(suggestions);
         const approval: Approval = {
           id: crypto.randomUUID(),
           sessionId: id,
           toolName,
           input,
-          summary: summarizeTool(toolName, input),
+          summary: questions?.length ? questionsSummary(questions) : summarizeTool(toolName, input),
           createdAt: (this.deps.now ?? Date.now)(),
           canAlwaysAllow: always.length > 0,
+          ...(questions && { questions }),
         };
         const finish = (result: PermissionResult) => {
           if (!approvals.delete(approval.id)) return;
@@ -542,12 +553,33 @@ export class AgentRuntime {
       const finish = live.approvals.get(approvalId);
       if (!finish) continue;
       const approval = this.pending.get(approvalId);
+      // Questions are answered with `answer`: allowed without answers, the agent hears nobody answered.
+      if (allow && approval?.questions) return false;
       const rules = always ? this.alwaysRules.get(approvalId) : undefined;
       finish(
         allow
           ? { behavior: "allow", updatedInput: approval?.input ?? {}, ...(rules && { updatedPermissions: rules }) }
           : { behavior: "deny", message: message || "The user said no." },
       );
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Answers an agent's questions (an approval with `questions`): the tool runs with the answers,
+   * keyed by question text. Returns false if there's no such question waiting.
+   */
+  answer(approvalId: string, answers: QuestionAnswers) {
+    const approval = this.pending.get(approvalId);
+    if (!approval?.questions) return false;
+    for (const live of this.live.values()) {
+      const finish = live.approvals.get(approvalId);
+      if (!finish) continue;
+      finish({
+        behavior: "allow",
+        updatedInput: { ...approval.input, answers: answers.answers, ...(answers.annotations && { annotations: answers.annotations }) },
+      });
       return true;
     }
     return false;

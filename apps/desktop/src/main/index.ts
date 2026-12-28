@@ -36,6 +36,7 @@ import { registerTerminals } from "./terminal-ipc";
 import { vscodeUrl } from "./editor";
 import { FilesError, registerFiles, resolveOpenable, tempRoots } from "./files";
 import { subagentsOf } from "../ipc/subagents";
+import { readAnswers } from "../ipc/questions";
 import { registerGithub } from "./github";
 import { registerWorktrees } from "./worktrees-ipc";
 import { homedir, hostname, userInfo } from "node:os";
@@ -497,6 +498,10 @@ app.whenReady().then(async () => {
   });
   handle("agents:approvals", () => runtime.pendingApprovals());
   handle("agents:respond", (approvalId, allow, message, always) => runtime.respond(approvalId, allow, message, always));
+  handle("agents:answer", (approvalId, answers) => {
+    const read = readAnswers(answers);
+    return read ? runtime.answer(approvalId, read) : false;
+  });
   handle("agents:toolCalls", (id) => sessions.toolCalls(id));
   const workers = new CardWorkers({
     runtime,

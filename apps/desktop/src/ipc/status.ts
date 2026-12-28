@@ -100,8 +100,8 @@ export function sameStatus(a: AgentStatus, b: AgentStatus): boolean {
 /** One line on what a session waiting for the user wants, e.g. "wants to use Bash: bun test". */
 export function needsYouReason(s: AgentStatus): string {
   const approval = s.needs?.approvals[0];
-  // The summary starts with the tool's name, e.g. "Bash: bun test".
-  if (approval) return `wants to use ${approval.summary}`;
+  // A question's summary is its text; any other's starts with the tool's name, e.g. "Bash: bun test".
+  if (approval) return approval.questions ? `asks: ${approval.summary}` : `wants to use ${approval.summary}`;
   if (s.needs?.question) return `asks: ${s.needs.question}`;
   return s.needs?.reason ?? "is waiting for you";
 }
@@ -131,6 +131,7 @@ export function statusNotice(prev: AgentStatus | null, next: AgentStatus): Statu
   if (next.state !== "needs-you" || !next.needs) return null;
   const known = new Set(prev?.needs?.approvals.map((a) => a.id));
   const fresh = next.needs.approvals.find((a) => !known.has(a.id));
+  if (fresh?.questions) return { kind: "needs-you", ...at, event: "asks you", title: `${next.title} asks you`, body: fresh.summary };
   if (fresh) return { kind: "needs-you", ...at, event: "needs approval", title: `${next.title} needs approval`, body: `Wants to use ${fresh.summary}` };
   if (prev?.state === "needs-you") return null;
   return {

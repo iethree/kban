@@ -13,7 +13,7 @@ import type { CodexQueryParams } from "../src/main/agents/codex";
  * Plays Claude Code: for each user message it optionally asks to use a tool (through canUseTool),
  * then reports a result costing $0.10 more than the last.
  */
-type Script = { askTool?: string; suggestions?: unknown[]; failAuth?: boolean; usage?: unknown; rateLimit?: unknown };
+type Script = { askTool?: string; askInput?: Record<string, unknown>; suggestions?: unknown[]; failAuth?: boolean; usage?: unknown; rateLimit?: unknown };
 
 function fakeQuery(script: Script = {}) {
   const calls: {
@@ -46,7 +46,7 @@ function fakeQuery(script: Script = {}) {
         if (script.askTool) {
           const decision = await options!.canUseTool!(
             script.askTool,
-            { command: "rm -rf build" },
+            script.askInput ?? { command: "rm -rf build" },
             { signal: new AbortController().signal, toolUseID: "t1", suggestions: script.suggestions } as never,
           );
           call.decisions.push(decision);
@@ -171,6 +171,56 @@ test("asks for approval, waits as needs-you, and logs the tool call", async () =
   expect(states(events)).toEqual(["running", "needs-you", "running", "idle"]);
   expect(store.toolCalls(s.id)).toMatchObject([{ tool: "Bash", summary: "Bash: rm -rf build", ok: true }]);
   expect(runtime.respond(approval.id, true)).toBe(false);
+});
+
+const QUESTIONS = {
+  questions: [
+    { question: "Which database?", header: "Database", multiSelect: false, options: [{ label: "Postgres", description: "Hosted" }, { label: "SQLite", description: "A file", preview: "db.sqlite" }] },
+    { question: "Which features?", header: "Features", multiSelect: true, options: [{ label: "Search", description: "" }, { label: "Export", description: "" }] },
+  ],
+};
+
+test("AskUserQuestion comes up as questions to answer, and the answers go back keyed by question text", async () => {
+  // Claude Code offers no rules for it, but even if it did, a question can't be always allowed.
+  const { runtime, store, calls } = setup({ askTool: "AskUserQuestion", askInput: QUESTIONS, suggestions: [{ type: "addRules", rules: [{ toolName: "AskUserQuestion" }], behavior: "allow", destination: "session" }] });
+  // In every permission mode: auto mode asks the user too.
+  const s = runtime.start({ projectId: "p1", cwd: "/r", prompt: "plan it", settings });
+  await settle();
+  expect(store.get(s.id)!.state).toBe("needs-you");
+  const approval = runtime.pendingApprovals()[0]!;
+  expect(approval).toMatchObject({ toolName: "AskUserQuestion", summary: "Which database?\nWhich features?", canAlwaysAllow: false });
+  expect(approval.questions).toEqual([
+    { question: "Which database?", header: "Database", multiSelect: false, other: true, secret: false, options: [{ label: "Postgres", description: "Hosted" }, { label: "SQLite", description: "A file", preview: "db.sqlite" }] },
+    { question: "Which features?", header: "Features", multiSelect: true, other: true, secret: false, options: [{ label: "Search", description: "" }, { label: "Export", description: "" }] },
+  ]);
+
+  // The bug: allowing it without answers made the tool say "The user did not answer the questions."
+  expect(runtime.respond(approval.id, true)).toBe(false);
+  expect(runtime.pendingApprovals()).toHaveLength(1);
+
+  const answers = { answers: { "Which database?": "SQLite", "Which features?": "Search, Export" }, annotations: { "Which database?": { preview: "db.sqlite" } } };
+  expect(runtime.answer(approval.id, answers)).toBe(true);
+  await settle();
+  expect(calls[0]!.decisions).toEqual([{ behavior: "allow", updatedInput: { ...QUESTIONS, ...answers } }]);
+  expect(runtime.pendingApprovals()).toEqual([]);
+  expect(store.get(s.id)!.state).toBe("idle");
+  expect(runtime.answer(approval.id, answers)).toBe(false);
+});
+
+test("skipping an agent's questions denies the tool call; answer() refuses an ordinary approval", async () => {
+  const { runtime, calls } = setup({ askTool: "AskUserQuestion", askInput: QUESTIONS });
+  runtime.start({ projectId: "p1", cwd: "/r", prompt: "plan it", settings });
+  await settle();
+  expect(runtime.respond(runtime.pendingApprovals()[0]!.id, false, "Skipped")).toBe(true);
+  await settle();
+  expect(calls[0]!.decisions).toEqual([{ behavior: "deny", message: "Skipped" }]);
+
+  const bash = setup({ askTool: "Bash" });
+  bash.runtime.start({ projectId: "p1", cwd: "/r", prompt: "clean", settings });
+  await settle();
+  const plain = bash.runtime.pendingApprovals()[0]!;
+  expect(plain.questions).toBeUndefined();
+  expect(bash.runtime.answer(plain.id, { answers: {} })).toBe(false);
 });
 
 test("an approval says when it was asked, and whether it can be always allowed", async () => {
