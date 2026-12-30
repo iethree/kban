@@ -99,7 +99,7 @@ test("resends unconfirmed edits after reconnecting", async () => {
   const { conn, socket } = setup();
   socket().open();
   socket().receive({ t: "init", doc: doc(), version: 1, peers: 1 });
-  conn.dispatch(addCard);
+  conn.dispatch(addCard, "codex");
   const first = socket();
   first.serverClose(1006, "");
   expect(conn.getState().status).toBe("offline");
@@ -108,7 +108,7 @@ test("resends unconfirmed edits after reconnecting", async () => {
   expect(second).not.toBe(first);
   second.open();
   second.receive({ t: "init", doc: doc(), version: 1, peers: 1 });
-  expect(second.sent.some((m) => m.t === "op")).toBe(true);
+  expect(second.sent.find((m) => m.t === "op")).toMatchObject({ op: addCard, agentName: "codex" });
   conn.close();
 });
 

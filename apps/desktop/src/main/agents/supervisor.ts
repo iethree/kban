@@ -2,7 +2,7 @@ import type { McpServerConfig, SDKMessage, Settings } from "@anthropic-ai/claude
 import type { Card, Doc } from "@kban/shared/types";
 import { todoColumnOf } from "@kban/shared/workflow";
 import { newId } from "@kban/shared/validate";
-import { addCard, cardByNumber, cardPatch, columnHolding, columnNamed, readCard } from "./card-ops";
+import { addCard, asAgent, cardByNumber, cardPatch, columnHolding, columnNamed, readCard } from "./card-ops";
 import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import { applyContext, type ContextUsage } from "../../ipc/usage";
 import { supervisorBashHook } from "./gh-policy";
@@ -73,7 +73,6 @@ export interface SupervisorDeps {
    * add a card for an agent here to run, so the supervisor starts nothing by itself.
    */
   hasKey: (projectId: string) => boolean;
-  agentName: string;
   mcpServer: (handlers: SupervisorToolHandlers) => McpServerConfig;
   /** How long a worker waits for the supervisor's answer before asking the user. */
   answerTimeoutMs?: number;
@@ -175,6 +174,7 @@ export class Supervisor {
     const settings = deps.settings(projectId);
     // Carry on the project's last supervisor session, so it remembers what it decided.
     const previous = deps.sessions.list({ projectId }).find((s) => s.role === "supervisor" && s.cwd === project.repoPath);
+    const agentName = previous?.provider ?? deps.runtime.providerFor({ settings });
     const session = deps.runtime.start({
       projectId,
       role: "supervisor",
@@ -190,7 +190,7 @@ export class Supervisor {
       extra: {
         // Read-only gh commands run without asking; other Bash commands follow the permission mode.
         hooks: { PreToolUse: [{ matcher: "Bash", hooks: [supervisorBashHook] }] },
-        mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId)) },
+        mcpServers: { kban_supervisor: deps.mcpServer(this.tools(projectId, agentName)) },
         ...(settings.supervisorCompactTokens !== null && { settings: compactSettings(settings.supervisorCompactTokens) }),
       },
     });
@@ -288,9 +288,10 @@ export class Supervisor {
     const p = this.projects.get(projectId);
     if (!before || !p || p.status === "stopped") return;
     const placed = this.placed.get(projectId);
+    const agentName = p.sessionId && this.deps.sessions.get(p.sessionId)?.provider;
     for (const id of now) {
       const c = doc.cards[id];
-      if (placed?.delete(id) || before.has(id) || !c || (c.assignee && c.assignee !== this.deps.agentName)) continue;
+      if (placed?.delete(id) || before.has(id) || !c || (c.assignee && c.assignee !== agentName)) continue;
       this.notify(projectId, `- #${c.number} ${c.title}: added to the to-do column`);
     }
   }
@@ -402,15 +403,16 @@ export class Supervisor {
   }
 
   /** The supervisor's tools for one project. */
-  tools(projectId: string): SupervisorToolHandlers {
+  tools(projectId: string, agentName: string): SupervisorToolHandlers {
     const { deps } = this;
+    const board = asAgent(deps.board, agentName);
     const doc = () => deps.board.doc(projectId);
     const byNumber = (n: number): Card | undefined => Object.values(doc()?.cards ?? {}).find((c) => c.number === n);
     const offline = "The board is offline. Wait for it to come back.";
     const running = () => this.projects.get(projectId)?.status === "running";
     /** A comment from the supervisor, under the agent's name, so its edits show who made them. */
     const comment = (cardId: string, text: string) =>
-      deps.board.dispatch(projectId, { type: "addComment", id: cardId, comment: { id: newId(), author: deps.agentName, by: "agent", text } });
+      board.dispatch(projectId, { type: "addComment", id: cardId, comment: { id: newId(), author: agentName, by: "agent", text } });
 
     return {
       board_read: async () => {
@@ -426,8 +428,8 @@ export class Supervisor {
       card_claim: async ({ card }) => {
         const c = byNumber(card);
         if (!c) return `There's no card #${card}.`;
-        const from = c.assignee && c.assignee !== deps.agentName ? c.assignee : null;
-        deps.board.dispatch(projectId, { type: "claimCard", id: c.id, assignee: deps.agentName, force: true });
+        const from = c.assignee && c.assignee !== agentName ? c.assignee : null;
+        board.dispatch(projectId, { type: "claimCard", id: c.id, assignee: agentName, force: true });
         return from ? `Claimed #${card}, which ${from} had claimed.` : `Claimed #${card}.`;
       },
       spawn_worker: async ({ card, instructions }) => {
@@ -436,7 +438,11 @@ export class Supervisor {
         if (!c) return `There's no card #${card}.`;
         if (!deps.hasKey(projectId)) return untrustedBoard(card);
         try {
-          const session = await deps.workers.start(projectId, c.id, { extraInstructions: instructions ? `- From the supervisor: ${instructions}` : undefined });
+          const session = await deps.workers.start(projectId, c.id, {
+            // A supervisor can hand its own claim to a worker running a different provider.
+            force: c.assignee === agentName,
+            extraInstructions: instructions ? `- From the supervisor: ${instructions}` : undefined,
+          });
           return `Started a worker on #${card} (session ${session.id}). You'll hear when it finishes.`;
         } catch (err) {
           return `Couldn't start a worker on #${card}: ${err instanceof Error ? err.message : err}`;
@@ -490,7 +496,7 @@ export class Supervisor {
         if (!running()) return "The supervisor is paused, so no landing is retried now.";
         const c = byNumber(card);
         if (!c) return `There's no card #${card}.`;
-        return deps.workers.retryLanding(projectId, c.id);
+        return deps.workers.retryLanding(projectId, c.id, agentName);
       },
       card_create: async (args) => {
         const d = doc();
@@ -498,7 +504,7 @@ export class Supervisor {
         const column = args.column ? columnNamed(d, args.column) : todoColumnOf(d.columns);
         if (!column) return `There's no column "${args.column}". Columns: ${d.columns.map((c) => c.name).join(", ")}.`;
         const asked = this.userTurn(projectId);
-        const added = addCard(deps.board, projectId, column, args);
+        const added = addCard(board, projectId, column, args);
         if (!added) return "The card couldn't be added (the board may be full).";
         deps.sessions.addSupervisorCard(projectId, added.id, asked);
         if (column.id === todoColumnOf(d.columns)?.id) this.placedIn(projectId).add(added.id);
@@ -516,10 +522,10 @@ export class Supervisor {
         const patch = cardPatch(fields);
         const move = to && to.id !== from?.id ? to : undefined;
         if (!Object.keys(patch).length && !move) return "Nothing to change.";
-        if (Object.keys(patch).length) deps.board.dispatch(projectId, { type: "updateCard", id: c.id, patch });
+        if (Object.keys(patch).length) board.dispatch(projectId, { type: "updateCard", id: c.id, patch });
         if (move) {
           if (move.id === todoColumnOf(d.columns)?.id) this.placedIn(projectId).add(c.id);
-          deps.board.dispatch(projectId, { type: "moveCard", id: c.id, columnId: move.id, index: 0 });
+          board.dispatch(projectId, { type: "moveCard", id: c.id, columnId: move.id, index: 0 });
         }
         const changed = Object.keys(patch).join(", ");
         const what = [changed && `changed its ${changed}`, move && `moved it from ${from?.name ?? "?"} to ${move.name}`].filter(Boolean).join(" and ");

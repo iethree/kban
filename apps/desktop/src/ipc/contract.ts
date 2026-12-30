@@ -91,7 +91,7 @@ export interface MainApi extends TerminalApi, FilesApi, GithubApi, WorktreesApi 
   /** The subagents each of these sessions spawned (top level only), from their saved transcripts. Sessions with none are left out. */
   "agents:subagents": (sessionIds: string[]) => Record<string, Subagent[]>;
   /** Claims the card and starts a worker on it. `force` takes over a card someone else claimed. */
-  "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string };
+  "agents:startCard": (projectId: string, cardId: string, force?: boolean) => { ok: true; session: SessionRecord } | { ok: false; error: string; claimedBy?: string };
   /** Picks the session's own model or effort (null: the project's default) and applies it to a running session. */
   "agents:setModel": (sessionId: string, patch: Partial<ModelChoice>) => SessionRecord | null;
   /** Every project with what its agents are doing, for the all-projects board. Connects every board. */

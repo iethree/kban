@@ -459,6 +459,8 @@ export class AgentRuntime {
         // A worker runs a card's text as its prompt, so it gets no secrets it doesn't need.
         ...(store.get(id)!.role === "worker" ? workerEnv(process.env) : process.env),
         ...(guard && !guard.allowPush ? blockPushEnv(process.env) : {}),
+        // Shell commands can inherit markers from the app's parent. Keep explicit kban overrides.
+        ...(!process.env.KBAN_AGENT && !process.env.KANBAN_AGENT ? { KBAN_AGENT: provider } : {}),
         CLAUDE_AGENT_SDK_CLIENT_APP: this.deps.clientApp,
       },
       ...(cap ? { maxBudgetUsd: cap.usd } : {}),
@@ -613,11 +615,16 @@ export class AgentRuntime {
     return resolveChoiceFor(session.provider, session, settings, this.deps.defaults?.() ?? NO_CHOICE);
   }
 
+  /** Bind board tools to the same provider as the session, including a resume or fork. */
+  providerFor(options: Pick<StartOptions, "model" | "settings" | "resume">): Provider {
+    return (options.resume && this.deps.store.get(options.resume)?.provider) || this.providerForNew(options);
+  }
+
   /**
    * The CLI a new session runs: the one its own model needs, else its project's or the app's
    * default model's if that CLI is on, else whichever is on (Claude Code first).
    */
-  private providerForNew(options: StartOptions): Provider {
+  private providerForNew(options: Pick<StartOptions, "model" | "settings">): Provider {
     const enabled = this.deps.providers?.() ?? DEFAULT_PROVIDERS;
     const own = options.model ? providerOf(normalizeModel(options.model)) : null;
     if (own) return own;

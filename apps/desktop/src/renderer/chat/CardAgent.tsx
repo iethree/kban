@@ -3,7 +3,7 @@ import { Bot, MessageSquare } from "lucide-react";
 import type { Card } from "@kban/shared/types";
 import type { SessionRecord } from "../../ipc/contract";
 import { kban } from "../bridge";
-import { confirmTakeOver } from "../board-menu";
+import { startCard } from "../board-menu";
 import { useAgentStatuses } from "../statuses";
 import { StatusBadge } from "./ChatPanel";
 
@@ -25,13 +25,13 @@ export function CardAgent({ projectId, card, onOpenSession }: { projectId: strin
   const latest = sessions[0];
   const status = useAgentStatuses().get(latest?.id ?? "");
   const state = status?.state ?? latest?.state;
-  const claimedByOther = !!card.assignee && card.assignee !== "claude";
 
-  const start = async (force: boolean) => {
+  const start = async () => {
     setBusy(true);
     setError(null);
-    const result = await kban.invoke("agents:startCard", projectId, card.id, force);
+    const result = await startCard(projectId, card);
     setBusy(false);
+    if (!result) return;
     if (!result.ok) return setError(result.error);
     onOpenSession(result.session.id);
   };
@@ -51,10 +51,7 @@ export function CardAgent({ projectId, card, onOpenSession }: { projectId: strin
           type="button"
           className="btn btn-primary btn-sm"
           disabled={busy}
-          onClick={async () => {
-            if (claimedByOther && !(await confirmTakeOver(card))) return;
-            void start(claimedByOther);
-          }}
+          onClick={start}
         >
           <Bot size={13} />
           {latest ? "Start a new agent" : "Start agent"}

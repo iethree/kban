@@ -146,7 +146,7 @@ Todo, In progress and Done.
 | | |
 | --- | --- |
 | `--json` | Machine-readable output for `board`, `show`, `next`, `docs` and `doc` |
-| `--as NAME` / `KBAN_AGENT` | Your name for claims and notes (default: `agent` in `.kban`, then your username) |
+| `--as NAME` / `KBAN_AGENT` | Override the name for claims, comments and activity. The CLI checks `--as`, then `KBAN_AGENT`, the active Claude Code, Codex or Gemini CLI session, then `agent` in `.kban`. Claims and comments fall back to your username. Check with `kban whoami`. |
 | `--project REF` / `KBAN_PROJECT` | Project URL or id, overriding `.kban` |
 | `--key KEY` / `KBAN_KEY` | Key for a protected project, overriding `.kban` |
 | `KBAN_ORIGIN` | Server to use when a project is given as a bare id, or for `kban new` |

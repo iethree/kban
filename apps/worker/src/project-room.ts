@@ -3,7 +3,7 @@ import { describeOp, mergeActivity, type ActivityEntry, type ActivityEvent, type
 import { randomProjectColor } from "@kban/shared/colors";
 import { needsGuess } from "@kban/shared/column-icons";
 import { applyOp, claimConflict, emptyDoc, resolveCardRef } from "@kban/shared/reducer";
-import type { ClientMessage, Doc, Op, ServerMessage } from "@kban/shared/types";
+import { LIMITS, type ClientMessage, type Doc, type Op, type ServerMessage } from "@kban/shared/types";
 import { KEY_CLOSE_CODE, KEY_HEADER, KEY_RE, OLD_KEY_HEADER, PUBLIC_ACCESS, generateKey, hashKey, keyHint, type KeyInfo, type PublicAccess } from "@kban/shared/keys";
 import { spellLabels } from "@kban/shared/labels";
 import { cleanLabels, exportDoc, importDoc, newId, sanitizeOp } from "@kban/shared/validate";
@@ -26,6 +26,12 @@ import {
 } from "./project-size";
 import { SCHEMA_TOO_NEW, SCHEMA_VERSION, migrate } from "./schema";
 import { statsRoom } from "./stats-room";
+
+// A display label only. Never use the caller's name for permissions or usage counters.
+function activityName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return value.replace(/[\x00-\x1f\x7f-\x9f]/g, " ").trim().slice(0, LIMITS.assignee) || undefined;
+}
 
 const MAX_HTTP_OPS = 100;
 /** Activity rows kept per project; older ones are pruned. */
@@ -165,19 +171,19 @@ export class ProjectRoom extends DurableObject<Env> {
    * Writes feed entries attributed to `user` (merging bursts of edits by the
    * same actor into the latest row) and pushes them to browsers.
    */
-  private record(events: ActivityEvent[], at: number, user: Actor) {
+  private record(events: ActivityEvent[], at: number, user: Actor, agentName?: string) {
     if (!events.length) return;
     const written: ActivityEntry[] = [];
     for (const event of events) {
       const last = this.latestActivity();
-      const merged = last && mergeActivity(last, event, at, user);
+      const merged = last && mergeActivity(last, event, at, user, agentName);
       if (merged) {
         const { seq, ...data } = merged;
         this.sql.exec(`UPDATE activity SET at = ?, data = ? WHERE seq = ?`, at, JSON.stringify(data), seq);
         written.push(merged);
         continue;
       }
-      const data = { ...event, at, user };
+      const data = { ...event, at, user, agentName };
       const seq = this.sql
         .exec<{ seq: number }>(`INSERT INTO activity (at, data) VALUES (?, ?) RETURNING seq`, at, JSON.stringify(data))
         .one().seq;
@@ -207,7 +213,7 @@ export class ProjectRoom extends DurableObject<Env> {
    * `{ full }` when the op was refused because it would grow the project past
    * LIMITS.projectBytes (`full` being the size it would have made the project).
    */
-  private commit(op: Op, opId: string, user: Actor): boolean | { full: number } {
+  private commit(op: Op, opId: string, user: Actor, agentName?: string): boolean | { full: number } {
     const at = Date.now();
     const prev = this.load();
     const next = applyOp(prev, op, at);
@@ -216,7 +222,9 @@ export class ProjectRoom extends DurableObject<Env> {
     if (refuseGrowth(op, this.bytes, bytes)) return { full: bytes };
     this.save(prev, next, bytes);
     this.broadcast({ t: "op", opId, op, at, version: this.version });
-    this.record(describeOp(prev, next, op), at, user);
+    // Older clients only include a name on the comment itself.
+    const name = agentName ?? (op.type === "addComment" && user === "agent" ? activityName(op.comment.author) : undefined);
+    this.record(describeOp(prev, next, op), at, user, name);
     // Icon guesses happen on their own when a project loads; they aren't anyone using it.
     if (op.type !== "guessColumnIcon") this.countUsage({ [user]: 1 }, { save: true });
     if (op.type === "init" || op.type === "addColumn" || op.type === "renameColumn" || op.type === "setColumnIcon") {
@@ -638,10 +646,11 @@ export class ProjectRoom extends DurableObject<Env> {
       bytes = after;
     }
 
+    const agentName = isObj(body) ? activityName(body.agentName) : undefined;
     const results = ops.map((op) => {
       const id = opTargetId(op);
       // Everything sent to the HTTP API is attributed to "agent".
-      const changed = this.commit(op, `http-${newId()}`, "agent") === true;
+      const changed = this.commit(op, `http-${newId()}`, "agent", agentName) === true;
       const number = id ? this.load().cards[id]?.number : undefined;
       return { type: op.type, id, ...(number ? { number } : {}), changed };
     });
@@ -738,13 +747,14 @@ export class ProjectRoom extends DurableObject<Env> {
     // Invalid, no-op and already-seen ops are acked back so the sender drops them from its pending queue.
     // A repeat is a resend after a reconnect lost the echo; applying it again could duplicate a note.
     // Until a project exists only an init op can change it, so no other op's id is worth storing.
-    // Edits over the socket come from the browser app, so they're the user's.
     const ack = () => ws.send(JSON.stringify({ t: "ack", opId } satisfies ServerMessage));
     if (!op || (op.type !== "init" && !this.load().initialized)) return ack();
     this.ensureStorage();
     if (!this.opIds.claim(opId)) return ack();
-    // The desktop app's agents edit over the same socket as its user; their comments say they're an agent's.
-    const result = this.commit(op, opId, op.type === "addComment" ? op.comment.by : "user");
+    // Desktop agents share a socket with the user. Older clients only mark agent comments.
+    const agentName = activityName(msg.agentName);
+    const user = op.type === "addComment" ? op.comment.by : agentName ? "agent" : "user";
+    const result = this.commit(op, opId, user, user === "agent" ? agentName : undefined);
     if (typeof result === "object") {
       // Tell the sender why its edit didn't stick; its app drops the edit and shows the error.
       const refused: ServerMessage = { t: "ack", opId, code: PROJECT_FULL, error: projectFullError(result.full) };

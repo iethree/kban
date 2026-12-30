@@ -42,17 +42,17 @@ export type ActivityEvent =
   | { kind: "document.deleted"; document: { id: string; title: string } };
 
 /**
- * Who made a change: "user" for edits made in the browser app, "agent" for
- * edits made through the HTTP API (the CLI, scripts, AI agents).
+ * Human edits use "user". Desktop agents, the CLI and scripts use "agent".
  */
 export type Actor = "user" | "agent";
 
 /**
  * One row of a project's activity feed. `seq` increases; an entry keeps its seq
  * when later edits merge into it. `user` is missing on entries recorded before
- * attribution existed.
+ * attribution existed. The optional agentName is the self-reported name of
+ * the agent performing the operation, independent of the card's assignee.
  */
-export type ActivityEntry = ActivityEvent & { seq: number; at: number; user?: Actor };
+export type ActivityEntry = ActivityEvent & { seq: number; at: number; user?: Actor; agentName?: string };
 
 /** Edits to the same card or document this close together become one entry. */
 export const MERGE_WINDOW_MS = 10 * 60 * 1000;
@@ -194,10 +194,9 @@ export function describeOp(prev: Doc, next: Doc, op: Op): ActivityEvent[] {
  * in a description doesn't flood the feed. Returns the merged entry, or null
  * if they should stay separate.
  */
-export function mergeActivity(last: ActivityEntry, event: ActivityEvent, at: number, user?: Actor): ActivityEntry | null {
+export function mergeActivity(last: ActivityEntry, event: ActivityEvent, at: number, user?: Actor, agentName?: string): ActivityEntry | null {
   if (at - last.at > MERGE_WINDOW_MS) return null;
-  // A person's edit and an agent's edit stay separate so each is attributed correctly.
-  if (last.user !== user) return null;
+  if (last.user !== user || last.agentName !== agentName) return null;
   if (last.kind === "card.edited" && event.kind === "card.edited" && last.card.id === event.card.id) {
     const changes: CardChanges = { ...last.changes };
     for (const key of ["title", "priority", "size", "assignee"] as const) {

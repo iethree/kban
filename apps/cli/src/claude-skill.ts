@@ -20,8 +20,8 @@ Arguments: $ARGUMENTS
    \`kban init <project-url>\`.
 2. If the \`kban\` command is not found, stop. Tell the user to install it with
    \`curl -fsSL ${origin}/install | sh\`.
-3. If that file has no \`agent\` field, add \`--as claude\` to each \`start\`, \`log\`, \`done\` and \`claim\` command.
-   This puts your name on claims and notes.
+3. Run \`kban whoami\` to check the detected agent. If detection missed your session, pass \`--as NAME\`
+   with your own name on writes. Respect explicit identity overrides and leave the shared config alone.
 4. That file can contain the board's key, so it must not be committed. If it is in a git repository, run
    \`git check-ignore <path to the file>\`. If the command prints nothing, add the file's name (\`.kban\` or
    \`.kanban\`) to the \`.gitignore\` file in the same directory. If git already tracks the file, also run

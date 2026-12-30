@@ -1,7 +1,7 @@
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type ProjectSettings } from "../../ipc/contract";
 import type { ModelChoice } from "../../ipc/models";
-import { addCard, cardByNumber, cardPatch, columnNamed } from "./card-ops";
+import { addCard, asAgent, cardByNumber, cardPatch, columnNamed } from "./card-ops";
 import type { ProjectOverview } from "../overview";
 import { RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord } from "./store";
@@ -55,12 +55,13 @@ export class Director {
 
   start(options: { prompt: string; title?: string; resume?: string; fork?: boolean; resumeAt?: string } & Partial<ModelChoice>): SessionRecord {
     const { deps } = this;
+    const settings = deps.settings();
     return deps.runtime.start({
       projectId: DIRECTOR_PROJECT_ID,
       role: "director",
       cwd: deps.cwd,
       title: options.title ?? "Director",
-      settings: deps.settings(),
+      settings,
       prompt: options.prompt,
       ...(options.resume ? { resume: options.resume, fork: !!options.fork } : {}),
       ...(options.resume && options.fork && options.resumeAt ? { resumeAt: options.resumeAt } : {}),
@@ -71,14 +72,15 @@ export class Director {
       extra: {
         // No built-in tools: no files, no shell, no web.
         tools: [],
-        mcpServers: { kban_director: deps.mcpServer(this.tools()) },
+        mcpServers: { kban_director: deps.mcpServer(this.tools(deps.runtime.providerFor({ ...options, settings }))) },
       },
     });
   }
 
   /** The Director's tools. */
-  tools(): DirectorToolHandlers {
+  tools(agentName: string): DirectorToolHandlers {
     const { deps } = this;
+    const board = asAgent(deps.board, agentName);
     const find = (ref: string): DesktopProject | string => {
       const all = deps.projects();
       const needle = ref.trim().toLowerCase();
@@ -154,7 +156,7 @@ export class Director {
           const doc = deps.board.doc(p.id)!;
           const column = args.column ? columnOf(p, args.column) : doc.columns[0];
           if (!column) return `${p.title} has no column "${args.column}". Columns: ${doc.columns.map((c) => c.name).join(", ")}.`;
-          const added = addCard(deps.board, p.id, column, args);
+          const added = addCard(board, p.id, column, args);
           return `Added #${added?.number ?? "?"} ${args.title.trim()} to ${column.name} on ${p.title}.`;
         }),
       card_update: (args) =>
@@ -163,7 +165,7 @@ export class Director {
           if (!card) return `There's no card #${args.card} on ${p.title}.`;
           const patch = cardPatch(args);
           if (!Object.keys(patch).length) return "Nothing to change.";
-          deps.board.dispatch(p.id, { type: "updateCard", id: card.id, patch });
+          board.dispatch(p.id, { type: "updateCard", id: card.id, patch });
           return `Updated #${card.number} on ${p.title}.`;
         }),
       card_move: (args) =>
@@ -172,7 +174,7 @@ export class Director {
           if (!card) return `There's no card #${args.card} on ${p.title}.`;
           const column = columnOf(p, args.column);
           if (!column) return `${p.title} has no column "${args.column}".`;
-          deps.board.dispatch(p.id, { type: "moveCard", id: card.id, columnId: column.id, index: 0 });
+          board.dispatch(p.id, { type: "moveCard", id: card.id, columnId: column.id, index: 0 });
           return `Moved #${card.number} to ${column.name}.`;
         }),
     };

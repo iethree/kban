@@ -90,10 +90,10 @@ export class ProjectApi {
   revokeKey = (id: string) => this.request<{ ok: true }>(`/keys/${id}`, { method: "DELETE" });
 
   /** Applies ops in order. Ops may leave out ids, which the server fills in. */
-  ops = (ops: (Op | Record<string, unknown>)[]) =>
+  ops = (ops: (Op | Record<string, unknown>)[], agentName?: string) =>
     this.request<OpsResult>("/ops", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ops }),
+      body: JSON.stringify({ ops, agentName }),
     });
 }

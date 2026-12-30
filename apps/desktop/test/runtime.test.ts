@@ -538,6 +538,8 @@ test("a session on a Codex model runs on Codex, and keeps Codex's thread id", as
   expect(codex[0]!.prompts).toEqual(["Hi"]);
   expect(codexCalls[0]).toMatchObject({ sessionId: s.id, executable: "/opt/homebrew/bin/codex", thread: { resume: null, fork: false } });
   expect(codexCalls[0]!.options.model).toBe("codex:gpt-6");
+  const env = codexCalls[0]!.options.env!;
+  expect(env.KBAN_AGENT || env.KANBAN_AGENT).toBe(process.env.KBAN_AGENT || process.env.KANBAN_AGENT || "codex");
   expect(store.get(s.id)).toMatchObject({ provider: "codex", externalId: null });
   codexCalls[0]!.thread.onThread("th-1");
   expect(store.get(s.id)!.externalId).toBe("th-1");

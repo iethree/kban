@@ -82,6 +82,14 @@ export function envSetting(env: Record<string, string | undefined>, name: string
   return env[`KBAN_${name}`] || env[`KANBAN_${name}`] || undefined;
 }
 
+/** Detect an active shell tool, never credentials or SDKs that may be installed for several providers. */
+export function activeAgent(env: Record<string, string | undefined>): string | undefined {
+  if (env.GEMINI_CLI === "1") return "gemini";
+  if (env.CLAUDECODE === "1" || env.CLAUDE_CODE_SESSION_ID) return "claude";
+  if (env.CODEX_THREAD_ID || env.CODEX_SESSION_ID) return "codex";
+  return undefined;
+}
+
 // -- projects -----------------------------------------------------------------
 
 export interface ProjectRef {
@@ -279,7 +287,7 @@ export function formatActivity(e: ActivityEntry, s: Style = plain): string {
     }
   })();
   // Who made the change; blank for entries recorded before attribution existed.
-  const who = (e.user ?? "").padEnd(5);
+  const who = (e.agentName ?? e.user ?? "").padEnd(5);
   return `${s.dim(timestamp(e.at))}  ${e.user === "agent" ? s.cyan(who) : s.dim(who)}  ${what}`;
 }
 
@@ -325,6 +333,7 @@ function helpBody(origin: string): string {
     `Typical loop:  kban next → kban start 12 → kban comments 12 → kban log 12 "…" → kban done 12 "…"`,
     "",
     section("Setup", [
+      ["kban whoami", "Show the name and project this command will use"],
       ["kban new <title> [--columns A,B,C]", "Create a project and link this directory"],
       ["kban init <project-url> [--key K]", "Link this directory to an existing project (and its key)"],
       ["kban url", "Print the project's web address for humans"],
@@ -379,8 +388,8 @@ function helpBody(origin: string): string {
     "",
     "Options",
     "  --json           JSON output for board, show, next, docs and doc",
-    "  --as NAME        Who you are, for claims and comments",
-    '                   (default: $KBAN_AGENT, "agent" in .kban, then your username)',
+    "  --as NAME        Your name for claims, comments and activity",
+    '                   (default: $KBAN_AGENT, active Claude/Codex/Gemini session, "agent" in .kban, then your username)',
     "  --project REF    Project URL or id (default: $KBAN_PROJECT, then the nearest .kban file)",
     '  --key KEY        Key for a protected project (default: $KBAN_KEY, then "key" in .kban)',
     "  --no-color       Plain output (also: NO_COLOR=1). Color is only used in a terminal.",
