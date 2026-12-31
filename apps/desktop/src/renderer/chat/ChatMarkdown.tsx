@@ -1,6 +1,9 @@
-import { useMemo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { renderMarkdown } from "@kban/board-ui/Markdown";
+import { fenceLanguage, highlight, languageLabel, loadLanguage } from "../code/highlight";
 import { Thumbnails } from "../images";
+import { CopyButton } from "./CopyButton";
 import { imageRefs, localPath } from "./model";
 
 /**
@@ -9,13 +12,72 @@ import { imageRefs, localPath } from "./model";
  * would show as broken. Local files become their alt text, with a thumbnail the main process reads
  * (in the chat, where there's an ImageSource), and web images become links to them.
  */
-export function ChatMarkdown({ source, thumbnails = true }: { source: string; /** False while the text streams. */ thumbnails?: boolean }) {
+export const ChatMarkdown = memo(function ChatMarkdown({
+  source,
+  thumbnails = true,
+}: {
+  source: string;
+  /** False while the text streams. */ thumbnails?: boolean;
+}) {
   const { html, local } = useMemo(() => withLoadableImages(renderMarkdown(source)), [source]);
   const paths = useMemo(() => [...new Set([...imageRefs(source), ...local])], [source, local]);
   return (
     <>
-      <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />
+      {thumbnails && html.includes("<pre>") ? <WithCode html={html} /> : <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} />}
       {thumbnails && <Thumbnails paths={paths} />}
+    </>
+  );
+});
+
+/** Replace fenced code in the sanitized markup, including inside lists and quotes.
+ * Use actual DOM nodes as portal targets so message HTML cannot name an action. */
+function WithCode({ html }: { html: string }) {
+  const { body, blocks } = useMemo(() => {
+    const body = document.createElement("div");
+    body.className = "markdown";
+    body.innerHTML = html;
+    const blocks = [...body.querySelectorAll("pre > code:only-child")].map((code) => {
+      const slot = document.createElement("div");
+      slot.className = "chat-code";
+      code.parentElement!.replaceWith(slot);
+      const tag = [...code.classList].find((c) => c.startsWith("language-"))?.slice(9) ?? "";
+      return { slot, tag, text: code.textContent ?? "" };
+    });
+    return { body, blocks };
+  }, [html]);
+  return (
+    <>
+      <div
+        ref={(el) => {
+          if (el) el.replaceChildren(body);
+        }}
+        className="chat-code-body"
+      />
+      {blocks.map(({ slot, tag, text }, i) => createPortal(<CodeBlock tag={tag} text={text} />, slot, String(i)))}
+    </>
+  );
+}
+
+function CodeBlock({ tag, text }: { tag: string; text: string }) {
+  const [html, setHtml] = useState<string | null>(null);
+  const language = fenceLanguage(tag);
+  useEffect(() => {
+    let live = true;
+    if (language)
+      void loadLanguage(language).then((ok) => {
+        if (live && ok) setHtml(highlight(text, language));
+      });
+    return () => {
+      live = false;
+    };
+  }, [language, text]);
+  return (
+    <>
+      <div className="chat-code-head">
+        <span>{(html && language && languageLabel(language)) || tag || "Code"}</span>
+        <CopyButton label="Copy code" text={text} />
+      </div>
+      <pre>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}</pre>
     </>
   );
 }

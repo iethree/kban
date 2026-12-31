@@ -43,7 +43,7 @@ function mount(items: ChatItem[], props: { running?: boolean; live?: boolean; fo
   const render = (next: ChatItem[]) =>
     act(() => root.render(React.createElement(ItemList, { items: next, running: false, ...props, onOpen: () => {}, onFork: () => {} })));
   render(items);
-  return { host, render };
+  return { host, render, unmount: () => act(() => root.unmount()) };
 }
 
 const click = (el: Element | null) => act(() => (el as HTMLElement).click());
@@ -127,7 +127,7 @@ test("a session that isn't working (finished, or waiting for the user) shows no 
   expect(host.querySelector(".run-eq")).toBeNull();
 });
 
-test("arrows follow sessions and messages, leave composer keys alone and restore the opened session on return", async () => {
+test("arrows follow sessions and messages, recall prompts in an empty composer and restore the opened session on return", async () => {
   const { ChatPanel } = await import("../src/renderer/chat/ChatPanel");
   Object.assign(window, { kban: {
     on: () => () => {},
@@ -162,6 +162,11 @@ test("arrows follow sessions and messages, leave composer keys alone and restore
   expect(document.activeElement?.textContent).toBe("Question");
   const input = host.querySelector("textarea")!;
   input.focus();
+  act(() => { expect(key("ArrowUp")).toBe(false); });
+  expect(input.value).toBe("Question");
+  act(() => { expect(key("ArrowDown")).toBe(false); });
+  expect(input.value).toBe("");
+  typeText(input, "Keep editing");
   expect(key("ArrowUp")).toBe(true);
   expect(document.activeElement).toBe(input);
   click(host.querySelector('[aria-label="All sessions"]'));
@@ -220,4 +225,155 @@ test("agents panel: Shift+F10 opens a session's actions at its row, Escape retur
   click(host.querySelector('[aria-label="New chat"]'));
   expect(document.activeElement).toBe(host.querySelector(".chat-composer textarea"));
   act(() => root.unmount());
+});
+
+function typeText(input: HTMLTextAreaElement | HTMLInputElement, value: string) {
+  act(() => {
+    const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const press = async (el: Element, key: string, init?: KeyboardEventInit) => {
+  await act(async () => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+  });
+};
+
+async function openChat(id: string) {
+  const { ChatPanel } = await import("../src/renderer/chat/ChatPanel");
+  const sent: string[] = [];
+  Object.assign(window, { kban: {
+    on: () => () => {},
+    invoke: async (channel: string, ...args: string[]) => {
+      switch (channel) {
+        case "agents:list": return [{ id, title: id, state: "running", updatedAt: 1 }];
+        case "agents:history": return [
+          { type: "user", uuid: "u", message: { content: "First" } },
+          { type: "assistant", uuid: "a", message: { content: [{ type: "text", text: "Reply\ncontinued" }] } },
+          { type: "user", uuid: "v", message: { content: "Second" } },
+        ];
+        case "agents:send":
+          sent.push(args[1]!);
+          return sent.length === 1 ? { ok: false, error: "Try again" } : { ok: true };
+        case "agents:subagents": return {};
+        case "agents:statuses": return [];
+        case "settings:get": return { app: {}, projects: [] };
+        case "files:list": return { ok: true, more: false, entries: args[1] === "src" ? [
+          { name: "app.ts", kind: "file", path: "src/app.ts" },
+          { name: "test file.ts", kind: "file", path: "src/test file.ts" },
+        ] : [{ name: "src", kind: "dir", path: "src" }] };
+        default: throw new Error(channel);
+      }
+    },
+  } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const project = { id, title: "Kban", repoPath: "/repo", origin: "", url: "", hasKey: true };
+  await act(async () => root.render(<ChatPanel project={project} focus={{ id }} />));
+  const button = (name: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)!;
+  return { host, input: host.querySelector("textarea")!, button, sent, unmount: () => act(() => root.unmount()) };
+}
+
+test("prompt history, reuse and quotes keep the session draft separate from new chat", async () => {
+  const { host, input, button, unmount } = await openChat("draft");
+  await press(input, "ArrowUp");
+  expect(input.value).toBe("Second");
+  await press(input, "ArrowUp");
+  expect(input.value).toBe("First");
+  await press(input, "ArrowDown");
+  expect(input.value).toBe("Second");
+  typeText(input, "Draft");
+  click(button("Reuse prompt"));
+  expect(input.value).toBe("Draft\n\nFirst");
+  click(button("Quote response"));
+  expect(input.value).toBe("Draft\n\nFirst\n\n> Reply\n> continued\n\n");
+  expect(document.activeElement).toBe(input);
+  click(button("New chat"));
+  expect(host.querySelector("textarea")!.value).toBe("");
+  await act(async () => host.querySelector<HTMLElement>("[data-session-id]")!.click());
+  expect(host.querySelector("textarea")!.value).toBe(input.value);
+  unmount();
+});
+
+test("file references insert relative paths at the caret and don't submit the draft", async () => {
+  const { host, input, button, sent, unmount } = await openChat("file");
+  typeText(input, "Read please");
+  input.setSelectionRange(5, 5);
+  await act(async () => button("Reference a repository file").click());
+  const filter = host.querySelector("input")!;
+  await press(filter, "Enter");
+  typeText(filter, "test");
+  await press(filter, "Enter");
+  expect(input.value).toBe("Read `src/test file.ts` please");
+  expect(document.activeElement).toBe(input);
+  expect(sent).toEqual([]);
+  unmount();
+});
+
+test("a failed send keeps the draft without a ghost message, retry queues just once", async () => {
+  const { host, input, sent, button, unmount } = await openChat("retry");
+  typeText(input, "Continue");
+  await press(input, "Enter", { shiftKey: true });
+  await press(input, "Enter", { isComposing: true });
+  expect(sent).toEqual([]);
+  await press(input, "Enter");
+  expect(input.value).toBe("Continue");
+  expect(host.querySelector(".chat-error")?.textContent).toBe("Try again");
+  expect(host.querySelector(".chat-queued")).toBeNull();
+  await act(async () => button("Queue message").click());
+  expect(input.value).toBe("");
+  expect(sent).toEqual(["Continue", "Continue"]);
+  expect(host.querySelectorAll(".chat-queued")).toHaveLength(1);
+  unmount();
+});
+
+test("scrolling up pauses following until Jump to latest", async () => {
+  const { host, button, unmount } = await openChat("scroll");
+  const log = host.querySelector<HTMLElement>(".chat-log")!;
+  Object.defineProperty(log, "scrollHeight", { value: 1250 });
+  act(() => { log.dispatchEvent(new Event("scroll")); });
+  expect(log.scrollTop).toBe(0);
+  click(button("Jump to latest"));
+  expect(log.scrollTop).toBe(1250);
+  expect(button("Jump to latest")).toBeNull();
+  unmount();
+});
+
+test("completed fenced code is highlighted and copies exactly, untrusted tags stay inert", async () => {
+  const { ChatMarkdown } = await import("../src/renderer/chat/ChatMarkdown");
+  const { loadLanguage } = await import("../src/renderer/code/highlight");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const snippet = 'const html = "<script>alert(1)</script>";\n';
+  const source = "Example\n\n```ts\n" + snippet + "```\n\n```constructor\nunknown\n```";
+  await act(async () => root.render(<ChatMarkdown source={source} thumbnails={false} />));
+  expect(host.querySelector(".chat-code")).toBeNull();
+  await act(async () => root.render(<ChatMarkdown source={source} />));
+  // The language's files load from disk, so wait for them rather than for a set time.
+  await act(async () => { await loadLanguage("typescript"); });
+  expect(host.querySelector(".hljs-keyword")?.textContent).toBe("const");
+  expect(host.querySelector("script")).toBeNull();
+  expect(host.querySelectorAll(".chat-code")).toHaveLength(2);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Copy code"]')!.click());
+  expect(await navigator.clipboard.readText()).toBe(snippet);
+  act(() => root.unmount());
+});
+
+test("long prompts and command output expand in place, while copy includes the entire prompt", async () => {
+  const prompt = "long ".repeat(150) + "end of prompt";
+  const command = "x".repeat(4100) + "end of output";
+  const { host, unmount } = mount([{ kind: "user", text: prompt, id: "u" }, bash("command", command)]);
+  expect(host.querySelector(".chat-user")?.textContent).not.toContain("end of prompt");
+  expect(host.querySelector(".chat-output")?.textContent).not.toContain("end of output");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Copy prompt"]')!.click());
+  expect(await navigator.clipboard.readText()).toBe(prompt);
+  click(host.querySelector(".chat-user .chat-expand"));
+  click(host.querySelector(".chat-output .chat-expand"));
+  expect(host.querySelector(".chat-user")?.textContent).toContain("end of prompt");
+  expect(host.querySelector(".chat-output")?.textContent).toContain("end of output");
+  unmount();
 });
