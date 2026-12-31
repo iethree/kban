@@ -219,8 +219,8 @@ export function activeThinking(items: readonly ChatItem[], running: boolean): st
 }
 
 /** The user's message, shown at once; `queued` while the agent is still on its current turn. */
-export function addUserMessage(state: ChatState, text: string, queued: boolean): ChatState {
-  return { ...state, items: [...state.items, { kind: "user", id: `local:${crypto.randomUUID()}`, text, queued }] };
+export function addUserMessage(state: ChatState, text: string, queued: boolean, id = `local:${crypto.randomUUID()}`): ChatState {
+  return { ...state, items: [...state.items, { kind: "user", id, text, queued }] };
 }
 
 /** The sessions list's order: the supervisor's sessions first, then the rest, each keeping its order. */

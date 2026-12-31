@@ -1,9 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
+  ArrowDown,
   Bot,
   Brain,
   ChevronRight,
   CircleStop,
+  CopyPlus,
   ExternalLink,
   Eye,
   GitFork,
@@ -12,8 +14,8 @@ import {
   Maximize2,
   Plus,
   Radar,
+  Reply,
   Search,
-  SendHorizontal,
   SquarePen,
   Terminal,
   Wrench,
@@ -29,6 +31,8 @@ import { kban } from "../bridge";
 import { showSessionMenu } from "./session-menu";
 import { useAgentStatuses, useMarkSeen } from "../statuses";
 import { ImageSource, Thumbnails } from "../images";
+import { Composer, type ComposerHandle } from "./Composer";
+import { CopyButton } from "./CopyButton";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
   activeThinking,
@@ -138,11 +142,16 @@ export function ChatPanel({
       prompt: prompt || undefined,
       title: prompt.split("\n")[0]!.slice(0, 80),
       ...(fork ? { resume: fork.from, fork: true, resumeAt: fork.at } : choice),
-    });
-    if (!result.ok) return setError(result.error);
+    }).catch((error: unknown) => ({ ok: false as const, error: String(error) }));
+    if (!result.ok) {
+      setError(result.error);
+      return false;
+    }
+    if (!fork) focusNext.current = ".chat-composer textarea";
     setSessions((list) => [result.session, ...list.filter((s) => s.id !== result.session.id)]);
     setAgentFocus(null);
     setSelected(result.session.id);
+    return true;
   };
 
   // Only move focus on a transition from the list or its Back button. Opening a
@@ -236,10 +245,13 @@ export function ChatPanel({
             onOpen={openSession}
             {...(supervisor && { onStartSupervisor: startSupervisor })}
           />
-          <div className="chat-controls">
-            <ModelPicker value={choice} inherited={defaults} onChange={(patch) => setChoice((c) => ({ ...c, ...patch }))} />
-          </div>
-          <Composer placeholder={placeholder} busy={false} onSend={(text) => void start(text)} />
+          <Composer
+            key={project.id}
+            projectId={project.id}
+            placeholder={placeholder}
+            controls={<ModelPicker value={choice} inherited={defaults} onChange={(patch) => setChoice((c) => ({ ...c, ...patch }))} />}
+            onSend={start}
+          />
         </>
       )}
     </aside>
@@ -366,11 +378,13 @@ function backFrom(subagents: Subagents, toolUseId: string, session: string): { l
   return spawner ? { label: spawner.description, to: spawner.toolUseId } : { label: session, to: null };
 }
 
-/**
- * What the chat's items need to show a subagent: the session's chat, whether the session is running
- * (so a subagent's thinking can show as working), and a way to open one.
- */
-const ThreadContext = createContext<{ chat: ChatState; running: boolean; openAgent: (toolUseId: string) => void } | null>(null);
+/** Shared by messages, including those nested in work groups and subagent threads. */
+const ThreadContext = createContext<{
+  chat: ChatState;
+  running: boolean;
+  openAgent: (toolUseId: string) => void;
+  composer: RefObject<ComposerHandle | null> | null;
+} | null>(null);
 
 function SessionChat({
   project,
@@ -412,25 +426,32 @@ function SessionChat({
     },
   });
   const scroller = navigation.ref;
-  const stuck = useRef(true);
+  const [following, setFollowing] = useState(true);
   // What the agent waits on the user for, from its status; ones just answered hide until that catches up.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const waiting = waitingFor(status?.needs, answered);
   const question = waiting.find((w) => w.kind === "question");
-  const answerInput = useRef<HTMLTextAreaElement>(null);
+  const composer = useRef<ComposerHandle>(null);
   const answerId = useId();
   const dismiss = (key: string) => setAnswered((keys) => new Set(keys).add(key));
 
-  // Follow new output, unless the user scrolled up to read.
-  useEffect(() => {
+  const latest = useCallback(() => {
     const el = scroller.current;
-    if (el && stuck.current) el.scrollTop = el.scrollHeight;
-  }, [chat.items, chat.threads, agentView]);
-
-  const openAgent = useCallback((toolUseId: string) => {
-    stuck.current = true;
-    setAgentView(toolUseId);
-  }, []);
+    if (el) el.scrollTop = el.scrollHeight;
+    setFollowing(true);
+  }, [scroller]);
+  useLayoutEffect(latest, [latest, agentView]);
+  // Follow output and changes to the available height (e.g. a growing draft),
+  // but leave the reader in place when they scroll up or expand older work.
+  useLayoutEffect(() => {
+    if (following) latest();
+  }, [chat.items, chat.threads, following, latest]);
+  useLayoutEffect(() => {
+    if (!following || !scroller.current) return;
+    const observer = new ResizeObserver(latest);
+    observer.observe(scroller.current);
+    return () => observer.disconnect();
+  }, [following, latest, scroller]);
 
   // Images the chat shows load from the project; relative paths start in the session's folder.
   const imageSource = useMemo(() => ({ projectId: project.id, base: current.cwd }), [project.id, current.cwd]);
@@ -440,61 +461,69 @@ function SessionChat({
     if (!result.ok) setError(result.error);
   };
 
+  const controls = (
+    <>
+      <ModelPicker
+        value={{ model: current.model, effort: current.effort }}
+        inherited={defaults}
+        provider={current.provider}
+        onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
+      />
+      {current.role === "supervisor" ? (
+        // The supervisor's cost is only in its context meter's card.
+        <ContextMeter context={context} costUsd={current.costUsd} />
+      ) : (
+        <>
+          <ContextMeter context={context} />
+          {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
+        </>
+      )}
+      <button type="button" className="chat-action" onClick={() => void open(".")} title="Open the repository" aria-label="Open the repository">
+        <ExternalLink size={13} />
+      </button>
+      {busy && (
+        <button type="button" className="chat-action chat-stop" title="Stop agent" aria-label="Stop agent" onClick={() => void kban.invoke("agents:interrupt", session.id)}>
+          <CircleStop size={17} />
+        </button>
+      )}
+    </>
+  );
+
   return (
     <>
-      <div
-        className="chat-log"
-        tabIndex={-1}
-        {...navigation}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-        }}
-      >
-        <ImageSource.Provider value={imageSource}>
-          <ThreadContext.Provider value={{ chat, running, openAgent }}>
-            {agentView ? (
-              <SubagentView
-                toolUseId={agentView}
-                back={backFrom(chat.subagents, agentView, sessionTitle(current))}
-                onBack={setAgentView}
-                onOpen={open}
-              />
-            ) : (
-              <ItemList items={chat.items} running={running} live={busy || running} folds onOpen={open} onFork={onFork} />
-            )}
-          </ThreadContext.Provider>
-        </ImageSource.Provider>
-        {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p {...rovingItem} className="chat-failed">{record.error}</p>}
-      </div>
-      {error && <p className="form-error chat-error">{error}</p>}
-      <div className="chat-controls">
-        <ModelPicker
-          value={{ model: current.model, effort: current.effort }}
-          inherited={defaults}
-          provider={current.provider}
-          onChange={(patch) => void kban.invoke("agents:setModel", session.id, patch)}
-        />
-        <span className="chat-header-fill" />
-        {current.role === "supervisor" ? (
-          // The supervisor's cost is only in its context meter's card.
-          <ContextMeter context={context} costUsd={current.costUsd} />
-        ) : (
-          <>
-            <ContextMeter context={context} />
-            {record && record.costUsd > 0 && <span className="chat-cost">${record.costUsd.toFixed(2)}</span>}
-          </>
-        )}
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => void open(".")} title="Open the repository">
-          <ExternalLink size={13} />
-        </button>
-        {busy && (
-          <button type="button" className="btn btn-sm" onClick={() => void kban.invoke("agents:interrupt", session.id)}>
-            <CircleStop size={13} />
-            Stop
+      <div className="chat-timeline">
+        <div
+          className="chat-log"
+          tabIndex={-1}
+          {...navigation}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+          }}
+        >
+          <ImageSource.Provider value={imageSource}>
+            <ThreadContext.Provider value={{ chat, running, openAgent: setAgentView, composer: !agentView || question ? composer : null }}>
+              {agentView ? (
+                <SubagentView
+                  toolUseId={agentView}
+                  back={backFrom(chat.subagents, agentView, sessionTitle(current))}
+                  onBack={setAgentView}
+                  onOpen={open}
+                />
+              ) : (
+                <ItemList items={chat.items} running={running} live={busy || running} folds onOpen={open} onFork={onFork} />
+              )}
+            </ThreadContext.Provider>
+          </ImageSource.Provider>
+          {(record?.state === "failed" || record?.state === "needs-you") && record.error && <p {...rovingItem} className="chat-failed">{record.error}</p>}
+        </div>
+        {!following && (
+          <button type="button" className="chat-latest" onClick={latest} title="Jump to latest" aria-label="Jump to latest">
+            <ArrowDown size={15} />
           </button>
         )}
       </div>
+      {error && <p className="form-error chat-error">{error}</p>}
       <WaitingForYou
         items={waiting}
         answerId={answerId}
@@ -506,24 +535,33 @@ function SessionChat({
           dismiss(`approval:${approval.id}`);
           void kban.invoke("agents:answer", approval.id, answers);
         }}
-        onFocusAnswer={() => answerInput.current?.focus()}
+        onFocusAnswer={() => composer.current?.focus()}
       />
       {/* A question is answered here even while a subagent is being looked at. */}
       {(!agentView || question) && (
         <Composer
           placeholder={composerPlaceholder(busy, waiting)}
-          busy={busy}
-          inputRef={answerInput}
+          ref={composer}
+          projectId={project.id}
+          sessionId={session.id}
+          items={chat.items}
+          queued={busy && !question}
+          controls={controls}
           describedBy={question ? answerId : undefined}
           onSend={async (text) => {
             setError(null);
             // Any message answers the question: the runtime takes it as the reply.
-            if (question) dismiss(question.key);
             const result = await send(text);
             if (!result.ok) setError(result.error);
+            else {
+              if (question) dismiss(question.key);
+              latest();
+            }
+            return result.ok;
           }}
         />
       )}
+      {agentView && !question && <div className="chat-controls">{controls}</div>}
     </>
   );
 }
@@ -616,27 +654,9 @@ function Item({
 }) {
   switch (item.kind) {
     case "user":
-      return (
-        <>
-          <div {...rovingItem} className={`chat-user${item.queued ? " is-queued" : ""}`}>
-            {item.text}
-            {item.queued && <span className="chat-queued">Queued</span>}
-          </div>
-          <Thumbnails paths={imageRefs(item.text)} />
-        </>
-      );
+      return <UserMessage item={item} />;
     case "text":
-      return (
-        <div {...rovingItem} className="chat-text">
-          {/* No thumbnails while it streams: a path half written isn't one to load yet. */}
-          <ChatMarkdown source={item.text} thumbnails={!item.streaming} />
-          {item.uuid && (
-            <button type="button" className="chat-fork" onClick={() => onFork(item.uuid)} title="Fork the session from here">
-              <GitFork size={12} />
-            </button>
-          )}
-        </div>
-      );
+      return <ReplyMessage item={item} onFork={onFork} />;
     case "thinking":
       return (
         <details className={`chat-thinking${active ? " is-active" : ""}`} open={item.streaming}>
@@ -654,6 +674,61 @@ function Item({
     case "result":
       return item.error ? <p {...rovingItem} className="chat-failed">{item.error}</p> : <hr className="chat-turn" />;
   }
+}
+
+function UserMessage({ item }: { item: Extract<ChatItem, { kind: "user" }> }) {
+  const composer = useContext(ThreadContext)?.composer;
+  return (
+    <div className="chat-prompt">
+      <div {...rovingItem} className={`chat-user${item.queued ? " is-queued" : ""}`}>
+        <ExpandableText text={item.text} limit={640} />
+        {item.queued && <span className="chat-queued">Queued</span>}
+      </div>
+      <Thumbnails paths={imageRefs(item.text)} />
+      <div className="chat-actions">
+        <CopyButton text={item.text} label="Copy prompt" />
+        {composer && (
+          <button className="chat-action" type="button" title="Reuse prompt" aria-label="Reuse prompt" onClick={() => composer.current?.append(item.text)}>
+            <CopyPlus size={14} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ReplyMessage({ item, onFork }: { item: Extract<ChatItem, { kind: "text" }>; onFork: (at?: string) => void }) {
+  const composer = useContext(ThreadContext)?.composer;
+  const body = useRef<HTMLDivElement>(null);
+  const quote = () => {
+    const selection = window.getSelection();
+    const selected = selection?.rangeCount && body.current?.contains(selection.getRangeAt(0).commonAncestorContainer) && selection.toString().trim();
+    const source = selected || item.text;
+    composer?.current?.append(source.replace(/^/gm, "> ") + "\n\n");
+  };
+  return (
+    <div {...rovingItem} className="chat-text">
+      <div ref={body}>
+        <ChatMarkdown source={item.text} thumbnails={!item.streaming} />
+      </div>
+      {!item.streaming && (
+        <div className="chat-actions">
+          <CopyButton text={item.text} label="Copy response" />
+          {composer && (
+            <button type="button" className="chat-action" title="Quote selection or response" aria-label="Quote response"
+              onMouseDown={(e) => e.preventDefault()} onClick={quote}>
+              <Reply size={14} />
+            </button>
+          )}
+          {item.uuid && (
+            <button type="button" className="chat-action" onClick={() => onFork(item.uuid)} title="Fork the session from here" aria-label="Fork the session from here">
+              <GitFork size={14} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 const WORK_ICONS: Record<ReturnType<typeof workKind>, LucideIcon> = {
@@ -843,9 +918,9 @@ function ToolCard({ item, grouped = false, onOpen }: { item: Extract<ChatItem, {
               ))}
           </pre>
         ) : item.name === "Write" && typeof item.input.content === "string" ? (
-          <pre className="chat-output">{clip(item.input.content)}</pre>
+          <pre className="chat-output"><ExpandableText text={item.input.content} limit={4000} /></pre>
         ) : null}
-        {item.result && item.result.text && !isEdit && <pre className="chat-output">{clip(item.result.text)}</pre>}
+        {item.result && item.result.text && !isEdit && <pre className="chat-output"><ExpandableText text={item.result.text} limit={4000} /></pre>}
       </details>
       <Thumbnails inline={inline} paths={images} />
     </>
@@ -963,55 +1038,16 @@ function SubagentView({
   );
 }
 
-const clip = (text: string, max = 4000) => (text.length > max ? `${text.slice(0, max)}\n… ${text.length - max} more characters` : text);
-
-function Composer({
-  placeholder,
-  busy,
-  onSend,
-  inputRef,
-  describedBy,
-}: {
-  placeholder: string;
-  busy: boolean;
-  onSend: (text: string) => void;
-  inputRef?: Ref<HTMLTextAreaElement>;
-  /** The id of what this composer answers, e.g. the agent's question. */
-  describedBy?: string;
-}) {
-  const [text, setText] = useState("");
-  const submit = () => {
-    const value = text.trim();
-    if (!value) return;
-    onSend(value);
-    setText("");
-  };
+/** Keep large prompts and tool results compact without discarding the rest of the text. */
+function ExpandableText({ text, limit }: { text: string; limit: number }) {
+  const [expanded, setExpanded] = useState(false);
+  if (text.length <= limit) return text;
   return (
-    <form
-      className="chat-composer"
-      onSubmit={(e) => {
-        e.preventDefault();
-        submit();
-      }}
-    >
-      <textarea
-        ref={inputRef}
-        value={text}
-        placeholder={placeholder}
-        aria-label={placeholder.replace(/…$/, "")}
-        aria-describedby={describedBy}
-        rows={3}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            submit();
-          }
-        }}
-      />
-      <button type="submit" className="btn btn-primary btn-sm" disabled={!text.trim()} aria-label={busy ? "Queue message" : "Send"}>
-        <SendHorizontal size={14} />
+    <>
+      {expanded ? text : text.slice(0, limit).trimEnd() + "…"}
+      <button className="chat-expand" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "Show less" : "Show more"}
       </button>
-    </form>
+    </>
   );
 }

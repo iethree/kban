@@ -140,6 +140,14 @@ export function languageFor(path: string, text = ""): string | null {
   return null;
 }
 
+/** Markdown fences can name a language directly or use an extension such as tsx. */
+export function fenceLanguage(tag: string): string | null {
+  const name = tag.toLowerCase();
+  if (name === "shell") return "bash";
+  if (Object.hasOwn(LANGUAGES, name)) return name;
+  return Object.hasOwn(EXTENSIONS, name) ? EXTENSIONS[name]! : null;
+}
+
 const registering = new Map<string, Promise<boolean>>();
 const ready = new Set<string>();
 

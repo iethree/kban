@@ -58,8 +58,11 @@ export function useSession(session: SessionRecord | null) {
     async (text: string) => {
       if (!id) return { ok: false as const, error: "No session." };
       const busy = record?.state === "running" || record?.state === "needs-you";
-      setChat((c) => addUserMessage(c, text, busy));
-      return kban.invoke("agents:send", id, text);
+      const messageId = `local:${crypto.randomUUID()}`;
+      setChat((c) => addUserMessage(c, text, busy, messageId));
+      const result = await kban.invoke("agents:send", id, text).catch((error: unknown) => ({ ok: false as const, error: String(error) }));
+      if (!result.ok) setChat((c) => ({ ...c, items: c.items.filter((item) => item.id !== messageId) }));
+      return result;
     },
     [id, record?.state],
   );

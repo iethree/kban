@@ -1646,7 +1646,8 @@ button.gh-card:hover {
 }
 
 /* Syntax colours for highlight.js's classes (renderer/code/highlight.ts), light then dark. */
-.code-text {
+.code-text,
+.chat-code {
   --syntax-keyword: #cf222e;
   --syntax-string: #0a3069;
   --syntax-number: #0550ae;
@@ -1661,7 +1662,8 @@ button.gh-card:hover {
 }
 
 @media (prefers-color-scheme: dark) {
-  .code-text {
+  .code-text,
+  .chat-code {
     --syntax-keyword: #ff7b72;
     --syntax-string: #a5d6ff;
     --syntax-number: #79c0ff;
@@ -1768,6 +1770,7 @@ button.gh-card:hover {
 }
 
 .chat {
+  container: chat / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1808,6 +1811,15 @@ button.gh-card:hover {
 
 .project-model .model-picker-field select {
   max-width: 140px;
+}
+
+.chat .model-picker-field,
+.chat .model-picker-field select {
+  min-width: 0;
+}
+
+.chat .model-picker-field svg {
+  flex: none;
 }
 
 /* The open session's name: takes the room it needs and truncates past it. */
@@ -1918,25 +1930,82 @@ button.gh-card:hover {
   font-size: 12px;
 }
 
+.chat-timeline {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+}
+
 .chat-log {
   display: flex;
-  flex: 1;
   flex-direction: column;
-  min-height: 0;
-  gap: 8px;
-  padding: 12px 14px;
+  height: 100%;
+  gap: 10px;
+  padding: 18px 14px 12px;
   overflow-y: auto;
   user-select: text;
 }
 
+.chat-log > * {
+  flex: none;
+  min-width: 0;
+}
+
+.chat-latest {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.chat-latest:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chat-prompt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  margin-bottom: -5px;
+}
+
 .chat-user {
   align-self: flex-end;
-  max-width: 85%;
-  padding: 8px 12px;
-  border-radius: 12px 12px 4px 12px;
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  max-width: 86%;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--text) 6%, var(--bg));
+  font-size: 14px;
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.chat-expand {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: 500 12px var(--font);
+  cursor: pointer;
+}
+
+.chat-expand:hover {
+  text-decoration: underline;
 }
 
 .chat-user.is-queued {
@@ -1950,29 +2019,86 @@ button.gh-card:hover {
   font-size: 11px;
 }
 
-.chat-text {
-  position: relative;
-}
-
 .chat-text .markdown {
-  font-size: 13px;
+  line-height: 1.65;
 }
 
-.chat-fork {
-  position: absolute;
-  top: 0;
-  right: -6px;
-  display: none;
-  padding: 3px;
+.chat-actions {
+  display: flex;
+  gap: 2px;
+  user-select: none;
+  opacity: 0;
+}
+
+.chat-text > .chat-actions {
+  margin: 2px 0 -4px -4px;
+}
+
+:is(.chat-text, .chat-prompt):is(:hover, :focus-within) > .chat-actions,
+.chat-log > .chat-text:last-of-type > .chat-actions {
+  opacity: 1;
+}
+
+.chat-action,
+.chat-send {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  width: 24px;
+  height: 24px;
   border: 0;
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--text-3);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
   cursor: pointer;
 }
 
-.chat-text:is(:hover, :focus-within) .chat-fork {
-  display: grid;
+.chat-action:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.chat-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.chat-action.chat-stop {
+  color: var(--danger);
+}
+
+.chat-code {
+  margin-bottom: 0.8em;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.chat-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 4px 12px;
+  background: var(--hover);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  user-select: none;
+}
+
+.chat-code-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown .chat-code pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .chat-thinking summary,
@@ -2149,7 +2275,7 @@ button.gh-card:hover {
   width: 100%;
   margin: 2px 0;
   border: 0;
-  border-top: 1px dashed var(--border);
+  border-top: 1px solid var(--border);
 }
 
 /* A notice from Claude Code about a background task, e.g. a command that finished. */
@@ -2494,8 +2620,8 @@ button.gh-card:hover {
 .chat-controls {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px 0;
+  gap: 4px;
+  position: relative;
 }
 
 /* Model and effort, as quiet pills under the chat (and in Settings). */
@@ -2727,26 +2853,157 @@ button.gh-card:hover {
 }
 
 .chat-composer {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  margin: 8px 10px 10px;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  position: relative;
+  flex: none;
+  margin: 8px 10px 12px;
+  padding: 12px 9px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
   background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.chat-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .chat-composer textarea {
-  flex: 1;
-  min-height: 40px;
-  max-height: 200px;
+  display: block;
+  field-sizing: content;
+  width: 100%;
+  min-height: 3em;
+  max-height: min(220px, 24vh);
+  margin: 0 0 8px;
+  padding: 0 5px;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--text);
   font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
   resize: none;
+}
+
+.chat-composer textarea::placeholder {
+  color: var(--text-3);
+}
+
+.chat-send {
+  width: 29px;
+  height: 29px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: white;
+}
+
+.chat-send:hover {
+  background: color-mix(in srgb, var(--accent), black 12%);
+}
+
+.chat-send:disabled {
+  background: var(--active);
+  color: var(--text-3);
+  cursor: default;
+}
+
+.chat-controls .model-picker {
+  flex: 1;
+  flex-wrap: nowrap;
+}
+
+.chat-controls .model-picker-field select {
+  field-sizing: content;
+}
+
+.chat-controls .usage-meter {
+  position: static;
+}
+
+@container chat (max-width: 365px) {
+  .chat-controls {
+    flex-wrap: wrap;
+  }
+
+  .chat-controls .model-picker {
+    order: -1;
+    flex-basis: 100%;
+  }
+
+  .chat-controls .model-picker + * {
+    margin-left: auto;
+  }
+}
+
+.chat-controls .usage-pop {
+  right: 0;
+  max-width: 100%;
+}
+
+.chat-files {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lift);
+}
+
+.chat-files-head,
+.chat-files [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-files-head strong,
+.chat-files [role="option"] span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-files input {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.chat-files [role="listbox"] {
+  max-height: min(220px, 26vh);
+  overflow-y: auto;
+}
+
+.chat-files [role="option"] {
+  padding: 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.chat-files [role="option"]:hover {
+  background: var(--hover);
+}
+
+.chat-files [aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.chat-files p {
+  margin: 4px;
+  color: var(--text-2);
 }
 
 /* In a wide pane, messages keep to a column narrow enough to read, centred; the composer and
@@ -2761,8 +3018,8 @@ button.gh-card:hover {
   padding-inline: max(14px, var(--chat-gutter));
 }
 
-.chat-controls {
-  padding-inline: max(10px, var(--chat-gutter));
+.chat > .chat-controls {
+  margin: 8px max(10px, var(--chat-gutter));
 }
 
 .chat-waiting,
@@ -3748,7 +4005,8 @@ p.chat-empty {
 }
 
 .chat-work-summary {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 100%;
   overflow: hidden;
   color: var(--text-2);
