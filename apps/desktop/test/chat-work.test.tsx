@@ -344,6 +344,7 @@ test("scrolling up pauses following until Jump to latest", async () => {
 
 test("completed fenced code is highlighted and copies exactly, untrusted tags stay inert", async () => {
   const { ChatMarkdown } = await import("../src/renderer/chat/ChatMarkdown");
+  const { loadLanguage } = await import("../src/renderer/code/highlight");
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -352,7 +353,8 @@ test("completed fenced code is highlighted and copies exactly, untrusted tags st
   await act(async () => root.render(<ChatMarkdown source={source} thumbnails={false} />));
   expect(host.querySelector(".chat-code")).toBeNull();
   await act(async () => root.render(<ChatMarkdown source={source} />));
-  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  // The language's files load from disk, so wait for them rather than for a set time.
+  await act(async () => { await loadLanguage("typescript"); });
   expect(host.querySelector(".hljs-keyword")?.textContent).toBe("const");
   expect(host.querySelector("script")).toBeNull();
   expect(host.querySelectorAll(".chat-code")).toHaveLength(2);
