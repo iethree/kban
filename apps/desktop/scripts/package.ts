@@ -1,10 +1,6 @@
-// Packages the desktop app for macOS: release/kban-<version>-arm64.dmg and .zip. Run from apps/desktop.
-//
-// Signing and notarizing happen when the environment has them (electron-builder reads these):
-//   CSC_LINK / CSC_KEY_PASSWORD, or CSC_NAME for a "Developer ID Application" identity in the Keychain
-//   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER   (notarization)
-// Without them the build is signed ad hoc: fine on this Mac, but Gatekeeper blocks it elsewhere. Either
-// way its signature verifies, which the app checks before installing an update (src/main/updates.ts).
+// Packages the desktop app ad hoc in release/dist-mac. Run from apps/desktop.
+// --dir stops at the fused app bundle. CI sends that to scripts/sign-release.sh on a fresh Mac.
+// Local builds and pull requests need no signing credentials.
 //
 // Where the app looks for updates. Without either, the app never checks.
 //   KBAN_UPDATE_GITHUB=<owner>/<repo>   the repository's latest GitHub release (what CI uses)
@@ -20,11 +16,11 @@ const pkg = await Bun.file("package.json").json();
 const version: string = process.env.KBAN_VERSION || pkg.version;
 const updateGithub = process.env.KBAN_UPDATE_GITHUB;
 const updateUrl = updateGithub ? undefined : process.env.KBAN_UPDATE_URL;
-const signed = !!(process.env.CSC_LINK || process.env.CSC_NAME);
+const dirOnly = process.argv.includes("--dir");
 // electron-builder skips all signing in a pull request's CI build (it sees GITHUB_BASE_REF), which would
 // leave the bundle with a signature that doesn't verify. Its guard is there to keep signing secrets
 // away from pull requests; an ad hoc signature uses none, so let it sign.
-if (!signed) process.env.CSC_FOR_PULL_REQUEST = "true";
+process.env.CSC_FOR_PULL_REQUEST = "true";
 if (updateGithub && !/^[\w.-]+\/[\w.-]+$/.test(updateGithub)) throw new Error(`KBAN_UPDATE_GITHUB "${updateGithub}" isn't <owner>/<repo>`);
 const installed = async (name: string) => (await Bun.file(`node_modules/${name}/package.json`).json()).version as string;
 
@@ -79,7 +75,7 @@ const publish = updateGithub
     : undefined;
 
 await build({
-  targets: Platform.MAC.createTarget(["dmg", "zip"], 3 /* arm64 */),
+  targets: Platform.MAC.createTarget(dirOnly ? ["dir"] : ["dmg", "zip"], 3 /* arm64 */),
   projectDir: STAGE,
   config: {
     appId: "dev.kban.desktop",
@@ -103,11 +99,10 @@ await build({
     mac: {
       icon: "build/icon.icns",
       category: "public.app-category.developer-tools",
-      // The hardened runtime is what notarization needs; an ad hoc signature can't load node-pty under it.
-      hardenedRuntime: signed,
-      // Ad hoc unless the environment provides an identity (see above).
-      identity: signed ? undefined : "-",
-      notarize: signed && !!process.env.APPLE_API_KEY,
+      // Ad hoc signatures can't load node-pty with hardened library validation.
+      hardenedRuntime: false,
+      identity: "-",
+      notarize: false,
     },
     dmg: { title: "kban ${version}" },
     // Electron's build-time switches (https://github.com/electron/fuses), set before signing: the app
@@ -128,4 +123,4 @@ await build({
 });
 
 const feed = updateGithub ? `GitHub releases of ${updateGithub}` : updateUrl;
-console.log(`\nBuilt kban ${version} in release/dist-mac (${signed ? "signed" : "signed ad hoc"}${feed ? `, updates from ${feed}` : ", no update feed"}).`);
+console.log(`\nBuilt kban ${version} in release/dist-mac (signed ad hoc${feed ? `, updates from ${feed}` : ", no update feed"}).`);

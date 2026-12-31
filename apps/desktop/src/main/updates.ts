@@ -3,9 +3,8 @@
  * asks the user.
  *
  * Each release (.github/workflows/desktop-build.yml) has a latest-mac.yml that names its zip and the
- * zip's SHA-512. Why not electron-updater? On macOS it hands over to Squirrel.Mac, which installs an
- * update only into an app signed with a Developer ID, and kban's builds are signed ad hoc. Instead:
- * download the zip, check its hash and its signature, and swap the bundle in place once the app has quit.
+ * zip's SHA-512. Keep the same update path for older ad hoc installs and Developer ID releases.
+ * The downloaded bundle's signature must verify independently of the installed copy's identity.
  */
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";

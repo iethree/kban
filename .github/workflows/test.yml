@@ -104,8 +104,8 @@ jobs:
       - name: Test
         run: bun test apps/desktop
 
-      # As desktop-build.yml's Package step, but at package.json's version. electron-builder's
-      # publish setting is "never" in scripts/package.ts, so nothing is uploaded.
+      # Build both downloads ad hoc at package.json's version. Only the main release
+      # workflow sends a fused app to the signing runner.
       - name: Package
         working-directory: apps/desktop
         env:

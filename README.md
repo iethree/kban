@@ -280,8 +280,8 @@ And one more for signing the CLI:
 The [Desktop build workflow](https://github.com/rplaurie/kban/actions/workflows/desktop-build.yml)
 runs on every push to `main` that changes the desktop app or `packages/`. It checks types, runs the
 desktop tests, packages the app and publishes a [GitHub release](https://github.com/rplaurie/kban/releases)
-tagged `desktop-v<version>` with the dmg, the zip and `latest-mac.yml`. You can also run the workflow
-manually to release without a push.
+tagged `desktop-v<version>` with the dmg, zip, their blockmaps and `latest-mac.yml`. You can also run
+the workflow manually from `main` in `rplaurie/kban`.
 
 The version is the next patch after the newest `desktop-v*` tag. Raise `version` in
 `apps/desktop/package.json` to start a new minor or major series.
@@ -290,9 +290,47 @@ Installed apps built by the workflow check for the newest release when they open
 it, and every hour after, showing an icon beside Settings when there's one. **Check for Updates…** in
 the kban menu checks now. The app downloads the release's zip, checks its SHA-512 (from
 `latest-mac.yml`) and its code signature, and swaps itself for it once it quits
-(`apps/desktop/src/main/updates.ts`). Builds are signed ad hoc for now, which is enough for that check; to
-sign with a Developer ID and notarize, see the comments in `apps/desktop/scripts/package.ts` and the
-workflow.
+(`apps/desktop/src/main/updates.ts`). This works for both the first update from an ad hoc build and
+later updates between Developer ID releases.
+
+#### Developer ID and notarization
+
+Pull requests and `bun run package` in `apps/desktop` sign ad hoc and need no Apple account. For releases,
+the build job sets Electron's fuses and sends the compiled app to a fresh Mac. Only the signing step
+receives Apple's credentials. [The signing script](apps/desktop/scripts/sign-release.sh) imports the
+identity into a temporary keychain, writes the API key to a private file and removes both on exit,
+including after a failure. Missing credentials or a failed check stop the release.
+
+The script signs the app from the inside out with hardened runtime and secure timestamps. It submits a
+temporary zip to Apple and staples the ticket to the app before making either download. It signs,
+notarizes and staples the disk image separately. The workflow then tests Electron and node-pty with a
+temporary profile and generates the blockmaps and update metadata from the final files. Only the release
+job can write to the repository. It [checks both downloads](apps/desktop/scripts/verify-downloads.sh)
+for the expected app, team, signatures, runtime, timestamps, tickets and Gatekeeper approval.
+
+To set up signing on GitHub, follow these steps in `rplaurie/kban`.
+
+1. In **Settings → Environments**, create or open `signing`. Under **Deployment branches and tags**,
+   select only the branch `main` before adding secrets. Anyone who can change the workflow on `main`
+   can use the credentials.
+2. In Keychain Access → My Certificates, export only the **Developer ID Application** identity for
+   team `43JD98Y785` with its private key to a password-protected .p12 outside the repository. In App
+   Store Connect, get a team API key for notarization. Save the .p8 outside the repository and note
+   the key ID and issuer ID.
+3. From the repository root, set the five environment secrets. The .p12 is Base64 encoded and the
+   .p8 is the original key text. Enter the .p12 password, key ID and issuer ID at the prompts.
+
+   ```sh
+   base64 -i /path/to/DeveloperID.p12 | gh secret set DEVELOPER_ID_P12 --env signing
+   gh secret set P12_PASSWORD --env signing
+   gh secret set NOTARY_PRIVATE_KEY --env signing < /path/to/AuthKey.p8
+   gh secret set NOTARY_KEY_ID --env signing
+   gh secret set NOTARY_ISSUER --env signing
+   ```
+
+Keep the originals in secure storage and remove temporary exports. Keep credentials out of logs,
+caches and artifacts. Run `bun test apps/desktop/test/signing.test.ts` on macOS to test the release
+scripts and failure cases without credentials or submissions to Apple.
 
 The app used to live on https://kanban.infopanel.org, which still points at the Worker and forwards
 everything to kban.dev (`apps/worker/src/moved.ts`):

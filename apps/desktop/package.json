@@ -27,6 +27,7 @@
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
+    "app-builder-lib": "26.18.0",
     "electron": "^45.6.1",
     "electron-builder": "^26"
   }
