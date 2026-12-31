@@ -89,7 +89,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
     # The same runner as desktop-build.yml: packaging needs macOS (iconutil, node-pty's darwin-arm64 build).
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
