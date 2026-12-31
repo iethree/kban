@@ -146,7 +146,7 @@ Todo, In progress and Done.
 | | |
 | --- | --- |
 | `--json` | Machine-readable output for `board`, `show`, `next`, `docs` and `doc` |
-| `--as NAME` / `KBAN_AGENT` | Your name for claims and notes (default: `agent` in `.kban`, then your username) |
+| `--as NAME` / `KBAN_AGENT` | Override the name for claims, comments and activity. The CLI checks `--as`, then `KBAN_AGENT`, the active Claude Code, Codex or Gemini CLI session, then `agent` in `.kban`. Claims and comments fall back to your username. Check with `kban whoami`. |
 | `--project REF` / `KBAN_PROJECT` | Project URL or id, overriding `.kban` |
 | `--key KEY` / `KBAN_KEY` | Key for a protected project, overriding `.kban` |
 | `KBAN_ORIGIN` | Server to use when a project is given as a bare id, or for `kban new` |
@@ -220,15 +220,19 @@ document's Markdown on a document page.
 
 ## Develop
 
+Clone [rplaurie/kban](https://github.com/rplaurie/kban) and install the dependencies with Bun.
+
 ```bash
+git clone https://github.com/rplaurie/kban.git
+cd kban
 bun install
 bun run dev        # wrangler dev on http://localhost:8787; rebuilds the frontend and CLI on change
 bun test           # reducer, ids/URLs, page markup and CLI tests
 bun run typecheck
 ```
 
-GitHub Actions runs the typecheck and every test on each push to `main` and on each pull request
-(`.github/workflows/test.yml`).
+The [Test workflow](https://github.com/rplaurie/kban/actions/workflows/test.yml) runs the typecheck
+and every test on each push to `main` and on each pull request.
 
 `bun run dev` keeps the real local origin, so you can try the CLI against it:
 
@@ -254,7 +258,7 @@ GitHub Actions deploys every push to `main` that changes the web app, the Worker
 or the build and Wrangler config (`.github/workflows/web-deploy.yml`). Changes that touch only the
 desktop app don't deploy. The workflow typechecks, runs the web, Worker, CLI and package tests, and
 then runs `bun run deploy`. If a check fails, nothing is deployed. To deploy without a push, run
-**Deploy web app** from the repository's Actions tab.
+[Deploy web app](https://github.com/rplaurie/kban/actions/workflows/web-deploy.yml) in GitHub Actions.
 
 The workflow needs two repository secrets (Settings → Secrets and variables → Actions):
 
@@ -273,12 +277,14 @@ And one more for signing the CLI:
 
 ### Desktop releases
 
-Every push to `main` that changes the desktop app or `packages/` builds a new release of the app
-(`.github/workflows/desktop-build.yml`): it typechecks, runs the desktop tests, packages the app and
-publishes a GitHub release tagged `desktop-v<version>` with the dmg, the zip and `latest-mac.yml`. The
-version is the next patch after the newest `desktop-v*` tag; raise `version` in
-`apps/desktop/package.json` to start a new minor or major series. Run **Desktop build** from the Actions
-tab to release without a push.
+The [Desktop build workflow](https://github.com/rplaurie/kban/actions/workflows/desktop-build.yml)
+runs on every push to `main` that changes the desktop app or `packages/`. It checks types, runs the
+desktop tests, packages the app and publishes a [GitHub release](https://github.com/rplaurie/kban/releases)
+tagged `desktop-v<version>` with the dmg, the zip and `latest-mac.yml`. You can also run the workflow
+manually to release without a push.
+
+The version is the next patch after the newest `desktop-v*` tag. Raise `version` in
+`apps/desktop/package.json` to start a new minor or major series.
 
 Installed apps built by the workflow check for the newest release when they open, offering to install
 it, and every hour after, showing an icon beside Settings when there's one. **Check for Updates…** in

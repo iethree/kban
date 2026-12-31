@@ -18,6 +18,7 @@ import { DEFAULT_COLUMNS, LIMITS, type Op } from "@kban/shared/types";
 import { ApiError, NetworkError, ProjectApi } from "@kban/client/api";
 import {
   CliError,
+  activeAgent,
   cardRef,
   envSetting,
   doneColumn,
@@ -113,21 +114,21 @@ function withKey(ref: ProjectRef, key: string | undefined): ProjectRef {
   return { ...ref, key };
 }
 
-function agentName(args: Args): string {
-  const fromConfig = (() => {
+function agentName(args: Args): string | undefined {
+  let name = flag(args, "as") ?? envSetting(process.env, "AGENT") ?? activeAgent(process.env);
+  if (name === undefined) {
     try {
-      return findConfig()?.config.agent;
+      name = findConfig()?.config.agent;
     } catch {
-      return undefined;
+      // Commands with an explicit project can run without a readable local config.
     }
-  })();
-  const name = flag(args, "as") ?? envSetting(process.env, "AGENT") ?? fromConfig ?? safeUsername();
-  return name.trim().slice(0, LIMITS.assignee) || "agent";
+  }
+  return typeof name === "string" ? name.trim().slice(0, LIMITS.assignee) || "agent" : undefined;
 }
 
 function safeUsername() {
   try {
-    return userInfo().username;
+    return userInfo().username.trim().slice(0, LIMITS.assignee) || "agent";
   } catch {
     return "agent";
   }
@@ -178,9 +179,16 @@ class KeyError extends CliError {}
 /** The project API, with its errors reworded for the command line. */
 class Api {
   private readonly api: ProjectApi;
+  private readonly agent: string | undefined;
 
-  constructor(readonly ref: ProjectRef) {
+  constructor(readonly ref: ProjectRef, args: Args) {
+    this.agent = agentName(args);
     this.api = new ProjectApi(ref, { userAgent: `kban-cli/${VERSION}` });
+  }
+
+  // An ordinary shell only shares the local username for claims and comments, as before.
+  get who() {
+    return this.agent ?? safeUsername();
   }
 
   board = () => cliErrors(this.api.board());
@@ -190,7 +198,7 @@ class Api {
   access = () => cliErrors(this.api.access());
   setAccess = (publicAccess: PublicAccess) => cliErrors(this.api.setAccess(publicAccess));
   revokeKey = (id: string) => cliErrors(this.api.revokeKey(id));
-  ops = (ops: Parameters<ProjectApi["ops"]>[0]) => cliErrors(this.api.ops(ops));
+  ops = (ops: Parameters<ProjectApi["ops"]>[0]) => cliErrors(this.api.ops(ops, this.agent));
 }
 
 const KEY_ERRORS: Record<string, string> = {
@@ -239,7 +247,7 @@ const commands: Record<string, Command> = {
       .map((c) => c.trim())
       .filter(Boolean);
     const ref: ProjectRef = { origin: (flag(args, "origin") ?? DEFAULT_ORIGIN).replace(/\/+$/, ""), id: toShortId(randomUUID()) };
-    const res = await new Api(ref).ops([
+    const res = await new Api(ref, args).ops([
       { type: "init", title, description: (await flagText(args, "description")) ?? "", columns },
     ]);
     if (!args.flags["no-save"]) {
@@ -256,7 +264,7 @@ const commands: Record<string, Command> = {
     const target = rest[0];
     if (!target) throw new CliError("Usage: kban init <project-url>", 2);
     const ref = withKey(parseProjectRef(target, DEFAULT_ORIGIN), flag(args, "key") ?? envSetting(process.env, "KEY"));
-    const board = await new Api(ref).board().catch((err: CliError) => {
+    const board = await new Api(ref, args).board().catch((err: CliError) => {
       if (err instanceof KeyError) throw err;
       throw new CliError(`${err.message} Check the link, or create a project with \`kban new <title>\`.`);
     });
@@ -278,20 +286,20 @@ const commands: Record<string, Command> = {
 
   async url(args) {
     const ref = projectFor(args);
-    const board = await new Api(ref).board();
+    const board = await new Api(ref, args).board();
     out(pageUrl(ref, board.project.title));
   },
 
   async board(args) {
     const ref = projectFor(args);
-    const board = await new Api(ref).board();
+    const board = await new Api(ref, args).board();
     if (args.flags.json) return json(board);
     out(formatBoard(board, ref, st));
   },
 
   async show(args, rest) {
     const ref = projectFor(args);
-    const board = await new Api(ref).board();
+    const board = await new Api(ref, args).board();
     const card = findCard(board, String(cardRef(rest[0])));
     if (args.flags.json) {
       const { column, ...rest } = card;
@@ -302,7 +310,7 @@ const commands: Record<string, Command> = {
 
   async next(args) {
     const ref = projectFor(args);
-    const board = await new Api(ref).board();
+    const board = await new Api(ref, args).board();
     const column = flag(args, "column") ? findColumn(board, flag(args, "column")!) : todoColumn(board);
     const card = nextCard(column);
     if (args.flags.json) return json(card ? { ...card, status: column.name } : null);
@@ -315,7 +323,7 @@ const commands: Record<string, Command> = {
     const title = rest.join(" ").trim();
     if (!title) throw new CliError('Usage: kban add "Card title" [--column C] [--priority P] [--size S] [--labels A,B]', 2);
     const ref = projectFor(args);
-    const api = new Api(ref);
+    const api = new Api(ref, args);
     const board = await api.board();
     const column = flag(args, "column") ? findColumn(board, flag(args, "column")!) : board.project.columns[0];
     if (!column) throw new CliError("This project has no columns.");
@@ -333,11 +341,11 @@ const commands: Record<string, Command> = {
 
   async start(args, rest) {
     const ref = projectFor(args);
-    const api = new Api(ref);
+    const api = new Api(ref, args);
     const board = await api.board();
     const card = findCard(board, String(cardRef(rest[0])));
     const target = flag(args, "column") ? findColumn(board, flag(args, "column")!) : progressColumn(board);
-    const who = agentName(args);
+    const who = api.who;
     // One request, so the claim and the move succeed or fail together.
     await api
       .ops([
@@ -354,7 +362,8 @@ const commands: Record<string, Command> = {
     const ref = projectFor(args);
     const id = cardRef(rest[0]);
     const text = await requiredText(rest.slice(1), "the comment");
-    const res = await new Api(ref).ops([commentOp(id, text, agentName(args))]);
+    const api = new Api(ref, args);
+    const res = await api.ops([commentOp(id, text, api.who)]);
     out(success(st, `Commented on ${num(st, res.results[0]?.number ?? "?")}`));
   },
 
@@ -364,7 +373,7 @@ const commands: Record<string, Command> = {
 
   async comments(args, rest) {
     const ref = projectFor(args);
-    const api = new Api(ref);
+    const api = new Api(ref, args);
     const board = await api.board();
     if (!rest[0]) {
       // Every card's unread comments from people, without marking them read: they may be for another agent's card.
@@ -390,13 +399,13 @@ const commands: Record<string, Command> = {
 
   async done(args, rest) {
     const ref = projectFor(args);
-    const api = new Api(ref);
+    const api = new Api(ref, args);
     const board = await api.board();
     const card = findCard(board, String(cardRef(rest[0])));
     const target = flag(args, "column") ? findColumn(board, flag(args, "column")!) : doneColumn(board);
     const summary = await optionalText(rest.slice(1));
     const ops: (Op | Record<string, unknown>)[] = [];
-    if (summary.trim()) ops.push(commentOp(card.id, summary, agentName(args)));
+    if (summary.trim()) ops.push(commentOp(card.id, summary, api.who));
     ops.push({ type: "moveCard", id: card.id, columnId: target.id, index: 0 });
     await api.ops(ops);
     out(success(st, `${num(st, card.number)} ${card.title} ${st.dim("→")} ${columnStyle(st, target.name)}`));
@@ -404,7 +413,7 @@ const commands: Record<string, Command> = {
 
   async move(args, rest) {
     const ref = projectFor(args);
-    const api = new Api(ref);
+    const api = new Api(ref, args);
     const board = await api.board();
     const card = findCard(board, String(cardRef(rest[0])));
     const name = rest.slice(1).join(" ");
@@ -428,15 +437,16 @@ const commands: Record<string, Command> = {
     if (!Object.keys(patch).length) {
       throw new CliError("Nothing to update. Use --title, --priority, --size, --assignee, --labels or --description.", 2);
     }
-    const res = await new Api(ref).ops([{ type: "updateCard", id, patch }]);
+    const res = await new Api(ref, args).ops([{ type: "updateCard", id, patch }]);
     out(success(st, `Updated ${num(st, res.results[0]?.number ?? "?")}`));
   },
 
   async claim(args, rest) {
     const ref = projectFor(args);
-    const who = agentName(args);
+    const api = new Api(ref, args);
+    const who = api.who;
     const id = cardRef(rest[0]);
-    const res = await new Api(ref)
+    const res = await api
       .ops([{ type: "claimCard", id, assignee: who, force: args.flags.force === true }])
       .catch((err) => claimError(err, id));
     out(success(st, `${num(st, res.results[0]?.number ?? "?")} claimed by ${person(st, who)}`));
@@ -444,7 +454,7 @@ const commands: Record<string, Command> = {
 
   async release(args, rest) {
     const ref = projectFor(args);
-    const res = await new Api(ref).ops([{ type: "updateCard", id: cardRef(rest[0]), patch: { assignee: "" } }]);
+    const res = await new Api(ref, args).ops([{ type: "updateCard", id: cardRef(rest[0]), patch: { assignee: "" } }]);
     out(success(st, `${num(st, res.results[0]?.number ?? "?")} is unassigned`));
   },
 
@@ -452,9 +462,9 @@ const commands: Record<string, Command> = {
     const id = cardRef(rest[0]);
     if (!args.flags.yes) throw new CliError(`This permanently deletes the card. Re-run with --yes: kban delete ${rest[0]} --yes`, 2);
     const ref = projectFor(args);
-    const board = await new Api(ref).board();
+    const board = await new Api(ref, args).board();
     const card = findCard(board, String(id));
-    await new Api(ref).ops([{ type: "deleteCard", id: card.id }]);
+    await new Api(ref, args).ops([{ type: "deleteCard", id: card.id }]);
     out(success(st, `Deleted ${num(st, card.number)} ${card.title}`));
   },
 
@@ -463,7 +473,7 @@ const commands: Record<string, Command> = {
     const raw = flag(args, "limit") ?? "20";
     const limit = Number(raw);
     if (!Number.isInteger(limit) || limit < 1) throw new CliError(`--limit must be a positive whole number, not "${raw}".`, 2);
-    const { entries } = await new Api(ref).activity(limit);
+    const { entries } = await new Api(ref, args).activity(limit);
     if (args.flags.json) return json(entries);
     if (!entries.length) return out("No activity yet.");
     // Oldest first, like a log, so the latest change is right above the prompt.
@@ -472,7 +482,7 @@ const commands: Record<string, Command> = {
 
   async docs(args) {
     const ref = projectFor(args);
-    const board = await new Api(ref).board();
+    const board = await new Api(ref, args).board();
     const docs = board.project.documents;
     if (args.flags.json) return json(docs.map(({ body, ...d }) => ({ ...d, length: body.length })));
     if (!docs.length) return out(`No documents. Create one with: ${st.cyan('kban doc write "Title" notes.md')}`);
@@ -484,7 +494,7 @@ const commands: Record<string, Command> = {
     if (sub === "write" || sub === "append") return docWrite(args, sub, more);
     if (!sub) throw new CliError("Usage: kban doc <title|id>, kban doc write <title> [file|-], kban doc append <title> <text|->", 2);
     const ref = projectFor(args);
-    const board = await new Api(ref).board();
+    const board = await new Api(ref, args).board();
     const doc = findDocument(board, rest.join(" "));
     if (!doc) throw new CliError(`No document "${rest.join(" ")}". Run \`kban docs\` to list them.`);
     if (args.flags.json) return json(doc);
@@ -494,7 +504,7 @@ const commands: Record<string, Command> = {
   async keys(args, rest) {
     const [sub = "list", target] = rest;
     const ref = projectFor(args);
-    const api = new Api(ref);
+    const api = new Api(ref, args);
 
     if (sub === "list") {
       const keys = await api.keys();
@@ -545,7 +555,7 @@ const commands: Record<string, Command> = {
 
   async access(args, rest) {
     const ref = projectFor(args);
-    const api = new Api(ref);
+    const api = new Api(ref, args);
     const describe = (a: { protected: boolean; publicAccess: PublicAccess }) =>
       !a.protected
         ? "Open: anyone with the link can view and edit. Add a key (kban keys add) to protect it."
@@ -587,7 +597,7 @@ const commands: Record<string, Command> = {
   },
 
   async whoami(args) {
-    out(`${person(st, agentName(args))} on ${(() => {
+    out(`${person(st, agentName(args) ?? safeUsername())} on ${(() => {
       try {
         const ref = projectFor(args);
         return `${ref.origin}/p/${ref.id}`;
@@ -609,7 +619,7 @@ async function docWrite(args: Args, mode: "write" | "append", rest: string[]) {
   const title = rest[0];
   if (!title) throw new CliError(`Usage: kban doc ${mode} <title> ${mode === "write" ? "[file|-]" : "<text|->"}`, 2);
   const ref = projectFor(args);
-  const api = new Api(ref);
+  const api = new Api(ref, args);
   const board = await api.board();
   const existing = findDocument(board, title);
 

@@ -179,6 +179,12 @@ test("notices: a session that starts needing you or fails, once; each new approv
   expect(statusNotice(running, asking)).toMatchObject({ kind: "needs-you", title: "#1 Fix login needs you", body: "Which database?" });
   expect(statusNotice(asking, { ...asking, unseen: false })).toBeNull();
 
+  // An agent's questions (AskUserQuestion) read as a question, not a tool to allow.
+  const question = { ...approval, id: "q1", toolName: "AskUserQuestion", summary: "Which database?", questions: [] } as Approval;
+  const questioned = status({ state: "needs-you" }, { approvals: [question] });
+  expect(statusNotice(running, questioned)).toMatchObject({ kind: "needs-you", title: "#1 Fix login asks you", body: "Which database?" });
+  expect(needsYouReason(questioned)).toBe("asks: Which database?");
+
   const one = status({ state: "running" }, { approvals: [approval] });
   expect(statusNotice(running, one)).toMatchObject({ kind: "needs-you", title: "#1 Fix login needs approval", body: "Wants to use Bash: bun test" });
   expect(statusNotice(one, status({ state: "running" }, { approvals: [approval, { ...approval, id: "a2", summary: "Bash: rm x" }] }))).toMatchObject({ body: "Wants to use Bash: rm x" });

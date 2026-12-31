@@ -363,6 +363,47 @@ test("approvals go to the PreToolUse hooks (the git guard), then to the user", a
   query.close();
 });
 
+test("Codex's request_user_input is asked as AskUserQuestion, and the answers go back by question id", async () => {
+  const server = fakeServer(threadAnswer);
+  const asked: [string, Json][] = [];
+  let reply: (input: Json) => Json = (input) => ({ behavior: "allow", updatedInput: { ...input, answers: { "Which database?": "Postgres", "Your token?": "s3cret" } } });
+  const query = codexQuery({
+    prompt: inbox().iterable,
+    options: { cwd: "/repo", permissionMode: "default", canUseTool: async (name: string, input: Json) => (asked.push([name, input]), reply(input)) } as unknown as Options,
+    sessionId: "s1",
+    executable: "/bin/codex",
+    clientApp: "kban/1",
+    thread: { onThread: () => {} },
+    spawn: server.spawn,
+    writableRoots: [],
+  });
+  drain(query);
+  await settle();
+
+  const questions = [
+    { id: "db", header: "Database", question: "Which database?", isOther: true, isSecret: false, options: [{ label: "Postgres", description: "Relational" }, { label: "SQLite", description: "A file" }] },
+    { id: "tok", header: "Token", question: "Your token?", isOther: false, isSecret: true, options: null },
+  ];
+  const params = { threadId: "th-new", turnId: "t", itemId: "u1", questions, isBlocking: true, autoResolutionMs: null };
+  expect(await server.ask("item/tool/requestUserInput", params)).toEqual({ answers: { db: { answers: ["Postgres"] }, tok: { answers: ["s3cret"] } } });
+  expect(asked).toEqual([
+    [
+      "AskUserQuestion",
+      {
+        questions: [
+          { question: "Which database?", header: "Database", options: [{ label: "Postgres", description: "Relational" }, { label: "SQLite", description: "A file" }], multiSelect: false, isOther: true, isSecret: false },
+          { question: "Your token?", header: "Token", options: [], multiSelect: false, isOther: false, isSecret: true },
+        ],
+      },
+    ],
+  ]);
+
+  // Skipped: no answers.
+  reply = () => ({ behavior: "deny", message: "skipped" });
+  expect(await server.ask("item/tool/requestUserInput", params)).toEqual({ answers: {} });
+  query.close();
+});
+
 test("a turn Codex refuses fails without ending the session; Codex exiting ends it with its error", async () => {
   const server = fakeServer((method) => {
     if (method === "turn/start") throw new Error("Unknown model gpt-x");

@@ -12,6 +12,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import { cliModel, codexModel, type EffortLevel, type ModelOption } from "../../ipc/models";
 import { appToolsOf, type AppTool } from "./mcp";
+import { ASK_USER_QUESTION } from "../../ipc/questions";
 
 /**
  * Codex sessions, the way t3code runs them: the Codex CLI's app server (`codex app-server`, JSON-RPC
@@ -799,6 +800,43 @@ class CodexSession {
     }
   }
 
+  /**
+   * Codex's request_user_input, asked as Claude's AskUserQuestion so the chat shows the same
+   * questions: the user's answers, keyed by question text, go back keyed by question id. A
+   * declined or cancelled question gets no answers.
+   */
+  private async askUser(p: Json): Promise<{ answers: Record<string, { answers: string[] }> }> {
+    const asked: Json[] = Array.isArray(p.questions) ? p.questions : [];
+    const canUseTool: CanUseTool | undefined = this.params.options.canUseTool;
+    if (!asked.length || !canUseTool) return { answers: {} };
+    const input = {
+      questions: asked.map((q) => ({
+        question: String(q.question ?? ""),
+        header: String(q.header ?? ""),
+        options: Array.isArray(q.options) ? q.options.map((o: Json) => ({ label: String(o.label ?? ""), description: String(o.description ?? "") })) : [],
+        multiSelect: false,
+        isOther: q.isOther !== false,
+        isSecret: q.isSecret === true,
+      })),
+    };
+    const abort = new AbortController();
+    this.aborts.add(abort);
+    try {
+      const id = String(p.itemId ?? "");
+      const result = await canUseTool(ASK_USER_QUESTION, input, { signal: abort.signal, suggestions: [], toolUseID: id, requestId: id } as unknown as Parameters<CanUseTool>[2]);
+      if (result?.behavior !== "allow") return { answers: {} };
+      const given = (result.updatedInput?.answers ?? {}) as Record<string, unknown>;
+      const answers: Record<string, { answers: string[] }> = {};
+      for (const q of asked) {
+        const answer = given[String(q.question ?? "")];
+        if (typeof answer === "string" && answer) answers[String(q.id)] = { answers: [answer] };
+      }
+      return { answers };
+    } finally {
+      this.aborts.delete(abort);
+    }
+  }
+
   private async request(method: string, p: Json): Promise<unknown> {
     switch (method) {
       case "item/commandExecution/requestApproval": {
@@ -820,8 +858,7 @@ class CodexSession {
         }
       }
       case "item/tool/requestUserInput":
-        // The agent asks the user through the board's tools instead.
-        return { answers: {} };
+        return this.askUser(p);
       case "mcpServer/elicitation/request":
         return { action: "decline", content: null, _meta: null };
       default:

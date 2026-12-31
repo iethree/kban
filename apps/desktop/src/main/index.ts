@@ -21,7 +21,7 @@ import { listClaudeModels, ModelLists } from "./agents/model-lists";
 import { AgentRuntime, RuntimeError } from "./agents/runtime";
 import { SessionStore, startOfDay } from "./agents/store";
 import { AgentStatuses } from "./agents/status";
-import { CardWorkers } from "./agents/workers";
+import { CardClaimedError, CardWorkers } from "./agents/workers";
 import { children } from "./agents/processes";
 import { boardMcpServer, directorMcpServer, supervisorMcpServer } from "./agents/mcp";
 import { Supervisor } from "./agents/supervisor";
@@ -36,6 +36,7 @@ import { registerTerminals } from "./terminal-ipc";
 import { vscodeUrl } from "./editor";
 import { FilesError, registerFiles, resolveOpenable, tempRoots } from "./files";
 import { subagentsOf } from "../ipc/subagents";
+import { readAnswers } from "../ipc/questions";
 import { registerGithub } from "./github";
 import { registerWorktrees } from "./worktrees-ipc";
 import { homedir, hostname, userInfo } from "node:os";
@@ -497,18 +498,22 @@ app.whenReady().then(async () => {
   });
   handle("agents:approvals", () => runtime.pendingApprovals());
   handle("agents:respond", (approvalId, allow, message, always) => runtime.respond(approvalId, allow, message, always));
+  handle("agents:answer", (approvalId, answers) => {
+    const read = readAnswers(answers);
+    return read ? runtime.answer(approvalId, read) : false;
+  });
   handle("agents:toolCalls", (id) => sessions.toolCalls(id));
+  const boardAccess = {
+    doc: (id: string) => boards.open(id).doc,
+    online: (id: string) => boards.status(id) === "open",
+    dispatch: (id: string, op: Op, agentName?: string) => boards.dispatch(id, op, agentName),
+  };
   const workers = new CardWorkers({
     runtime,
     sessions,
-    board: {
-      doc: (id) => boards.open(id).doc,
-      online: (id) => boards.status(id) === "open",
-      dispatch: (id, op) => boards.dispatch(id, op),
-    },
+    board: boardAccess,
     project: (id) => registry.get(id),
     settings: (id) => settings.project(id),
-    agentName: "claude",
     person: userInfo().username,
     machine: hostname().replace(/\.local$/, ""),
     mcpServer: (handlers) => boardMcpServer(sdk, handlers),
@@ -517,15 +522,10 @@ app.whenReady().then(async () => {
     runtime,
     sessions,
     workers,
-    board: {
-      doc: (id) => boards.open(id).doc,
-      online: (id) => boards.status(id) === "open",
-      dispatch: (id, op) => boards.dispatch(id, op),
-    },
+    board: boardAccess,
     project: (id) => registry.get(id),
     settings: (id) => settings.project(id),
     hasKey: (id) => registry.key(id) !== null,
-    agentName: "claude",
     mcpServer: (handlers) => supervisorMcpServer(sdk, handlers),
   });
   registerWorktrees({
@@ -563,11 +563,6 @@ app.whenReady().then(async () => {
     });
   };
   handle("overview:get", () => registry.list().map(overviewOf));
-  const boardAccess = {
-    doc: (id: string) => boards.open(id).doc,
-    online: (id: string) => boards.status(id) === "open",
-    dispatch: (id: string, op: Op) => boards.dispatch(id, op),
-  };
   const director = new Director({
     runtime,
     supervisor,
@@ -602,6 +597,7 @@ app.whenReady().then(async () => {
     try {
       return { ok: true, session: await workers.start(projectId, cardId, { force: !!force }) };
     } catch (err) {
+      if (err instanceof CardClaimedError) return { ok: false, error: err.message, claimedBy: err.assignee };
       return failure(err);
     }
   });

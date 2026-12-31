@@ -37,7 +37,9 @@ function board() {
     doc = applyOp(doc, { type: "addCard", columnId: "todo", card: { id, title, description: "" } } as Op, 0);
   }
   let online = true;
+  const edits: [string, string | undefined][] = [];
   return {
+    edits,
     setOnline: (v: boolean) => (online = v),
     get doc() {
       return doc;
@@ -45,7 +47,8 @@ function board() {
     access: {
       doc: () => doc,
       online: () => online,
-      dispatch: (_: string, op: Op) => {
+      dispatch: (_: string, op: Op, agentName?: string) => {
+        if (op.type !== "setCardRun") edits.push([op.type, agentName]);
         doc = applyOp(doc, op, Date.now());
       },
     },
@@ -119,7 +122,6 @@ function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
     board: b.access,
     project,
     settings: () => settings,
-    agentName: "claude",
     person: "ryan",
     machine: "mac",
     mcpServer: (h) => {
@@ -136,7 +138,6 @@ function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
     project,
     settings: () => settings,
     hasKey: (id) => id === "p1" && keyed,
-    agentName: "claude",
     mcpServer: (h) => {
       tools = h;
       return { type: "sdk", name: "kban_supervisor", instance: {} } as never;
@@ -693,4 +694,41 @@ test("a supervisor on Codex gets the same rules as one on Claude Code", async ()
   expect(codexRules).toBe(claudeRules);
   expect(codexRules).toContain("Start a worker on it with spawn_worker");
   expect(Object.keys(codex.codexCalls[0]!.mcpServers ?? {})).toEqual(["kban_supervisor"]);
+});
+
+test("a Codex worker and a Claude supervisor keep their own identities on the same card", async () => {
+  const { supervisor, board, tools, workerHandlers, setSettings } = setup();
+  supervisor.play("p1");
+  await tools().card_claim({ card: 1 });
+  setSettings({ model: codexModel("gpt-6") });
+  expect(await tools().spawn_worker({ card: 1 })).toContain("Started a worker");
+  expect(board.doc.cards.c1!.assignee).toBe("codex");
+  const worker = workerHandlers[0]!;
+  await worker.card_log({ text: "Testing" });
+  await tools().card_comment({ card: 1, text: "Reviewed" });
+  await worker.card_read({});
+  await worker.card_done({ summary: "Verified" });
+  expect(board.doc.cards.c1!.comments?.map((c) => c.author)).toEqual(["codex", "claude", "codex"]);
+  expect(board.edits).toEqual([
+    ["claimCard", "claude"],
+    ["claimCard", "codex"],
+    ["moveCard", "codex"],
+    ["addComment", "codex"],
+    ["addComment", "claude"],
+    ["addComment", "codex"],
+    ["moveCard", "codex"],
+  ]);
+});
+
+test("a resumed Codex supervisor keeps its name after the project switches to Claude", async () => {
+  const { supervisor, tools, board, setSettings } = setup({ ...DEFAULT_PROJECT_SETTINGS, model: codexModel("gpt-6") });
+  supervisor.play("p1");
+  await settle();
+  supervisor.stop("p1");
+  setSettings({ model: null });
+  supervisor.play("p1");
+  await tools().card_claim({ card: 1 });
+  await tools().card_comment({ card: 1, text: "Back" });
+  expect(board.doc.cards.c1!.assignee).toBe("codex");
+  expect(board.doc.cards.c1!.comments?.[0]?.author).toBe("codex");
 });

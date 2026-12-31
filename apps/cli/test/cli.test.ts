@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  activeAgent,
   cardLine,
   cardRef,
   doneColumn,
@@ -133,6 +134,15 @@ describe("activity lines", () => {
 });
 
 describe("environment settings", () => {
+  test("only active agent shell markers identify a provider", () => {
+    expect(activeAgent({ CLAUDECODE: "1" })).toBe("claude");
+    expect(activeAgent({ CLAUDE_CODE_SESSION_ID: "session" })).toBe("claude");
+    expect(activeAgent({ CODEX_THREAD_ID: "thread" })).toBe("codex");
+    expect(activeAgent({ CODEX_SESSION_ID: "session" })).toBe("codex");
+    expect(activeAgent({ GEMINI_CLI: "1" })).toBe("gemini");
+    expect(activeAgent({ GEMINI_CLI: "0", CLAUDECODE: "0", CODEX_HOME: "/tmp", CLAUDE_AGENT_SDK_VERSION: "1" })).toBeUndefined();
+  });
+
   test("KBAN_ wins over KANBAN_, the prefix from before the rename", () => {
     expect(envSetting({ KBAN_KEY: "a", KANBAN_KEY: "b" }, "KEY")).toBe("a");
     expect(envSetting({ KANBAN_KEY: "b" }, "KEY")).toBe("b");

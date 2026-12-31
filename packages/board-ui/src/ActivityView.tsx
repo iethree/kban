@@ -100,7 +100,7 @@ export function ActivityView({
                   <div className="activity-text">{describe(entry, ctx)}</div>
                   {(entry.kind === "card.noted" || entry.kind === "card.commented") && <Markdown source={entry.text} className="activity-note" />}
                 </div>
-                {entry.user && <ActorBadge user={entry.user} />}
+                {entry.user && <ActorBadge user={entry.user} agentName={entry.agentName} />}
                 <time className="activity-time" dateTime={new Date(entry.at).toISOString()} title={new Date(entry.at).toLocaleString()}>
                   {timeAgo(entry.at)}
                 </time>
@@ -125,16 +125,16 @@ export function ActivityView({
 
 type Ctx = { doc: Doc; basePath: string; onOpenCard: (id: string) => void };
 
-/** Who made the change: someone in the browser ("user") or a client of the HTTP API ("agent"). */
-function ActorBadge({ user }: { user: Actor }) {
+/** Agent names are optional on older entries and edits from scripts. */
+function ActorBadge({ user, agentName }: { user: Actor; agentName?: string }) {
   const Icon = user === "agent" ? Bot : UserRound;
   return (
     <span
       className={`activity-actor is-${user}`}
-      title={user === "agent" ? "Made through the API (CLI, script or AI agent)" : "Made in the browser"}
+      title={user === "agent" ? (agentName ? "Agent: " + agentName : "Made by a CLI, script or AI agent") : "Made in the browser"}
     >
       <Icon size={12} aria-hidden />
-      {user}
+      <span>{agentName ?? user}</span>
     </span>
   );
 }

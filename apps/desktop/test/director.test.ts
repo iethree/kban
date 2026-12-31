@@ -55,7 +55,6 @@ function setup(settings = DEFAULT_PROJECT_SETTINGS) {
     board,
     project: (id: string) => projects.find((p) => p.id === id) ?? null,
     settings: () => settings,
-    agentName: "claude",
   };
   const workers = new CardWorkers({ ...common, person: "", machine: "", mcpServer: () => ({}) as never });
   const supervisor = new Supervisor({ ...common, workers, hasKey: () => true, mcpServer: () => ({}) as never });

@@ -2412,6 +2412,85 @@ button.gh-card:hover {
   gap: 6px;
 }
 
+/* An agent's multiple-choice questions (AskUserQuestion). */
+.chat-question {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.chat-question-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 2px;
+  padding: 0;
+}
+
+.chat-question-text .markdown {
+  font-size: 13px;
+}
+
+.chat-question-header {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--state-needs) 18%, transparent);
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.chat-question-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.chat-question-option.is-picked {
+  border-color: var(--accent);
+}
+
+.chat-question-option > input[type="radio"],
+.chat-question-option > input[type="checkbox"] {
+  margin: 2px 0 0;
+  flex-shrink: 0;
+}
+
+.chat-question-label {
+  display: block;
+  font-weight: 600;
+}
+
+.chat-question-description {
+  display: block;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.chat-question-other {
+  align-items: center;
+  cursor: default;
+}
+
+.chat-question-other .chat-approval-reason {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-question-preview {
+  max-height: 200px;
+  margin: 0;
+}
+
 .chat-controls {
   display: flex;
   align-items: center;

@@ -502,6 +502,10 @@ function SessionChat({
           dismiss(`approval:${approval.id}`);
           void kban.invoke("agents:respond", approval.id, answer.allow, answer.reason, answer.always);
         }}
+        onAnswer={(approval, answers) => {
+          dismiss(`approval:${approval.id}`);
+          void kban.invoke("agents:answer", approval.id, answers);
+        }}
         onFocusAnswer={() => answerInput.current?.focus()}
       />
       {/* A question is answered here even while a subagent is being looked at. */}

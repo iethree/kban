@@ -7,7 +7,7 @@ import type { DesktopProject, ProjectSettings } from "../../ipc/contract";
 import type { McpServerConfig } from "@anthropic-ai/claude-agent-sdk";
 import { BudgetError, RuntimeError, type AgentRuntime } from "./runtime";
 import type { SessionRecord, SessionStore } from "./store";
-import { readCard } from "./card-ops";
+import { asAgent, readCard } from "./card-ops";
 import { ARCHIVE_DAYS, type CleanUpResult, type DeleteWorktreeResult, type ProjectWorktrees, type WorktreeView } from "../../ipc/worktrees";
 import { describeWorktree, keptBecause, worktreeId } from "./worktree-views";
 import { hasWork, LandingQueue, samePath, Worktrees, type Found, type LandResult, type Worktree } from "./worktrees";
@@ -26,7 +26,7 @@ export interface BoardToolHandlers {
 export interface BoardAccess {
   doc(projectId: string): Doc | null;
   online(projectId: string): boolean;
-  dispatch(projectId: string, op: Op): void;
+  dispatch(projectId: string, op: Op, agentName?: string): void;
 }
 
 export interface WorkerDeps {
@@ -35,8 +35,6 @@ export interface WorkerDeps {
   board: BoardAccess;
   project: (projectId: string) => DesktopProject | null;
   settings: (projectId: string) => ProjectSettings;
-  /** The agent's name on the board, e.g. "claude". */
-  agentName: string;
   /** Who runs this Mac, and its name, shown on the card's run badge. */
   person: string;
   machine: string;
@@ -64,6 +62,12 @@ export interface LandingRetry {
   attempt: number;
   max: number;
   text: string;
+}
+
+export class CardClaimedError extends RuntimeError {
+  constructor(readonly assignee: string, number: number) {
+    super(`#${number} is claimed by ${assignee}. Unassign it first, or start anyway.`);
+  }
 }
 
 export interface StartOptions {
@@ -236,7 +240,7 @@ export class CardWorkers {
    * the change); the app still does the landing, when the worker calls card_done. Counts toward
    * MAX_LANDING_RETRIES; beyond that it's the user's call. Returns what the supervisor is told.
    */
-  async retryLanding(projectId: string, cardId: string): Promise<string> {
+  async retryLanding(projectId: string, cardId: string, requestedBy?: string): Promise<string> {
     const { deps } = this;
     const project = deps.project(projectId);
     if (!project) return "That project isn't in the app.";
@@ -270,7 +274,7 @@ export class CardWorkers {
     if (deps.board.online(projectId) && deps.board.doc(projectId)?.cards[cardId]) {
       deps.board.dispatch(
         projectId,
-        agentComment(cardId, deps.agentName, `Landing retried: the worker rebases onto ${worktree.target} and lands again (attempt ${attempt} of ${MAX_LANDING_RETRIES}).`),
+        agentComment(cardId, requestedBy ?? session.provider, `Landing retried: the worker rebases onto ${worktree.target} and lands again (attempt ${attempt} of ${MAX_LANDING_RETRIES}).`),
       );
     }
     return `Asked the worker on #${number} to rebase onto ${worktree.target} and land again (attempt ${attempt} of ${MAX_LANDING_RETRIES}). You'll hear how it goes.`;
@@ -350,10 +354,10 @@ export class CardWorkers {
     if (!doc || !card) throw new RuntimeError("That card isn't on the board any more.");
     const running = this.activeSession(cardId);
     if (running && running.state !== "failed") return running;
-    if (card.assignee && card.assignee !== deps.agentName && !options.force) {
-      throw new RuntimeError(`#${card.number} is claimed by ${card.assignee}. Unassign it first, or start anyway.`);
-    }
     const settings = deps.settings(projectId);
+    if (card.assignee && card.assignee !== deps.runtime.providerFor({ settings }) && !options.force) {
+      throw new CardClaimedError(card.assignee, card.number);
+    }
     const busy = this.liveWorkers(projectId).filter((s) => s.id !== running?.id).length + (this.starting.get(projectId)?.size ?? 0);
     if (busy >= settings.maxWorkers) {
       throw new RuntimeError(`${busy} agents are already working on this project, its limit. Raise it in Settings or wait.`);
@@ -395,9 +399,10 @@ export class CardWorkers {
       }
       // Claimed only once the worker has started: a start that fails (budget, no Claude Code) leaves the card as it was.
       const progress = progressColumnOf(doc.columns);
-      deps.board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: deps.agentName, force: true });
+      const board = asAgent(deps.board, session.provider);
+      board.dispatch(projectId, { type: "claimCard", id: cardId, assignee: session.provider, force: true });
       const inColumn = deps.board.doc(projectId)?.columns.find((c) => c.cardIds.includes(cardId));
-      if (progress && inColumn && inColumn.id !== progress.id) deps.board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
+      if (progress && inColumn && inColumn.id !== progress.id) board.dispatch(projectId, { type: "moveCard", id: cardId, columnId: progress.id, index: 0 });
       deps.sessions.setWorktree(session.id, worktree);
       deps.sessions.trackWorktree({ repo: project.repoPath, projectId, cardId, cardNumber: card.number, path: worktree.path, branch: worktree.branch, target: worktree.target });
       wiring.bind(session.id);
@@ -426,7 +431,7 @@ export class CardWorkers {
       throw new RuntimeError("This worker's worktree has been cleaned up. Start the card again for a new one.");
     }
     if (worktree) this.deps.sessions.touchWorktree(project.repoPath, worktree.branch);
-    const wiring = this.wiring(project, session.cardId, worktree, settings, undefined, this.seenBy(session.id));
+    const wiring = this.wiring(project, session.cardId, worktree, settings, undefined, this.seenBy(session.id), session.provider);
     wiring.bind(session.id);
     return this.deps.runtime.start({
       projectId: session.projectId,
@@ -526,7 +531,7 @@ export class CardWorkers {
     const doc = deps.board.doc(projectId);
     const card = doc?.cards[cardId];
     const session = this.lastWorker(cardId);
-    if (!doc || !card || !session || (card.assignee && card.assignee !== deps.agentName)) return void this.pendingComments.delete(key);
+    if (!doc || !card || !session || (card.assignee && card.assignee !== session.provider)) return void this.pendingComments.delete(key);
     if (this.isStarting(projectId, cardId) || this.isPendingResume(session.id)) return;
     // Mid-turn (working, or waiting for an approval): when the turn ends.
     if (deps.runtime.isLive(session.id) && (session.state === "running" || deps.runtime.pendingApprovals().some((a) => a.sessionId === session.id))) return;
@@ -543,7 +548,7 @@ export class CardWorkers {
     } catch (err) {
       if (deps.board.online(projectId) && deps.board.doc(projectId)?.cards[cardId]) {
         const why = err instanceof Error ? err.message : String(err);
-        deps.board.dispatch(projectId, agentComment(cardId, deps.agentName, `Couldn't pass ${fresh.length === 1 ? "the new comment" : "the new comments"} on to the card's worker: ${why}`));
+        deps.board.dispatch(projectId, agentComment(cardId, session.provider, `Couldn't pass ${fresh.length === 1 ? "the new comment" : "the new comments"} on to the card's worker: ${why}`));
       }
     } finally {
       this.forwarding.delete(key);
@@ -744,11 +749,20 @@ export class CardWorkers {
   }
 
   /** The system prompt and board tools for a worker on `cardId`, and a way to tell the tools its session. */
-  private wiring(project: DesktopProject, cardId: string, worktree: Worktree | null, settings: ProjectSettings, extraInstructions: string | undefined, seen: Set<string>) {
+  private wiring(
+    project: DesktopProject,
+    cardId: string,
+    worktree: Worktree | null,
+    settings: ProjectSettings,
+    extraInstructions: string | undefined,
+    seen: Set<string>,
+    agentName = this.deps.runtime.providerFor({ settings }),
+  ) {
     const { deps } = this;
     let sessionId = "";
     const handlers = boardTools({
       ...deps,
+      agentName,
       projectId: project.id,
       cardId,
       seen,
@@ -814,6 +828,7 @@ export const agentComment = (cardId: string, author: string, text: string): Extr
 /** The board tools for one worker on one card. */
 export function boardTools(
   ctx: Omit<WorkerDeps, "land"> & {
+    agentName: string;
     projectId: string;
     cardId: string;
     sessionId: () => string;
@@ -825,7 +840,8 @@ export function boardTools(
     seen?: Set<string>;
   },
 ): BoardToolHandlers {
-  const { board, projectId, cardId, agentName } = ctx;
+  const { projectId, cardId, agentName } = ctx;
+  const board = asAgent(ctx.board, agentName);
   const card = () => board.doc(projectId)?.cards[cardId];
   // Read receipts and agent names are shared. Track the comments this worker has seen or written.
   const seen = ctx.seen ?? new Set<string>();

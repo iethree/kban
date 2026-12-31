@@ -4,9 +4,16 @@ import { kban } from "./bridge";
 import { cardMenu, columnMenu } from "./menu-items";
 import { confirmAction, copyText, popupMenu } from "./menus";
 
-/** Asks before starting an agent on a card someone else claimed. */
-export const confirmTakeOver = (card: Pick<Card, "number" | "assignee">) =>
-  confirmAction({ message: `#${card.number} is claimed by ${card.assignee}. Start an agent on it anyway?`, confirm: "Start Agent" });
+/** The runtime knows which provider would start, including project and app defaults. */
+export async function startCard(projectId: string, card: Card) {
+  const result = await kban.invoke("agents:startCard", projectId, card.id);
+  if (result.ok || !result.claimedBy) return result;
+  const confirmed = await confirmAction({
+    message: `#${card.number} is claimed by ${result.claimedBy}. Start an agent on it anyway?`,
+    confirm: "Start Agent",
+  });
+  return confirmed ? kban.invoke("agents:startCard", projectId, card.id, true) : null;
+}
 
 /** Asks before deleting a card. */
 export const confirmDeleteCard = (card: Pick<Card, "number" | "title">) =>
@@ -61,9 +68,8 @@ export function cardContextMenu(event: ReactMouseEvent, card: Card, ctx: BoardMe
       open: () => ctx.openCard(card.id),
       ...(editable && {
         startAgent: async () => {
-          const claimedByOther = !!card.assignee && card.assignee !== "claude";
-          if (claimedByOther && !(await confirmTakeOver(card))) return;
-          const result = await kban.invoke("agents:startCard", ctx.projectId, card.id, claimedByOther);
+          const result = await startCard(ctx.projectId, card);
+          if (!result) return;
           // The card's panel shows why it couldn't start.
           if (result.ok) ctx.showSession(result.session.id);
           else ctx.openCard(card.id);

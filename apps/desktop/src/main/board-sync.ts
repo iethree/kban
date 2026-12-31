@@ -53,8 +53,8 @@ export class BoardSync {
     for (const id of [...this.boards.keys()]) this.close(id);
   }
 
-  dispatch(projectId: string, op: Op) {
-    this.boards.get(projectId)?.connection.dispatch(op);
+  dispatch(projectId: string, op: Op, agentName?: string) {
+    this.boards.get(projectId)?.connection.dispatch(op, agentName);
   }
 
   retry(projectId: string) {

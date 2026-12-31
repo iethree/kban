@@ -150,7 +150,7 @@ export type Op =
 
 /** Messages sent from the browser to the project room. */
 export type ClientMessage =
-  | { t: "op"; opId: string; op: Op }
+  | { t: "op"; opId: string; op: Op; agentName?: string }
   /** The first message on a socket: this browser's key for a protected project, or null. */
   | { t: "auth"; key: string | null };
 

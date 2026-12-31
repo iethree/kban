@@ -1708,6 +1708,13 @@ button.add-column:hover:not(:disabled) {
   font-weight: 500;
 }
 
+.activity-actor > span {
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .activity-actor.is-agent {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);

@@ -84,7 +84,6 @@ function setup(toolCall?: Parameters<typeof fakeQuery>[0], repoPath = makeRepo()
     board: b.access,
     project: (id) => (id === "p1" ? { id, origin: "https://kban.test", title: "Demo", repoPath, hasKey: false, url: "" } : null),
     settings: () => settings,
-    agentName: "claude",
     person: "ryan",
     machine: "mac",
     mcpServer: (handlers) => {

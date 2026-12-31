@@ -9,6 +9,15 @@ import type { BoardAccess } from "./workers";
  * cards and columns by what the agent calls them, and the board ops that add and change cards.
  */
 
+/** One shared socket carries both human edits and edits from several different agents. */
+export function asAgent(board: BoardAccess, agentName: string): BoardAccess {
+  return {
+    doc: (id) => board.doc(id),
+    online: (id) => board.online(id),
+    dispatch: (id, op) => board.dispatch(id, op, agentName),
+  };
+}
+
 export interface CardFieldArgs {
   title?: string;
   description?: string;

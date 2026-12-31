@@ -35,10 +35,7 @@ export interface ConnectionOptions {
   WebSocket?: typeof WebSocket;
 }
 
-interface Pending {
-  opId: string;
-  op: Op;
-}
+type Pending = Extract<ClientMessage, { t: "op" }>;
 
 /**
  * Keeps a project document in sync with its Durable Object, without depending on a UI framework.
@@ -110,9 +107,9 @@ export class ProjectConnection {
     ws?.close();
   }
 
-  dispatch = (op: Op) => {
+  dispatch = (op: Op, agentName?: string) => {
     if (this.state.readOnly) return;
-    const p = { opId: newId(), op };
+    const p: Pending = { t: "op", opId: newId(), op, agentName };
     this.pending.push(p);
     this.send(p);
     this.recompute();
@@ -148,7 +145,7 @@ export class ProjectConnection {
   private send(p: Pending) {
     const ws = this.socket;
     if (ws?.readyState !== this.WS.OPEN) return;
-    ws.send(JSON.stringify({ t: "op", opId: p.opId, op: p.op } satisfies ClientMessage));
+    ws.send(JSON.stringify(p));
   }
 
   private reconnect() {
