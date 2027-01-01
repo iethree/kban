@@ -64,7 +64,7 @@ function fakeQuery() {
   const calls: { options: Options; messages: string[]; flagSettings: unknown[] }[] = [];
   const context = { tokens: 0 };
   /** Runs inside each turn, before it ends: tool calls made here happen during that turn. */
-  const hooks: { during?: (text: string) => Promise<void> } = {};
+  const hooks: { during?: (text: string) => Promise<void>; exitAfterTurn?: boolean } = {};
   const query: QueryFn = ({ prompt, options }) => {
     const call = { options: options!, messages: [] as string[], flagSettings: [] as unknown[] };
     calls.push(call);
@@ -81,6 +81,7 @@ function fakeQuery() {
         }
         await hooks.during?.(text);
         yield { type: "result", subtype: "success", total_cost_usd: 0.01, is_error: false } as unknown as SDKMessage;
+        if (hooks.exitAfterTurn) return;
       }
     }
     return Object.assign(run(), {
@@ -145,9 +146,11 @@ function setup(initial = DEFAULT_PROJECT_SETTINGS, keyed = true) {
     feedDelayMs: 1,
     answerTimeoutMs: 50,
   });
-  const supervisorCall = () => fake.calls.find((c) => Object.keys(c.options.mcpServers ?? {}).includes("kban_supervisor"))!;
+  const supervisorCalls = () => fake.calls.filter((c) => c.options.mcpServers?.kban_supervisor);
+  const supervisorCall = () => supervisorCalls()[0]!;
+  const messages = () => supervisorCalls().flatMap((c) => c.messages);
   const setSettings = (patch: Partial<typeof settings>) => (settings = { ...settings, ...patch });
-  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, setSettings, repo, codexCalls, ...fake };
+  return { supervisor, workers, runtime, sessions, board: b, workerHandlers, tools: () => tools!, supervisorCall, messages, setSettings, repo, codexCalls, ...fake };
 }
 
 test("play starts a supervisor with all of Claude Code's tools and its board tools", async () => {
@@ -325,7 +328,7 @@ test("cards added to the to-do column reach a running supervisor", async () => {
 });
 
 test("a paused supervisor hears about new cards when it plays; a stopped one doesn't", async () => {
-  const { supervisor, board, supervisorCall } = setup();
+  const { supervisor, board, supervisorCall, messages } = setup();
   supervisor.play("p1");
   supervisor.boardChanged("p1", board.doc);
   await supervisor.pause("p1");
@@ -343,8 +346,170 @@ test("a paused supervisor hears about new cards when it plays; a stopped one doe
   await supervisor.stop("p1");
   board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c7", title: "Later", description: "" } } as Op);
   supervisor.boardChanged("p1", board.doc);
+  supervisor.play("p1");
   await settle(20);
-  expect(supervisorCall().messages.some((m) => m.includes("Later"))).toBe(false);
+  expect(messages().some((m) => m.includes("Later"))).toBe(false);
+});
+
+test("stop discards pending news and play schedules fresh updates", async () => {
+  const { supervisor, board, messages } = setup();
+  supervisor.play("p1");
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c4", title: "Old", description: "" } } as Op);
+  supervisor.boardChanged("p1", board.doc);
+  await supervisor.stop("p1");
+  supervisor.play("p1");
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c5", title: "Fresh", description: "" } } as Op);
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages().join("\n")).not.toContain("#4 Old");
+  expect(messages().at(-1)).toContain("#5 Fresh");
+});
+
+test("updates resume after stopping with a busy worker", async () => {
+  const { supervisor, board, workers, hooks, messages, sessions } = setup();
+  supervisor.play("p1");
+  await settle();
+  const turn = Promise.withResolvers<void>();
+  hooks.during = () => turn.promise;
+  const worker = await workers.start("p1", "c1");
+  expect(worker.state).toBe("running");
+  await supervisor.stop("p1");
+  hooks.during = undefined;
+  turn.resolve();
+  supervisor.play("p1");
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c4", title: "Search", description: "" } } as Op);
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  const updates = messages().filter((m) => m.startsWith("Updates:"));
+  expect(updates).toHaveLength(1);
+  expect(updates[0]).toContain("#4 Search");
+  expect(updates[0]).not.toContain("Fix login");
+  // The late result still counts toward the worker's spend.
+  expect(sessions.get(worker.id)?.costUsd).toBeCloseTo(0.01);
+});
+
+for (const exit of ["runtime.stop", "CLI exit"] as const) {
+  test(`a clean supervisor exit (${exit}) pauses it and play passes on waiting cards`, async () => {
+    const { supervisor, board, runtime, messages, hooks } = setup();
+    hooks.exitAfterTurn = exit === "CLI exit";
+    const { sessionId } = supervisor.play("p1");
+    await settle();
+    if (exit === "runtime.stop") runtime.stop(sessionId!);
+    expect(runtime.isLive(sessionId!)).toBe(false);
+    expect(supervisor.state("p1").status).toBe("paused");
+    board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c4", title: "Search", description: "" } } as Op);
+    supervisor.boardChanged("p1", board.doc);
+    hooks.exitAfterTurn = false;
+    supervisor.play("p1");
+    await settle(20);
+    expect(supervisor.state("p1").status).toBe("running");
+    expect(messages().filter((m) => m.includes("#4 Search"))).toHaveLength(1);
+  });
+}
+
+test("to-do cards become available on release or reassignment to the supervisor's agent", async () => {
+  const { supervisor, board, messages, tools } = setup();
+  for (const id of ["c1", "c2", "c3"]) board.access.dispatch("p1", { type: "claimCard", id, assignee: "alex" });
+  supervisor.play("p1");
+  board.access.dispatch("p1", { type: "updateCard", id: "c1", patch: { priority: "high" } });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages()).toHaveLength(1);
+  board.access.dispatch("p1", { type: "updateCard", id: "c1", patch: { assignee: "" } });
+  board.access.dispatch("p1", { type: "claimCard", id: "c2", assignee: "claude", force: true });
+  await tools().card_claim({ card: 3 });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages().at(-1)).toContain("#1 Fix login");
+  expect(messages().at(-1)).toContain("#2 Add export");
+  expect(messages().at(-1)).not.toContain("#3 Dark mode");
+});
+
+test("a command after a clean exit leaves paused news for play", async () => {
+  const { supervisor, board, runtime, messages } = setup();
+  const { sessionId } = supervisor.play("p1");
+  await settle();
+  runtime.stop(sessionId!);
+  board.access.dispatch("p1", { type: "updateCard", id: "c2", patch: { description: "CSV" } });
+  supervisor.boardChanged("p1", board.doc);
+  supervisor.command("p1", "Summarize");
+  await settle();
+  expect(messages().at(-1)).toBe("Summarize");
+  supervisor.play("p1");
+  await settle();
+  expect(messages().at(-1)).toContain("#2 Add export");
+});
+
+test("to-do news omits a card claimed by someone else before delivery", async () => {
+  const { supervisor, board, messages } = setup();
+  supervisor.play("p1");
+  board.access.dispatch("p1", { type: "addCard", columnId: "todo", card: { id: "c4", title: "Search", description: "" } } as Op);
+  supervisor.boardChanged("p1", board.doc);
+  board.access.dispatch("p1", { type: "claimCard", id: "c4", assignee: "alex" });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages()).toHaveLength(1);
+});
+
+test("to-do edits report each changed field and combine typing into one line with the latest title", async () => {
+  const { supervisor, board, messages } = setup();
+  supervisor.play("p1");
+  for (const [field, value] of [["description", "Safari"], ["priority", "high"], ["size", "s"], ["title", "Login"]] as const) {
+    const before = messages().length;
+    const values = field === "title" ? ["L", "Lo", "Log", value] : [value];
+    for (const text of values) {
+      board.access.dispatch("p1", { type: "updateCard", id: "c1", patch: { [field]: text } });
+      supervisor.boardChanged("p1", board.doc);
+    }
+    await settle(20);
+    const updates = messages().slice(before).filter((m) => m.startsWith("Updates:"));
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.match(/#1 /g)).toHaveLength(1);
+    expect(updates[0]).toContain(field);
+    expect(updates[0]).toContain(field === "title" ? "#1 Login" : "#1 Fix login");
+  }
+});
+
+test("to-do edits ignore the supervisor's changes, worker status and order, but keep a person's edit in the same tick", async () => {
+  const { supervisor, board, tools, messages } = setup();
+  supervisor.play("p1");
+  await tools().card_update({ card: 1, title: "Sign in", size: "s" });
+  await tools().card_update({ card: 2, column: "Done" });
+  await tools().card_update({ card: 2, column: "Todo", priority: "low" });
+  board.access.dispatch("p1", { type: "setCardRun", id: "c3", run: { state: "running", sessionId: "s", person: "ryan", machine: "mac" } });
+  board.access.dispatch("p1", { type: "moveCard", id: "c3", columnId: "todo", index: 0 });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages()).toHaveLength(1);
+  await tools().card_update({ card: 1, priority: "high" });
+  board.access.dispatch("p1", { type: "updateCard", id: "c1", patch: { description: "Safari" } });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages().at(-1)).toContain("#1 Sign in");
+  expect(messages().at(-1)).toContain("description");
+  expect(messages().at(-1)).not.toContain("priority");
+  board.access.dispatch("p1", { type: "updateCard", id: "c2", patch: { priority: "high" } });
+  await tools().card_update({ card: 2, size: "m" });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages().at(-1)).toContain("#2 Add export");
+  expect(messages().at(-1)).toContain("priority");
+  expect(messages().at(-1)).not.toContain("size");
+});
+
+test("a supervisor's card that leaves before the board update is news when it returns to to-do", async () => {
+  const { supervisor, board, tools, messages } = setup();
+  supervisor.play("p1");
+  await tools().card_create({ title: "Fix CI" });
+  const { id } = Object.values(board.doc.cards).find((c) => c.number === 4)!;
+  board.access.dispatch("p1", { type: "moveCard", id, columnId: "doing", index: 0 });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages()).toHaveLength(1);
+  board.access.dispatch("p1", { type: "moveCard", id, columnId: "todo", index: 0 });
+  supervisor.boardChanged("p1", board.doc);
+  await settle(20);
+  expect(messages().at(-1)).toContain("#4 Fix CI: added to the to-do column");
 });
 
 test("ask_supervisor waits for answer_worker; without an answer it falls back to the user", async () => {

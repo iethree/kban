@@ -1,18 +1,13 @@
-# Typechecks and runs every test on each push to main and on each pull request.
+# Typechecks and runs all portable tests on each push to main and on each pull request.
 #
 # Branches are tested through their pull request only, not on every push, so a PR branch runs once.
 # The deploy and release workflows (web-deploy.yml, desktop-build.yml) still run their own tests
 # before shipping, so a failure there stops a deploy or release even if this workflow isn't required.
-# Each runs a command this workflow also runs on pull requests: web-deploy.yml the whole suite, as
-# the test job does, and desktop-build.yml `bun test apps/desktop`, as the desktop job does. Keep it
-# that way: Bun runs all test files in one process, so a different set of files can fail where
-# these pass, and the failure would first show up on main.
-# This one reports on pull requests too, and runs the whole suite, desktop tests included:
-# they need only Bun and git, so Linux is enough.
+# Keep their test commands matched with these jobs. Bun shares modules between files in a run,
+# so a different set of files can fail where these pass.
 #
-# Pull requests that touch the desktop app also package it on macOS, as desktop-build.yml does, so a
-# broken build fails the pull request instead of the release after it merges. That job never
-# publishes: it has read-only permissions and builds without a version tag or release.
+# Pull requests that touch the desktop app also run its macOS-only tests and package it on the
+# same Mac. Both steps report directly to the required desktop check. That job never publishes.
 name: Test
 
 on:
@@ -47,6 +42,9 @@ jobs:
 
       - name: Typecheck
         run: bun run typecheck
+
+      - name: Ensure the terminal tests have zsh
+        run: command -v zsh || (sudo apt-get update && sudo apt-get install -y zsh)
 
       - name: Test
         run: bun test
@@ -101,11 +99,11 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
-      - name: Test
-        run: bun test apps/desktop
+      - name: Test macOS signing and updates
+        run: bun test ./apps/desktop/test/macos.test.ts
 
-      # As desktop-build.yml's Package step, but at package.json's version. electron-builder's
-      # publish setting is "never" in scripts/package.ts, so nothing is uploaded.
+      # Build both downloads ad hoc at package.json's version. Only the main release
+      # workflow sends a fused app to the signing runner.
       - name: Package
         working-directory: apps/desktop
         env:

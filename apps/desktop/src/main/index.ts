@@ -192,6 +192,20 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  // Exercise the unpacked native module and its spawn-helper under the release's hardened runtime.
+  if (smokeShot && app.isPackaged) {
+    try {
+      const pty = require("node-pty") as typeof import("node-pty");
+      const child = pty.spawn("/usr/bin/true", [], {});
+      await new Promise<void>((resolve, reject) => {
+        child.onExit(({ exitCode, signal }) => (exitCode || signal ? reject(new Error("node-pty smoke test failed")) : resolve()));
+      });
+    } catch (error) {
+      console.error(error);
+      return app.exit(1);
+    }
+  }
+
   // The boards' servers, which pages may show images from; set once the projects are loaded.
   let imageOrigins: () => string[] = () => [];
   protocol.handle(APP_SCHEME, (request) => {
@@ -608,7 +622,7 @@ app.whenReady().then(async () => {
       if (!session.externalId || !codex) return [];
       // The app's own tools show under their server's name, as Claude Code names them.
       const server = session.role === "supervisor" ? "kban_supervisor" : session.role === "director" ? "kban_director" : "kban";
-      return codexHistory(codex.path, session.externalId, { cwd: session.cwd, env: process.env, clientApp, sessionId: id, toolServer: () => server }).catch((err) => {
+      return codexHistory(codex.path, session.externalId, { env: process.env, clientApp, sessionId: id, toolServer: () => server }).catch((err) => {
         console.warn("Couldn't read a Codex session's history", err);
         return [];
       });

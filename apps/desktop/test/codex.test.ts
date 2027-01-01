@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { homedir } from "node:os";
 import * as sdk from "@anthropic-ai/claude-agent-sdk";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
+  codexHistory,
   codexPermissions,
   codexQuery,
   CodexTranslator,
@@ -163,6 +165,20 @@ test("Codex's items read like Claude Code's tool calls", () => {
   expect(t.toolCalls({ type: "dynamicToolCall", id: "d1", tool: "card_log", arguments: { text: "hi" } })[0]!.name).toBe("mcp__kban__card_log");
   expect(t.toolCalls({ type: "mcpToolCall", id: "m1", server: "github", tool: "search", arguments: {} })[0]!.name).toBe("mcp__github__search");
   expect(t.toolResults({ type: "commandExecution", id: "c1", status: "completed", exitCode: 1, aggregatedOutput: "boom" })).toEqual([{ id: "c1", text: "boom", isError: true }]);
+});
+
+test("Codex history can be read after landing removes the worker's worktree", async () => {
+  const server = fakeServer((method) => {
+    if (method !== "thread/read") return {};
+    return { thread: { turns: [{ id: "turn-1", items: [{ type: "agentMessage", id: "a1", text: "Done" }] }] } };
+  });
+  const options = { env: {}, clientApp: "kban/1", sessionId: "s", toolServer: () => "kban" };
+  const messages = await codexHistory("/bin/codex", "th-old", options, server.spawn);
+
+  expect(server.spawned).toEqual([{ path: "/bin/codex", cwd: homedir() }]);
+  expect(server.requests("thread/read")).toEqual([{ threadId: "th-old", includeTurns: true }]);
+  expect(messages[0]).toMatchObject({ type: "assistant", message: { content: [{ type: "text", text: "Done" }] } });
+  expect(server.killed()).toBe(true);
 });
 
 test("a saved thread reads as the user's messages, replies, thinking and tool calls", () => {
