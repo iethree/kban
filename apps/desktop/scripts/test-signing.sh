@@ -29,7 +29,8 @@ set -eu
 [[ "$*" == *"$RUNNER_TEMP/"* && -z "${P12_PASSWORD:-}${NOTARY_PRIVATE_KEY:-}" ]] || exit 1
 case "$1" in
   create-keychain) touch "${!#}" ;;
-  delete-keychain) echo deleted >> "$LOG" ;;
+  list-keychains) [[ "$2 $3 $4" == "-d user -s" ]]; touch "$RUNNER_TEMP/searchable" ;;
+  delete-keychain) rm -f "$RUNNER_TEMP/searchable"; echo deleted >> "$LOG" ;;
   import) if [[ "$2" == *.p12 ]]; then [[ "$(cat "$2")" == identity && "$*" == *"-P example "* ]]; fi ;;
   find-identity)
     echo "  1) $ID \"Developer ID Application: Example (${TEAM:-43JD98Y785})\""
@@ -42,6 +43,8 @@ set -eu
 file="${!#}"
 case "$1" in
   --force)
+    # The real codesign finds identities only in keychains on the search list, even with --keychain.
+    [[ -f "$RUNNER_TEMP/searchable" ]] || { echo "$ID: no identity found" >&2; exit 1; }
     [[ "$*" == *"--sign $ID "* && "$*" == *"--keychain $RUNNER_TEMP/"* && "$*" == *--timestamp* && "$*" != *--deep* ]] || exit 1
     [[ "$file" == *.dmg || "$*" == *"--options runtime"* ]] || exit 1
     if [[ "$file" == */kban.app || "$file" == *"(Renderer).app" ]]; then
