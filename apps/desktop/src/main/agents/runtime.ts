@@ -786,8 +786,17 @@ export class AgentRuntime {
     for (const finish of [...live.approvals.values()]) finish({ behavior: "deny", message: "The session was closed.", interrupt: true });
     live.inbox.close();
     live.query.close();
-    this.live.delete(sessionId);
-    if (live.record.state === "running" || live.record.state === "needs-you") this.setStored(sessionId, "idle");
+    this.sessionEnded(live);
+  }
+
+  private sessionEnded(live: Live) {
+    const { id, role } = live.record;
+    if (this.live.get(id) !== live) return;
+    this.live.delete(id);
+    const state = this.deps.store.get(id)?.state;
+    if (state === "running" || state === "needs-you") this.setStored(id, "idle");
+    // Between turns a supervisor is already idle, but it can no longer receive board updates.
+    else if (role === "supervisor" && state === "idle") this.emitState(id);
   }
 
   /** On quit: close every session but remember which were working, so `resumeInterrupted` can carry on. */
@@ -966,6 +975,11 @@ export class AgentRuntime {
     let turnError: string | null = null;
     try {
       for await (const message of live.query) {
+        // Count a late result from a stopped query without reporting it to a restarted supervisor.
+        if (this.live.get(id) !== live) {
+          if (message.type === "result") this.countSpend(live, message.total_cost_usd, true);
+          break;
+        }
         this.emit({ type: "message", sessionId: id, message });
         if (message.type === "rate_limit_event") {
           this.setPlan(applyRateLimitInfo(this.plan, message.rate_limit_info, (this.deps.now ?? Date.now)()));
@@ -1019,11 +1033,7 @@ export class AgentRuntime {
         this.emit({ type: "approval-done", approvalId, sessionId: id });
       }
       live.approvals.clear();
-      if (this.live.get(id) === live) {
-        this.live.delete(id);
-        const state = this.deps.store.get(id)?.state;
-        if (state === "running" || state === "needs-you") this.setStored(id, "idle");
-      }
+      this.sessionEnded(live);
     }
   }
 
