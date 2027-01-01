@@ -4,14 +4,18 @@ import { agentStatus } from "../src/ipc/status";
 import type { SessionRecord } from "../src/main/agents/store";
 import {
   filterProjects,
+  groupProjects,
   lastActivity,
+  loadFolders,
   loadOrder,
   loadSeen,
   loadSort,
   monogram,
   moveProject,
+  moveToFolder,
   pickProject,
   projectActivity,
+  saveFolders,
   saveOrder,
   saveSort,
   shiftProject,
@@ -277,4 +281,22 @@ test("Previous and Next Project go round the list; from the all-projects board, 
   expect(stepProject(ids, null, -1)).toBe("c");
   expect(stepProject(ids, "gone", 1)).toBe("a");
   expect(stepProject([], "a", 1)).toBeNull();
+});
+
+test("project folders round-trip locally, keep the sidebar sort and move a project to only one folder", () => {
+  const storage = memory();
+  const projects = [project("a", "A"), project("b", "B"), project("c", "C")];
+  expect(loadFolders(storage)).toEqual([]);
+  const first = { id: "first", name: "Work", projectIds: ["c", "a"] };
+  const second = { id: "second", name: "Personal", projectIds: [] };
+  saveFolders(storage, [first, second]);
+  const folders = loadFolders(storage);
+  const grouped = (list: typeof folders) => groupProjects(projects, list).map((g) => g.projects.map((p) => p.id));
+  expect(grouped(folders)).toEqual([["b"], ["a", "c"], []]);
+  const moved = moveToFolder(folders, "a", second.id);
+  expect(grouped(moved)).toEqual([["b"], ["c"], ["a"]]);
+  expect(grouped(moveToFolder(moved, "c", null))).toEqual([["b", "c"], [], ["a"]]);
+  expect(filterProjects(projects, "work C", first.name)).toEqual([projects[2]!]);
+  storage.setItem("kban.projectFolders", "broken");
+  expect(loadFolders(storage)).toEqual([]);
 });

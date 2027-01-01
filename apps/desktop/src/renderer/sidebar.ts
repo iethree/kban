@@ -24,6 +24,7 @@ export type ProjectActivity = "needs-you" | "failed" | "running" | "unseen" | nu
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
 
 const KEYS = {
+  folders: "kban.projectFolders",
   sort: "kban.projectSort",
   order: "kban.projectOrder",
   collapsed: "kban.sidebarCollapsed",
@@ -59,6 +60,40 @@ export const loadCollapsed = (s: Storage) => load(s, KEYS.collapsed, isBoolean, 
 export const saveCollapsed = (s: Storage, collapsed: boolean) => save(s, KEYS.collapsed, collapsed);
 export const loadSeen = (s: Storage) => load(s, KEYS.seen, isSeen, {});
 export const saveSeen = (s: Storage, seen: Record<string, number>) => save(s, KEYS.seen, seen);
+
+/** Local sidebar folders contain only project ids. Removing a folder leaves its projects at the top level. */
+export interface ProjectFolder {
+  id: string;
+  name: string;
+  projectIds: string[];
+}
+
+function isFolders(value: unknown): value is ProjectFolder[] {
+  return Array.isArray(value) && value.every((f) =>
+    typeof f?.id === "string" && f.id && typeof f.name === "string" && f.name.trim() && isStringArray(f.projectIds)
+  );
+}
+
+export const loadFolders = (s: Storage) => load(s, KEYS.folders, isFolders, []);
+export const saveFolders = (s: Storage, folders: ProjectFolder[]) => save(s, KEYS.folders, folders);
+
+export function moveToFolder(folders: ProjectFolder[], projectId: string, folderId: string | null): ProjectFolder[] {
+  return folders.map((folder) => {
+    const projectIds = folder.projectIds.filter((id) => id !== projectId);
+    if (folder.id === folderId) projectIds.push(projectId);
+    return { ...folder, projectIds };
+  });
+}
+
+/** Keep the current sort within each folder, including the top level and any empty folders. */
+export function groupProjects(projects: DesktopProject[], folders: ProjectFolder[]) {
+  const membership = new Map<string, ProjectFolder>();
+  for (const folder of folders) {
+    for (const id of folder.projectIds) membership.set(id, folder);
+  }
+  const groups = Map.groupBy(projects, (p) => membership.get(p.id) ?? null);
+  return [null, ...folders].map((folder) => ({ folder, projects: groups.get(folder) ?? [] }));
+}
 
 const RANK: Record<Exclude<ProjectActivity, null>, number> = { unseen: 1, running: 2, failed: 3, "needs-you": 4 };
 
@@ -129,11 +164,11 @@ export function pickProject(projects: readonly DesktopProject[], current: string
 }
 
 /** Projects whose title or folder contains every word of `query`, ignoring case. */
-export function filterProjects(projects: readonly DesktopProject[], query: string): DesktopProject[] {
+export function filterProjects(projects: readonly DesktopProject[], query: string, folderName = ""): DesktopProject[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [...projects];
   return projects.filter((p) => {
-    const text = `${p.title} ${p.repoPath}`.toLowerCase();
+    const text = `${p.title} ${p.repoPath} ${folderName}`.toLowerCase();
     return words.every((w) => text.includes(w));
   });
 }

@@ -1,4 +1,4 @@
-import type { AgentStatus, ContextMenuItem, DesktopProject, SessionRecord } from "../ipc/contract";
+import type { AgentStatus, ContextMenuItem, SessionRecord } from "../ipc/contract";
 import type { Card, Column } from "@kban/shared/types";
 
 /** A context menu item as the renderer writes it: picking it runs `action`. Falsy entries are left out. */
@@ -99,7 +99,7 @@ export interface ProjectMenuActions {
 }
 
 /** A project's context menu, in the sidebar. */
-export function projectMenu(_project: DesktopProject, actions: ProjectMenuActions): MenuEntries {
+export function projectMenu(actions: ProjectMenuActions, folderMenu: MenuEntries): MenuEntries {
   return [
     { label: "Open", action: actions.open },
     "separator",
@@ -108,6 +108,7 @@ export function projectMenu(_project: DesktopProject, actions: ProjectMenuAction
     { label: "Open on the Web", action: actions.openOnWeb },
     { label: "Copy Path", action: actions.copyPath },
     "separator",
+    { label: "Move to Folder", submenu: folderMenu },
     { label: "Remove from kban…", action: actions.remove },
   ];
 }
