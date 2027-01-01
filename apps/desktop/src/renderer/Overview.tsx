@@ -1,15 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, FolderGit2, LoaderCircle, WifiOff } from "lucide-react";
 import { DIRECTOR_PROJECT_ID, type DesktopProject, type OverviewColumn, type ProjectOverview } from "../ipc/contract";
 import { kban } from "./bridge";
 import { ChatPanel } from "./chat/ChatPanel";
 import { PaneSplit } from "./PaneSplit";
 import { PlanUsageMeter } from "./PlanUsageMeter";
+import { groupProjects, type ProjectFolder } from "./sidebar";
 import { UnifiedBoard } from "./UnifiedBoard";
 
 /** The all-projects pane shows either each project as a card, or every project's cards on one board. */
 type OverviewMode = "projects" | "cards";
 const MODE_KEY = "kban.overviewMode";
+const FOLDER_KEY = "kban.overviewFolder";
 const MODES: { id: OverviewMode; label: string; title: string }[] = [
   { id: "projects", label: "Projects", title: "Each project, by what its agents are doing" },
   { id: "cards", label: "Cards", title: "Every project's cards on one board" },
@@ -69,16 +71,24 @@ function useOverview() {
  */
 export function Overview({
   projects,
+  folders,
   onOpen,
   focusSession = null,
 }: {
   projects: DesktopProject[];
+  folders: ProjectFolder[];
   onOpen: (projectId: string, sessionId?: string) => void;
   /** A Director session to show. */
   focusSession?: { id: string } | null;
 }) {
   const items = useOverview();
   const [mode, setMode] = useOverviewMode();
+  const [filter, setFilter] = useState(() => localStorage.getItem(FOLDER_KEY) ?? "all");
+  const groups = useMemo(() => groupProjects(projects, folders), [projects, folders]);
+  const selected = folders.length ? groups.find(({ folder }) => (folder?.id ?? "") === filter) : undefined;
+  const visible = selected?.projects ?? projects;
+  const ids = new Set(visible.map((p) => p.id));
+  const visibleItems = items?.filter((item) => ids.has(item.project.id));
   return (
     <PaneSplit
       storageKey="kban.overviewWidths"
@@ -87,7 +97,23 @@ export function Overview({
         { id: "overview", label: "all projects", min: 360, width: 720, node: (
     <div className="desk-overview">
       <header className="desk-titlebar desk-project-bar">
-        <span className="desk-project-name">All projects</span>
+        <span className="desk-project-name">
+          {folders.length ? (
+            <select
+              className="select desk-folder-filter"
+              aria-label="Filter by folder"
+              value={selected ? filter : "all"}
+              onChange={(event) => {
+                setFilter(event.target.value);
+                localStorage.setItem(FOLDER_KEY, event.target.value);
+              }}
+            >
+              <option value="all">All projects</option>
+              <option value="">No folder</option>
+              {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+            </select>
+          ) : "All projects"}
+        </span>
         <nav className="desk-view-switcher" aria-label="All projects view">
           {MODES.map((m) => (
             <button
@@ -106,12 +132,14 @@ export function Overview({
           <PlanUsageMeter />
         </div>
       </header>
-      {mode === "cards" ? (
-        <UnifiedBoard projects={projects} onOpenSession={(projectId, sessionId) => onOpen(projectId, sessionId)} />
+      {!visible.length ? (
+        <p className="desk-empty">{selected?.folder ? "No projects in this folder." : "All projects are in folders."}</p>
+      ) : mode === "cards" ? (
+        <UnifiedBoard key={selected ? filter : "all"} projects={visible} onOpenSession={(projectId, sessionId) => onOpen(projectId, sessionId)} />
       ) : (
       <div className="desk-overview-columns">
         {COLUMNS.map(({ id, name, icon: Icon }) => {
-          const cards = items?.filter((i) => i.column === id) ?? [];
+          const cards = visibleItems?.filter((i) => i.column === id) ?? [];
           return (
             <section key={id} className={`desk-overview-column is-${id}`} aria-label={name}>
               <h2>

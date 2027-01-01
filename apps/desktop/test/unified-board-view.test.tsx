@@ -148,3 +148,99 @@ test("the unified board shows every project's cards by role, opens a card in pla
   expect(localStorage.getItem("kban.unifiedNewCardProject")).toBe("pb");
   act(() => root.unmount());
 });
+
+test("sidebar folders filter both overview modes, including where new cards can go", async () => {
+  const { App } = await import("../src/renderer/App");
+  localStorage.clear();
+  const projects = [project("pa", "Alpha"), project("pb", "Beta")];
+  let choice = "";
+  Object.assign(window, {
+    kban: {
+      invoke: async (channel: string, arg: unknown) => {
+        if (channel === "app:workspace") return { overview: true, projectId: null, panes: null };
+        if (channel === "projects:list") return projects;
+        if (channel === "settings:get") return { app: {}, projects: [] };
+        if (channel === "app:update") return null;
+        if (channel === "overview:get") return projects.map((project) => ({
+          project, column: "idle", boardStatus: "open", supervisor: "stopped", needsYou: [],
+        }));
+        if (channel === "board:open") return open(board(arg === "pa" ? "Alpha" : "Beta", "#e5484d", [["Todo", ["1"]]]));
+        if (channel === "app:contextMenu") {
+          type Entry = { label?: string; id?: string; submenu?: Entry[] };
+          const items = arg as Entry[];
+          const entries = items.find((item) => item.label === "Move to Folder")?.submenu ?? items;
+          return entries.find((item) => item.label === choice)?.id;
+        }
+        if (channel === "app:confirm") return true;
+        return [];
+      },
+      on: () => () => {},
+    },
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const click = (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
+  const titles = (selector: string) => [...host.querySelectorAll(selector)].map((el) => el.textContent);
+  const filter = () => host.querySelector<HTMLSelectElement>('[aria-label="Filter by folder"]')!;
+  const pick = (label: string) => act(async () => {
+    const select = filter();
+    select.value = [...select.options].find((o) => o.textContent === label)!.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const dragTo = async (from: string, to: string) => {
+    const dataTransfer = { setData() {} };
+    const drag = (selector: string, type: string) => act(async () => {
+      const event = Object.assign(new MouseEvent(type, { bubbles: true }), { dataTransfer });
+      host.querySelector(selector)!.dispatchEvent(event);
+    });
+    await drag(from, "dragstart");
+    await drag(to, "dragover");
+    await drag(to, "drop");
+  };
+  const nameFolder = async (name: string) => {
+    await act(async () => {
+      const input = host.querySelector<HTMLInputElement>('[aria-label="Folder name"]')!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, name);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Save folder");
+  };
+  try {
+    await act(async () => root.render(<App />));
+    expect(titles(".desk-overview-title")).toEqual(["Alpha", "Beta"]);
+    await click("New folder");
+    await nameFolder(" Team ");
+    await pick("Team");
+    expect(host.querySelector(".desk-overview .desk-empty")).not.toBeNull();
+    choice = "Team";
+    await act(async () => host.querySelector('[title="/repo/pb"]')!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    expect(titles(".in-folder .desk-project-title")).toEqual(["Beta"]);
+    expect(titles(".desk-overview-title")).toEqual(["Beta"]);
+    expect(titles(".desk-overview-count")).toEqual(["1", "0", "0", "0"]);
+    await dragTo('[title="/repo/pa"]', ".desk-folder");
+    expect(titles(".desk-overview-title")).toEqual(["Alpha", "Beta"]);
+    await dragTo('[title="/repo/pa"]', ".desk-projects .is-active");
+    expect(titles(".desk-overview-title")).toEqual(["Beta"]);
+
+    await act(async () => host.querySelectorAll<HTMLButtonElement>(".desk-view-switcher-item")[1]!.click());
+    expect(titles(".card-title")).toEqual(["Beta card 1"]);
+    expect(titles(".unified-new-card-select option")).toEqual(["Beta"]);
+    await pick("No folder");
+    expect(titles(".card-title")).toEqual(["Alpha card 1"]);
+    await pick("All projects");
+    expect(titles(".card-title")).toEqual(["Alpha card 1", "Beta card 1"]);
+    await pick("Team");
+    choice = "Rename Folder…";
+    await click("Options for Team");
+    await nameFolder("Work");
+    expect(filter().selectedOptions[0]?.textContent).toBe("Work");
+    choice = "Delete Folder…";
+    await click("Options for Work");
+    expect(titles(".in-folder")).toEqual([]);
+    expect(titles(".card-title")).toEqual(["Alpha card 1", "Beta card 1"]);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

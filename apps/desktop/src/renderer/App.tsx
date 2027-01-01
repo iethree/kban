@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus } from "lucide-react";
 import { toShortId } from "@kban/shared/ids";
 import { parseProjectPath, projectPath } from "@kban/shared/urls";
@@ -13,17 +13,18 @@ import { useDesktopCommentName } from "./comment-name";
 import { projectUploader } from "./media-upload";
 import { Overview } from "./Overview";
 import { ProjectSidebar, useSidebarCollapsed } from "./ProjectSidebar";
-import { pickProject } from "./sidebar";
+import { loadFolders, moveToFolder, pickProject, saveFolders } from "./sidebar";
 import { PlanUsageMeter } from "./PlanUsageMeter";
 import { ProjectView, type ProjectViewKind } from "./ProjectView";
 import { Toasts } from "./Toasts";
-import { projectMenu } from "./menu-items";
-import { confirmAction, copyText, popupMenu } from "./menus";
+import { confirmAction, copyText } from "./menus";
 import { loadWorkspace, useRestoreWorkspace } from "./workspace";
 
 export function App() {
   const [collapsed, toggleSidebar] = useSidebarCollapsed();
   const [projects, setProjects] = useState<DesktopProject[] | null>(null);
+  const [projectFolders, setProjectFolders] = useState(() => loadFolders(localStorage));
+  useEffect(() => saveFolders(localStorage, projectFolders), [projectFolders]);
   const [selected, setSelected] = useState<string | null>(null);
   const [folders, setFolders] = useState<FolderInfo[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
@@ -109,23 +110,12 @@ export function App() {
     });
     if (!ok) return;
     await kban.invoke("projects:remove", p.id);
+    setProjectFolders((current) => moveToFolder(current, p.id, null));
     await reload();
   };
   const openInVSCode = (p: DesktopProject) => void kban.invoke("app:openInVSCode", p.id);
   const reveal = (p: DesktopProject) => void kban.invoke("app:openPath", p.id, ".");
   const openOnWeb = (p: DesktopProject) => window.open(`${p.origin}${projectPath(p.id, p.title)}`);
-  const showProjectMenu = (p: DesktopProject, event: MouseEvent) =>
-    void popupMenu(
-      projectMenu(p, {
-        open: () => select(p.id),
-        openInVSCode: () => openInVSCode(p),
-        reveal: () => reveal(p),
-        openOnWeb: () => openOnWeb(p),
-        copyPath: () => copyText(p.repoPath),
-        remove: () => void remove(p),
-      }),
-      event,
-    );
 
   const project = projects?.find((p) => p.id === selected) ?? null;
   const showingProject = !!project && !(overview && projects?.length);
@@ -187,6 +177,8 @@ export function App() {
     <div className={`desk${collapsed ? " is-sidebar-collapsed" : ""}`}>
       <ProjectSidebar
         projects={projects}
+        folders={projectFolders}
+        onFoldersChange={setProjectFolders}
         selected={selected}
         overview={overview}
         collapsed={collapsed}
@@ -194,7 +186,14 @@ export function App() {
         onSelect={select}
         onOverview={() => setOverview(true)}
         onAdd={() => void chooseFolder()}
-        onContextMenu={showProjectMenu}
+        projectActions={(p) => ({
+          open: () => select(p.id),
+          openInVSCode: () => openInVSCode(p),
+          reveal: () => reveal(p),
+          openOnWeb: () => openOnWeb(p),
+          copyPath: () => copyText(p.repoPath),
+          remove: () => void remove(p),
+        })}
       />
       <main className="desk-main">
         {/* A project draws its own title bar, with its name, status and the plan's usage. */}
@@ -214,7 +213,7 @@ export function App() {
         {overview && projects?.length ? (
           <PlatformProvider value={platform}>
             <CommentNameContext.Provider value={commentName}>
-              <Overview projects={projects} onOpen={select} focusSession={focusSession} />
+              <Overview projects={projects} folders={projectFolders} onOpen={select} focusSession={focusSession} />
             </CommentNameContext.Provider>
           </PlatformProvider>
         ) : project ? (

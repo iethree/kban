@@ -32,6 +32,8 @@ unlock="$(openssl rand -hex 32)"
 security create-keychain -p "$unlock" "$keychain"
 security set-keychain-settings -lut 7200 "$keychain"
 security unlock-keychain -p "$unlock" "$keychain"
+# codesign finds identities only in keychains on the search list, even with --keychain.
+security list-keychains -d user -s "$keychain"
 security import "$private/G2.cer" -k "$keychain"
 security import "$private/identity.p12" -P "$P12_PASSWORD" -f pkcs12 -k "$keychain" -T /usr/bin/codesign \
   >/dev/null 2>&1 || signing_error "Could not import the Developer ID identity. Check the .p12 and its password."
