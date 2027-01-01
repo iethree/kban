@@ -32,14 +32,15 @@ defaults:
     shell: bash
 
 jobs:
-  build:
+  prepare:
     if: github.repository == 'rplaurie/kban' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     outputs:
       version: ${{ steps.version.outputs.version }}
       previous: ${{ steps.version.outputs.previous }}
-    # Build the arm64 app on Apple silicon and track Blacksmith’s latest macOS image.
-    runs-on: blacksmith-6vcpu-macos-latest
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -52,9 +53,11 @@ jobs:
 
       - run: bun run typecheck
 
-      # A subset of the suite: test.yml's desktop job runs this same command on pull requests that
-      # touch the app, so a file that passes only alongside others fails there first.
-      - run: bun test apps/desktop
+      - name: Ensure the terminal tests have zsh
+        run: command -v zsh || (sudo apt-get update && sudo apt-get install -y zsh)
+
+      # Run the same portable suite as test.yml, including the desktop tests.
+      - run: bun test
 
       - name: Version
         id: version
@@ -65,10 +68,27 @@ jobs:
           echo "previous=$(git tag --list 'desktop-v*' --sort=-v:refname | head -n 1)" >> "$GITHUB_OUTPUT"
           echo "Releasing kban $version"
 
+  build:
+    needs: prepare
+    # Share one Apple silicon runner between the macOS-only tests and packaging.
+    runs-on: blacksmith-6vcpu-macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - run: bun install --frozen-lockfile
+
+      - name: Test macOS signing and updates
+        run: bun test ./apps/desktop/test/macos.test.ts
+
       - name: Package
         working-directory: apps/desktop
         env:
-          KBAN_VERSION: ${{ steps.version.outputs.version }}
+          KBAN_VERSION: ${{ needs.prepare.outputs.version }}
           KBAN_UPDATE_GITHUB: ${{ github.repository }}
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
@@ -86,7 +106,7 @@ jobs:
           retention-days: 1
 
   sign:
-    needs: build
+    needs: [prepare, build]
     if: github.repository == 'rplaurie/kban' && github.ref == 'refs/heads/main'
     runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 90
@@ -107,7 +127,7 @@ jobs:
 
       - name: Sign, notarize and staple the app and disk image
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.prepare.outputs.version }}
           DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
           NOTARY_PRIVATE_KEY: ${{ secrets.NOTARY_PRIVATE_KEY }}
@@ -123,36 +143,26 @@ jobs:
           KBAN_USER_DATA="$profile" release/kban.app/Contents/MacOS/kban --user-data-dir="$profile" --smoke="$profile/window.png"
           test -s "$profile/window.png"
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-
-      - name: Generate blockmaps and update metadata from the final downloads
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          (cd ../.. && bun install --frozen-lockfile --ignore-scripts)
-          bun scripts/update-metadata.ts "$VERSION"
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-downloads
           path: |
-            apps/desktop/release/downloads/kban-*.dmg*
-            apps/desktop/release/downloads/kban-*.zip*
-            apps/desktop/release/downloads/latest-mac.yml
+            apps/desktop/release/downloads/kban-*.dmg
+            apps/desktop/release/downloads/kban-*.zip
           if-no-files-found: error
           overwrite: true
           retention-days: 7
 
-  release:
-    needs: [build, sign]
+  # Check Gatekeeper, signatures and tickets on a fresh Mac without the signing keychain.
+  verify:
+    needs: [prepare, sign]
     runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 15
-    permissions:
-      contents: write
+    outputs:
+      checksums: ${{ steps.verify.outputs.checksums }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -161,15 +171,57 @@ jobs:
           path: downloads
 
       - name: Verify both downloads before publishing
+        id: verify
         env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: apps/desktop/scripts/verify-downloads.sh "$VERSION" downloads
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          apps/desktop/scripts/verify-downloads.sh "$VERSION" downloads
+          cd downloads
+          {
+            echo 'checksums<<EOF'
+            shasum -a 256 "kban-$VERSION-arm64.dmg" "kban-$VERSION-arm64-mac.zip"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-downloads
+          path: apps/desktop/release/downloads
+
+      - name: Generate blockmaps and update metadata from the final downloads
+        working-directory: apps/desktop
+        run: bun scripts/update-metadata.ts "$VERSION"
+
+      - name: Match both files to the copies verified on macOS
+        working-directory: apps/desktop/release/downloads
+        env:
+          CHECKSUMS: ${{ needs.verify.outputs.checksums }}
+        run: |
+          actual=$(sha256sum "kban-$VERSION-arm64.dmg" "kban-$VERSION-arm64-mac.zip")
+          [[ "$actual" == "$CHECKSUMS" ]] || { echo "::error::Downloads differ from the verified files"; exit 1; }
 
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
-          PREVIOUS: ${{ needs.build.outputs.previous }}
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
         run: |
           {
             echo "Installed copies offer this version when they next open, and show it beside Settings within the hour."
@@ -178,7 +230,7 @@ jobs:
             echo
             git log --format='- %s (%h)' ${PREVIOUS:+"$PREVIOUS..HEAD"} -n 50 -- apps/desktop packages
           } > notes.md
-          out=downloads
+          out=apps/desktop/release/downloads
           gh release create "desktop-v$VERSION" \
             --target "$GITHUB_SHA" \
             --title "kban $VERSION" \

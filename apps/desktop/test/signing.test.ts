@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { $ } from "bun";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,10 +6,6 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { writeUpdateMetadata } from "../scripts/update-metadata";
 import { parseLatestYml, zipFor } from "../src/main/updates";
-
-test.if(process.platform === "darwin")("signing, notarization, verification and cleanup with fake credentials", async () => {
-  await $`${join(import.meta.dir, "../scripts/test-signing.sh")}`;
-}, 60_000);
 
 test("the updater and both blockmaps describe the final bytes after stapling", async () => {
   const dir = await mkdtemp(join(tmpdir(), "kban-metadata-"));

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Verify the actual artifacts downloaded by the release job, without the signing keychain.
+# Verify the signed downloads on a fresh Mac without the signing keychain.
 set -euo pipefail
 source "$(dirname "$0")/signing.sh"
 version="${1:?Expected a version}"

@@ -231,8 +231,10 @@ bun test           # reducer, ids/URLs, page markup and CLI tests
 bun run typecheck
 ```
 
-The [Test workflow](https://github.com/rplaurie/kban/actions/workflows/test.yml) runs the typecheck
-and every test on each push to `main` and on each pull request.
+On each push to `main` and each pull request, the [Test workflow](https://github.com/rplaurie/kban/actions/workflows/test.yml)
+runs the `test` check on Ubuntu. It checks types and runs all portable tests, including the desktop
+tests. On pull requests that affect desktop builds and on manual runs, the `desktop` check runs the
+macOS signing and update tests and packages the app on one Blacksmith Mac.
 
 `bun run dev` keeps the real local origin, so you can try the CLI against it:
 
@@ -278,8 +280,9 @@ And one more for signing the CLI:
 ### Desktop releases
 
 The [Desktop build workflow](https://github.com/rplaurie/kban/actions/workflows/desktop-build.yml)
-runs on every push to `main` that changes the desktop app or `packages/`. It checks types, runs the
-desktop tests, packages the app and publishes a [GitHub release](https://github.com/rplaurie/kban/releases)
+runs on every push to `main` that changes the desktop app or `packages/`. Ubuntu checks types, runs the
+portable suite and chooses the version. A Blacksmith Mac runs the macOS tests and packages the app.
+After signing and verification, Ubuntu publishes a [GitHub release](https://github.com/rplaurie/kban/releases)
 tagged `desktop-v<version>` with the dmg, zip, their blockmaps and `latest-mac.yml`. You can also run
 the workflow manually from `main` in `rplaurie/kban`.
 
@@ -303,10 +306,11 @@ including after a failure. Missing credentials or a failed check stop the releas
 
 The script signs the app from the inside out with hardened runtime and secure timestamps. It submits a
 temporary zip to Apple and staples the ticket to the app before making either download. It signs,
-notarizes and staples the disk image separately. The workflow then tests Electron and node-pty with a
-temporary profile and generates the blockmaps and update metadata from the final files. Only the release
-job can write to the repository. It [checks both downloads](apps/desktop/scripts/verify-downloads.sh)
-for the expected app, team, signatures, runtime, timestamps, tickets and Gatekeeper approval.
+notarizes and staples the disk image separately. The signing job then tests Electron and node-pty with a
+temporary profile. A fresh Mac without the signing keychain [checks both downloads](apps/desktop/scripts/verify-downloads.sh)
+for the expected app, team, signatures, runtime, timestamps, tickets and Gatekeeper approval. The Ubuntu
+release job generates the blockmaps and update metadata and compares the dmg and zip against the SHA-256
+checksums from that Mac before publishing. Only this job can write to the repository.
 
 The credentials are Actions secrets of the `rplaurie` organization, shared by its repositories. This
 repository is public, so it can't read a secret that's limited to private ones. To set or replace them:
@@ -327,7 +331,7 @@ repository is public, so it can't read a secret that's limited to private ones. 
    ```
 
 Keep the originals in secure storage and remove temporary exports. Keep credentials out of logs,
-caches and artifacts. Run `bun test apps/desktop/test/signing.test.ts` on macOS to test the release
+caches and artifacts. Run `bun test ./apps/desktop/test/macos.test.ts` on macOS to test the release
 scripts and failure cases without credentials or submissions to Apple.
 
 The app used to live on https://kanban.infopanel.org, which still points at the Worker and forwards
