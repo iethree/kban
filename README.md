@@ -308,24 +308,22 @@ temporary profile and generates the blockmaps and update metadata from the final
 job can write to the repository. It [checks both downloads](apps/desktop/scripts/verify-downloads.sh)
 for the expected app, team, signatures, runtime, timestamps, tickets and Gatekeeper approval.
 
-To set up signing on GitHub, follow these steps in `rplaurie/kban`.
+The credentials are Actions secrets of the `rplaurie` organization, shared by its repositories. This
+repository is public, so it can't read a secret that's limited to private ones. To set or replace them:
 
-1. In **Settings → Environments**, create or open `signing`. Under **Deployment branches and tags**,
-   select only the branch `main` before adding secrets. Anyone who can change the workflow on `main`
-   can use the credentials.
-2. In Keychain Access → My Certificates, export only the **Developer ID Application** identity for
+1. In Keychain Access → My Certificates, export only the **Developer ID Application** identity for
    team `43JD98Y785` with its private key to a password-protected .p12 outside the repository. In App
    Store Connect, get a team API key for notarization. Save the .p8 outside the repository and note
    the key ID and issuer ID.
-3. From the repository root, set the five environment secrets. The .p12 is Base64 encoded and the
-   .p8 is the original key text. Enter the .p12 password, key ID and issuer ID at the prompts.
+2. Set the five organization secrets. The .p12 is Base64 encoded and the .p8 is the original key
+   text. Enter the .p12 password, key ID and issuer ID at the prompts.
 
    ```sh
-   base64 -i /path/to/DeveloperID.p12 | gh secret set DEVELOPER_ID_P12 --env signing
-   gh secret set P12_PASSWORD --env signing
-   gh secret set NOTARY_PRIVATE_KEY --env signing < /path/to/AuthKey.p8
-   gh secret set NOTARY_KEY_ID --env signing
-   gh secret set NOTARY_ISSUER --env signing
+   base64 -i /path/to/DeveloperID.p12 | gh secret set DEVELOPER_ID_P12 --org rplaurie --visibility all
+   gh secret set P12_PASSWORD --org rplaurie --visibility all
+   gh secret set NOTARY_PRIVATE_KEY --org rplaurie --visibility all < /path/to/AuthKey.p8
+   gh secret set NOTARY_KEY_ID --org rplaurie --visibility all
+   gh secret set NOTARY_ISSUER --org rplaurie --visibility all
    ```
 
 Keep the originals in secure storage and remove temporary exports. Keep credentials out of logs,
