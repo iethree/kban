@@ -622,7 +622,7 @@ app.whenReady().then(async () => {
       if (!session.externalId || !codex) return [];
       // The app's own tools show under their server's name, as Claude Code names them.
       const server = session.role === "supervisor" ? "kban_supervisor" : session.role === "director" ? "kban_director" : "kban";
-      return codexHistory(codex.path, session.externalId, { cwd: session.cwd, env: process.env, clientApp, sessionId: id, toolServer: () => server }).catch((err) => {
+      return codexHistory(codex.path, session.externalId, { env: process.env, clientApp, sessionId: id, toolServer: () => server }).catch((err) => {
         console.warn("Couldn't read a Codex session's history", err);
         return [];
       });

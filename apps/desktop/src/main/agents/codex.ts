@@ -207,10 +207,11 @@ export async function readCodexRateLimits(path: string, env: Record<string, stri
 export async function codexHistory(
   path: string,
   threadId: string,
-  options: { cwd: string; env: Record<string, string | undefined>; clientApp: string; sessionId: string; toolServer: (tool: string) => string | null },
+  options: { env: Record<string, string | undefined>; clientApp: string; sessionId: string; toolServer: (tool: string) => string | null },
   spawnFn: SpawnCodex = spawnCodex,
 ): Promise<unknown[]> {
-  const rpc = new CodexRpc(spawnFn(path, { cwd: options.cwd, env: options.env }));
+  // Codex looks up saved threads by id. Landing may already have removed the worker's worktree.
+  const rpc = new CodexRpc(spawnFn(path, { cwd: homedir(), env: options.env }));
   try {
     await initializeCodex(rpc, options.clientApp);
     const { thread } = await rpc.request<Json>("thread/read", { threadId, includeTurns: true }, 30_000);
